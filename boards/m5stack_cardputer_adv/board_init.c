@@ -53,7 +53,7 @@ static const hal_panel_cfg_t s_panel_cfg = {
     .height = CARDPUTER_ADV_LCD_HEIGHT,
     .col_offset = 40,
     .row_offset = 53,
-    .madctl = 0x60, /* Landscape 240x135 (MX | MV, RGB) */
+    .madctl = 0x68, /* Landscape 240x135 (MX | MV | BGR) */
     .invert_colors = true,
 };
 

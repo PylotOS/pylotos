@@ -72,6 +72,10 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert (out_dir / "favicon.ico").is_file()
     assert (out_dir / "favicon.svg").is_file()
 
+    flash_html = (out_dir / "flash" / "index.html").read_text(encoding="utf-8")
+    assert "pylotos_flash_prov_v1" in flash_html
+    assert "prov-remember" in flash_html
+
     manifest = json.loads((out_dir / "site.webmanifest").read_text(encoding="utf-8"))
     assert manifest["name"] == "PylotOS"
     assert len(manifest["icons"]) == 2
