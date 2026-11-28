@@ -52,6 +52,18 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full technical design, partition 
 
 ---
 
+## Tutorials & GitHub Wiki
+
+All tutorials and guides live in [`docs/wiki/`](docs/wiki/) and are automatically mirrored to the **[PylotOS GitHub Wiki](https://github.com/PylotOS/pylotos/wiki)**:
+
+- [Getting Started](docs/wiki/Getting-Started.md) — Clone, test locally, and build firmware
+- [Tutorial: First Flash on M5Stack Core2](docs/wiki/Tutorial-First-Flash-Core2.md) — Core2 v1.0 vs. v1.1, USB flashing, and REPL walkthrough
+- [Tutorial: C HAL & MicroPython Architecture](docs/wiki/Tutorial-Architecture-C-and-Python.md) — How C vtables, `USER_C_MODULES`, and frozen Python connect
+- [Tutorial: GitHub PR Workflow](docs/wiki/Tutorial-GitHub-PR-Workflow.md) — Feature branches, Conventional Commits, CI, and Squash & Merge
+- [Porting a New Board](docs/wiki/Porting-a-New-Board.md) — Add another M5Stack or ESP32 board with zero driver duplication
+
+---
+
 ## Quick Start (Building from Source)
 
 ### Prerequisites

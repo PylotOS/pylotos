@@ -1,0 +1,47 @@
+name: Sync GitHub Wiki
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/wiki/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-wiki:
+    name: Mirror docs/wiki to GitHub Wiki
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main repository
+        uses: actions/checkout@v4
+
+      - name: Push docs/wiki markdown pages to GitHub Wiki
+        run: |
+          set -euo pipefail
+          WIKI_URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.wiki.git"
+
+          if ! git clone "$WIKI_URL" wiki_repo 2>/tmp/wiki_clone.err; then
+            echo "::warning::GitHub Wiki repository is not initialized yet. Open https://github.com/${{ github.repository }}/wiki and click 'Create the first page' once, then re-run this workflow."
+            cat /tmp/wiki_clone.err || true
+            exit 0
+          fi
+
+          # Remove deleted pages and copy current docs/wiki/*.md
+          find wiki_repo -maxdepth 1 -name "*.md" -delete
+          cp docs/wiki/*.md wiki_repo/
+
+          cd wiki_repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Wiki is already up to date."
+          else
+            git commit -m "docs(wiki): sync from main (${{ github.sha }})"
+            git push origin HEAD
+            echo "Synced docs/wiki to GitHub Wiki."
+          fi
