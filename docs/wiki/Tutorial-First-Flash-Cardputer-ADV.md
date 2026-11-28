@@ -25,8 +25,9 @@ No Python or `esptool` required — flash straight from desktop **Chrome** or **
 
 1. Put the Cardputer ADV into USB download mode: slide power **OFF**, hold **`G0` (Boot)**, plug in **USB-C**, wait 1 second, and release `G0`.
 2. Open **[https://pylotos.org/flash/?board=m5stack_cardputer_adv](https://pylotos.org/flash/?board=m5stack_cardputer_adv)**.
-3. Click **Connect & Flash PylotOS**, select the Cardputer ADV USB serial port, tick **Erase device** on first install, and wait ~30 seconds.
-4. Reboot the device, then click **Logs & Console** inside the browser dialog to test the MicroPython REPL directly.
+3. *(Optional)* Open **Pre-Configure Wi-Fi & Device Settings**, enter your 2.4 GHz Wi-Fi SSID/password and hostname, and click **Apply Settings to Firmware** — your settings are packed into a 24 KiB ESP-IDF NVS v2 partition directly in browser RAM.
+4. Click **Connect & Flash PylotOS**, select the Cardputer ADV USB serial port, tick **Erase device** on first install, and wait ~30 seconds.
+5. Reboot the device: you will immediately see the **PylotOS 2B-2 Aviator Boot Logo**, the **7-stage Power-On Self-Test (POST)**, and the interactive **PylotOS Home Launcher** (`Apps`, `Settings`, `Diagnostics`, `System & OTA`). You can also connect via the **Live `pylot>` Web USB Console** right on the flasher page!
 
 ---
 

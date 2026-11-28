@@ -1,0 +1,244 @@
+"""Interactive Hardware Diagnostics Suite (`pylot.apps.diagnostics`)."""
+
+import gc
+import os
+import time
+
+import hal
+
+from pylot.post import I2C_CHIP_NAMES
+from pylot.ui import theme
+from pylot.ui.widgets import MenuList, draw_footer, draw_status_bar
+
+_sleep_ms = getattr(time, "sleep_ms", lambda ms: time.sleep(ms / 1000.0))
+
+
+class DiagnosticsScreen:
+    """Interactive on-device hardware testers for input, display, I2C, power, and audio."""
+
+    def __init__(self, shell):
+        self.shell = shell
+        self.mode = "menu"  # "menu" | "input" | "display" | "i2c" | "power"
+        self.color_step = 0
+        self.last_evt = None
+        self.esc_streak = 0
+        self.i2c_list = []
+        self.menu = MenuList(
+            "Diagnostics",
+            [
+                ("<- Back", "", "back"),
+                ("Input / Key Matrix", "Live", "input"),
+                ("Display Color Bars", "RGB", "display"),
+                ("I2C Bus Scanner", "Scan", "i2c"),
+                ("Battery & Memory", "Live", "power"),
+                ("Speaker Tone Test", "Beep", "audio"),
+            ],
+            footer_hint="Enter:Run  Esc:Back",
+        )
+
+    @property
+    def needs_live_refresh(self):
+        """Return True when active sub-tool displays real-time hardware state."""
+        return self.mode in ("input", "power")
+
+    def _play_chime(self):
+        if hasattr(hal, "beep"):
+            for freq in (523, 659, 784):
+                hal.beep(freq, 55, 45)
+                _sleep_ms(20)
+
+    def handle_event(self, evt, cv):
+        if self.mode == "menu":
+            res = self.menu.handle_event(evt, cv)
+            if not res:
+                return
+            kind, act = res
+            if kind == "back" or (kind == "select" and act == "back"):
+                self.shell.open_screen("launcher")
+            elif kind == "select":
+                if act == "audio":
+                    self._play_chime()
+                elif act == "i2c":
+                    raw = hal.i2c_scan(0) if hasattr(hal, "i2c_scan") else []
+                    self.i2c_list = [
+                        (a, I2C_CHIP_NAMES.get(a, "I2C Periph")) for a in raw
+                    ]
+                    self.mode = "i2c"
+                else:
+                    self.mode = act
+                    self.color_step = 0
+                    self.last_evt = None
+                    self.esc_streak = 0
+            return
+
+        if not evt:
+            return
+        etype, code, _ch, _mod, _x, _y = evt
+
+        if self.mode == "input":
+            self.last_evt = evt
+            # Exit input tester on double-ESC or Boot button hold so single ESC can be tested!
+            if etype == theme.EVT_KEY_DOWN and code == theme.KEY_ESC:
+                self.esc_streak += 1
+                if self.esc_streak >= 2 or not hal.has_cap("keyboard"):
+                    self.mode = "menu"
+            elif etype == theme.EVT_KEY_DOWN:
+                self.esc_streak = 0
+            return
+
+        if self.mode == "display":
+            if etype in (theme.EVT_KEY_DOWN, theme.EVT_TOUCH):
+                if code == theme.KEY_ESC:
+                    self.mode = "menu"
+                else:
+                    self.color_step = (self.color_step + 1) % 6
+                    if self.color_step == 0:
+                        self.mode = "menu"
+            return
+
+        if etype in (theme.EVT_KEY_DOWN, theme.EVT_TOUCH):
+            if self.mode == "i2c" and code == theme.KEY_ENTER:
+                raw = hal.i2c_scan(0) if hasattr(hal, "i2c_scan") else []
+                self.i2c_list = [(a, I2C_CHIP_NAMES.get(a, "I2C Periph")) for a in raw]
+            else:
+                self.mode = "menu"
+
+    def draw(self, cv):
+        if self.mode == "menu":
+            self.menu.draw(cv)
+            return
+        if self.mode == "input":
+            self._draw_input_tester(cv)
+        elif self.mode == "display":
+            self._draw_display_tester(cv)
+        elif self.mode == "i2c":
+            self._draw_i2c_scanner(cv)
+        elif self.mode == "power":
+            self._draw_power_monitor(cv)
+
+    def _draw_input_tester(self, cv):
+        cv.fill(theme.BG_MIDNIGHT)
+        has_kbd = bool(hal.has_cap("keyboard")) if hasattr(hal, "has_cap") else False
+        draw_status_bar(cv, "Key Matrix Test" if has_kbd else "Input Test")
+        draw_footer(cv, "2xEsc:Exit (Fn+`)" if has_kbd else "Hold/Esc:Exit")
+
+        if self.last_evt:
+            et, code, ch, mod, x, y = self.last_evt
+            info = "code=0x{:02X} ch='{}' m={:X} ({},{})".format(
+                code, ch or "-", mod, x, y
+            )
+            cv.text(info, 4, 20, theme.CYAN, max_chars=(cv.width - 8) // 8)
+            if et == theme.EVT_TOUCH:
+                cv.hline(max(0, x - 6), y, 13, theme.GOLD_HI)
+                cv.vline(x, max(16, y - 6), 13, theme.GOLD_HI)
+        else:
+            cv.text("Press any key / touch...", 6, 20, theme.MUTED, (cv.width - 8) // 8)
+
+        if has_kbd and hasattr(hal, "input_matrix"):
+            bits = hal.input_matrix()
+            cell_w = max(8, (cv.width - 12) // 14)
+            cell_h = max(12, (cv.height - 52) // 4)
+            gx0 = (cv.width - cell_w * 14) // 2
+            gy0 = 34
+            for r in range(4):
+                for c in range(14):
+                    held = ((bits >> (r * 14 + c)) & 1) != 0
+                    cx = gx0 + c * cell_w
+                    cy = gy0 + r * cell_h
+                    cv.fill_rect(
+                        cx + 1,
+                        cy + 1,
+                        cell_w - 2,
+                        cell_h - 2,
+                        theme.GOLD if held else theme.BG_SURFACE,
+                    )
+                    cv.rect(
+                        cx + 1,
+                        cy + 1,
+                        cell_w - 2,
+                        cell_h - 2,
+                        theme.CYAN if held else theme.BORDER_SLATE,
+                    )
+
+    def _draw_display_tester(self, cv):
+        if self.color_step == 0:
+            cols = (
+                theme.BG_MIDNIGHT,
+                theme.BG_SURFACE,
+                theme.CYAN,
+                theme.GOLD,
+                theme.GREEN,
+                theme.RED,
+                theme.WHITE,
+            )
+            bw = max(1, cv.width // len(cols))
+            for i, col in enumerate(cols):
+                x = i * bw
+                w = (cv.width - x) if i == len(cols) - 1 else bw
+                cv.fill_rect(x, 0, w, cv.height, col)
+            cv.fill_rect(6, cv.height - 18, cv.width - 12, 14, theme.BG_DARK)
+            cv.text_center("2B-2 Palette (Tap:Next)", cv.height - 15, theme.WHITE)
+        elif self.color_step == 1:
+            cv.fill(theme.RED)
+            cv.text_center("PURE RED", cv.height // 2 - 4, theme.WHITE)
+        elif self.color_step == 2:
+            cv.fill(theme.GREEN)
+            cv.text_center("PURE GREEN", cv.height // 2 - 4, theme.BG_MIDNIGHT)
+        elif self.color_step == 3:
+            cv.fill(theme.CYAN)
+            cv.text_center("AVIATOR CYAN", cv.height // 2 - 4, theme.BG_MIDNIGHT)
+        elif self.color_step == 4:
+            cv.fill(theme.WHITE)
+            cv.text_center("WHITE UNIFORMITY", cv.height // 2 - 4, theme.BG_MIDNIGHT)
+        else:
+            cv.fill(theme.BG_MIDNIGHT)
+            cv.rect(0, 0, cv.width, cv.height, theme.GOLD_HI)
+            cv.rect(2, 2, cv.width - 4, cv.height - 4, theme.CYAN)
+            cv.text_center(
+                "{}x{} PIXEL BORDER".format(cv.width, cv.height),
+                cv.height // 2 - 4,
+                theme.WHITE,
+            )
+
+    def _draw_i2c_scanner(self, cv):
+        cv.fill(theme.BG_MIDNIGHT)
+        draw_status_bar(cv, "I2C0 Bus ({})".format(len(self.i2c_list)))
+        draw_footer(cv, "Enter:Rescan  Esc:Back")
+        if not self.i2c_list:
+            cv.text_center("No I2C devices on Port 0", cv.height // 2 - 4, theme.MUTED)
+            return
+        y = 22
+        for addr, name in self.i2c_list[: max(4, (cv.height - 38) // 13)]:
+            cv.text("0x{:02X}".format(addr), 6, y, theme.GOLD_HI)
+            cv.text(name, 46, y, theme.WHITE, max_chars=(cv.width - 50) // 8)
+            y += 13
+
+    def _draw_power_monitor(self, cv):
+        cv.fill(theme.BG_MIDNIGHT)
+        draw_status_bar(cv, "Power & Memory")
+        draw_footer(cv, "Any key:Back")
+        pwr = hal.power_status() if hasattr(hal, "power_status") else {}
+        desc = hal.describe()
+        gc.collect()
+        free_fn = getattr(gc, "mem_free", lambda: 0)
+        heap_kb = int(desc.get("memory", {}).get("heap_free_bytes", free_fn())) // 1024
+        psram_kb = int(desc.get("memory", {}).get("psram_bytes", 0)) // 1024
+        try:
+            st = os.statvfs("/")
+            vfs_kb = (st[0] * st[3]) // 1024
+        except Exception:
+            vfs_kb = 0
+
+        rows = [
+            ("PMIC:", str(pwr.get("pmic", "NONE"))),
+            ("Battery:", "{} mV ({}%)".format(pwr.get("battery_mv", 0), pwr.get("battery_pct", 0))),
+            ("Charging:", "YES" if pwr.get("charging") else "NO"),
+            ("Free Heap:", "{} KB".format(heap_kb)),
+            ("PSRAM:", "{} KB".format(psram_kb)),
+            ("LittleFS:", "{} KB free".format(vfs_kb)),
+        ]
+        y = 20
+        for k, v in rows[: max(4, (cv.height - 34) // 13)]:
+            cv.text(k, 6, y, theme.MUTED)
+            cv.text(v, 90, y, theme.CYAN, max_chars=max(4, (cv.width - 94) // 8))
+            y += 13

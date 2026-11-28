@@ -1,0 +1,56 @@
+"""Frozen PylotOS post-USB-init entrypoint (`main.py`).
+
+Executed by MicroPython's `main.c` AFTER `_boot.py`, `boot.py`, and `mp_usbd_init()`,
+ensuring native ESP32-S3 USB-CDC enumerates immediately before the OS UI starts.
+Automatically skipped when `mpremote` enters Raw REPL mode.
+"""
+
+import os
+
+_SAMPLE_APP = """\"\"\"Sample PylotOS app (`/apps/hello_pylot.py`).\"\"\"
+import time
+import hal
+from pylot.ui import theme
+
+
+def run(cv):
+    if hal.has_cap("audio"):
+        hal.beep(880, 45, 35)
+    if cv and cv.present:
+        def _draw(c):
+            c.fill(theme.BG_MIDNIGHT)
+            c.fill_rect(0, 0, c.width, 16, theme.BG_DARK)
+            c.text_center("HELLO PYLOTOS!", 4, theme.GOLD_HI)
+            c.text_center(hal.board_info()["board_name"], c.height // 2 - 8, theme.CYAN)
+            c.text_center("Press any key to exit", c.height - 14, theme.MUTED)
+        cv.render(_draw)
+        for _ in range(200):
+            evt = hal.input_poll()
+            if evt and evt[0] in (1, 3):
+                break
+            time.sleep_ms(50)
+    else:
+        print("Hello from PylotOS app on", hal.board_info()["board_name"])
+"""
+
+
+def _ensure_apps_dir():
+    try:
+        entries = os.listdir("/")
+        if "apps" not in entries:
+            os.mkdir("/apps")
+        if "hello_pylot.py" not in os.listdir("/apps"):
+            with open("/apps/hello_pylot.py", "w") as fp:
+                fp.write(_SAMPLE_APP)
+    except Exception:
+        pass
+
+
+_ensure_apps_dir()
+
+try:
+    import pylot.os
+
+    pylot.os.start()
+except KeyboardInterrupt:
+    print("\n[PylotOS] Dropped to MicroPython REPL (run `import pylot.os; pylot.os.start()` to resume).")

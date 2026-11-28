@@ -77,6 +77,24 @@ jobs:
         run: |
           . /opt/esp/idf/export.sh
           python3 tools/build.py --board ${{ matrix.board }} --version 0.1.0-ci
+          if [ "${{ matrix.board }}" = "m5stack_cardputer_adv" ]; then
+            python3 -c '
+          import csv, subprocess, sys
+          sys.path.insert(0, "tools")
+          from provision import generate_nvs_partition
+          sample = "{\"ver\":1,\"wifi_ssid\":\"PylotLab\",\"brightness\":80}"
+          with open("/tmp/ref_nvs.csv", "w", newline="") as fp:
+              w = csv.writer(fp)
+              w.writerow(["key", "type", "encoding", "value"])
+              w.writerow(["pylotos", "namespace", "", ""])
+              w.writerow(["cfg", "data", "string", sample])
+          subprocess.run([sys.executable, "-m", "esp_idf_nvs_partition_gen", "generate", "/tmp/ref_nvs.csv", "/tmp/ref_nvs.bin", "0x6000", "--version", "2"], check=True)
+          ours = generate_nvs_partition(sample)
+          ref = open("/tmp/ref_nvs.bin", "rb").read()
+          assert ours == ref, f"NVS mismatch at byte {next(i for i,(a,b) in enumerate(zip(ours,ref)) if a!=b)}"
+          print("Verified 100% byte-for-byte NVS v2 match with esp_idf_nvs_partition_gen!")
+          '
+          fi
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4

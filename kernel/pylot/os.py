@@ -1,0 +1,143 @@
+"""Cooperative PylotOS shell orchestrating POST, LCD UI, Wi-Fi, and USB TTY (`pylot.os`)."""
+
+try:
+    import asyncio
+except ImportError:
+    import uasyncio as asyncio  # type: ignore
+
+import time
+
+import hal
+
+from pylot.apps.app_runner import AppRunnerScreen
+from pylot.apps.diagnostics import DiagnosticsScreen
+from pylot.apps.launcher import LauncherScreen
+from pylot.apps.settings import SettingsScreen
+from pylot.apps.sysinfo import SysInfoScreen
+from pylot.config import cfg
+from pylot.post import run_boot_post
+from pylot.tty import USBTTYService
+from pylot.ui import theme
+from pylot.ui.canvas import Canvas
+from pylot.ui.widgets import draw_status_bar
+from pylot.wifi import wifi
+
+_ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
+_ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
+
+
+class PylotOSShell:
+    """Main event-loop controller unifying display UI and USB TTY services."""
+
+    def __init__(self):
+        self.cv = Canvas()
+        self.running = False
+        self.exit_reason = "repl"
+        self._dirty = True
+        self._screens = {
+            "launcher": LauncherScreen(self),
+            "settings": SettingsScreen(self),
+            "diagnostics": DiagnosticsScreen(self),
+            "sysinfo": SysInfoScreen(self),
+            "apps": AppRunnerScreen(self),
+        }
+        self.active_name = "launcher"
+        self.tty = USBTTYService(self)
+
+    def mark_dirty(self):
+        self._dirty = True
+
+    def open_screen(self, name):
+        if name in self._screens:
+            self.active_name = name
+            if hasattr(self._screens[name], "refresh"):
+                self._screens[name].refresh()
+            self._dirty = True
+
+    def rerun_post(self):
+        run_boot_post(self.cv)
+        self._dirty = True
+
+    def exit_to_repl(self):
+        self.exit_reason = "repl"
+        self.running = False
+        if self.cv.present:
+            def _draw_repl_banner(c):
+                c.fill(theme.BG_MIDNIGHT)
+                draw_status_bar(c, "USB REPL Mode")
+                c.text_center("MicroPython >>> Active", c.height // 2 - 10, theme.CYAN)
+                c.text_center("Ctrl+D to restart UI", c.height // 2 + 6, theme.MUTED)
+            self.cv.render(_draw_repl_banner)
+
+    async def run_async(self):
+        """Cooperative loop polling input, rendering dirty frames, and serving USB TTY."""
+        self.running = True
+        self._dirty = True
+        last_status_ms = _ticks_ms()
+        self.tty.print_prompt()
+
+        while self.running:
+            # 1. Poll physical input events (QWERTY, Touch, Encoder, GPIO Buttons)
+            if self.cv.present and hasattr(hal, "input_poll"):
+                while True:
+                    evt = hal.input_poll()
+                    if evt is None:
+                        break
+                    if evt[0] == theme.EVT_KEY_DOWN and evt[1] == theme.KEY_HOME:
+                        self.open_screen("launcher")
+                    else:
+                        self._screens[self.active_name].handle_event(evt, self.cv)
+                    self._dirty = True
+
+            # 2. Periodic status bar & live diagnostics refresh
+            now = _ticks_ms()
+            scr = self._screens[self.active_name]
+            if getattr(scr, "needs_live_refresh", False):
+                self._dirty = True
+            elif _ticks_diff(now, last_status_ms) >= 1000:
+                last_status_ms = now
+                wifi.poll()
+                self._dirty = True
+
+            # 3. Render LCD frame only when state changed
+            if self.cv.present and self._dirty:
+                self._dirty = False
+                scr.draw(self.cv)
+
+            # 4. Poll USB Serial `pylot>` CLI without blocking
+            tty_act = self.tty.poll_once()
+            if tty_act in ("repl", "raw_repl"):
+                self.exit_reason = tty_act
+                if tty_act == "repl":
+                    self.exit_to_repl()
+                else:
+                    self.running = False
+                break
+            if tty_act == "reboot":
+                import machine  # type: ignore
+
+                machine.reset()
+
+            if hasattr(asyncio, "sleep_ms"):
+                await asyncio.sleep_ms(25)
+            else:
+                await asyncio.sleep(0.025)
+
+
+def start(skip_post=False):
+    """Boot PylotOS: run POST self-test, honor `boot_mode`, and start async shell."""
+    cfg.reload()
+    shell = PylotOSShell()
+    if not skip_post:
+        run_boot_post(shell.cv)
+
+    mode = cfg.get("boot_mode", "launcher")
+    if mode == "repl":
+        shell.exit_to_repl()
+        return "repl"
+
+    if mode == "app":
+        shell.open_screen("apps")
+
+    asyncio.run(shell.run_async())
+    return shell.exit_reason

@@ -10,8 +10,10 @@
 
 - **[Getting Started](Getting-Started)** — Clone the repo, run local linters/tests, and build firmware via ESP-IDF or GitHub Actions.
 - **[Supported Boards Matrix](Supported-Boards)** — All 12 M5Stack ESP32 / ESP32-S3 / ESP32-C6 boards, memory profiles, and flash offsets.
-- **[Tutorial: First Flash on M5Stack Cardputer ADV](Tutorial-First-Flash-Cardputer-ADV)** — Enter ESP32-S3 USB download mode, flash at `0x0`, and inspect the board in REPL.
+- **[Tutorial: First Flash on M5Stack Cardputer ADV](Tutorial-First-Flash-Cardputer-ADV)** — Enter ESP32-S3 USB download mode, pre-configure Wi-Fi, flash at `0x0`, and inspect the board.
 - **[Tutorial: First Flash on M5Stack Core2](Tutorial-First-Flash-Core2)** — Identify Core2 v1.0 vs. v1.1, flash `*-full.bin` over USB-C at `0x1000`, and explore `pylot.describe()`.
+- **[Tutorial: On-Device UI, Settings & Web Pre-Provisioning](Tutorial-On-Device-UI-and-Settings)** — Explore the 2B-2 Boot Logo, 7-stage POST self-test, on-device `Settings` app, and client-side Web Flasher NVS setup.
+- **[Tutorial: USB `pylot>` TTY, Web Console & Hardware Diagnostics](Tutorial-USB-TTY-and-Diagnostics)** — Use the non-blocking USB CLI, browser WebSerial console, and live 56-key matrix & I2C hardware diagnostics.
 - **[Tutorial: C HAL & MicroPython Architecture](Tutorial-Architecture-C-and-Python)** — Understand how ESP-IDF, C vtables, `USER_C_MODULES`, and frozen Python packages fit together.
 - **[Tutorial: Industry-Standard GitHub PR Workflow](Tutorial-GitHub-PR-Workflow)** — Learn how PylotOS uses feature branches, Conventional Commits, automated CI, and Squash & Merge PRs.
 - **[Porting a New Board](Porting-a-New-Board)** — Add a new M5Stack or generic ESP32 board with zero driver duplication.
