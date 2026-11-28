@@ -1,15 +1,17 @@
 /**
  * @file boot_splash.c
- * @brief Zero-heap C boot splash renderer drawing the PylotOS 2B-2 Winged Microchip Aviator.
+ * @brief Zero-heap C boot splash & live POST progress renderer for PylotOS 2B-2 Aviator.
  *
- * Renders directly in 16-row scanline strips so it requires zero dynamic heap allocation,
- * runs in `< 60 ms` during `hal_board_init()`, and adapts cleanly across all PylotOS
- * display resolutions (`240x135` Cardputer ADV, `320x240` Core2/CoreS3, `128x128` AtomS3,
- * `135x240` StickC Plus2, and `240x240` Dial).
+ * Renders directly in 16-row scanline strips with zero dynamic heap allocation.
+ * `hal_boot_splash_render()` draws the full-screen big 2B-2 Winged Microchip Aviator
+ * logo immediately during `hal_board_init()`, and `hal_boot_splash_progress()` updates
+ * ONLY the compact self-test status/progress region so the large logo stays continuously
+ * visible without flicker throughout the entire 7-stage Power-On Self-Test!
  */
 
 #include "hal_panel_cfg.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* Official PylotOS 2B-2 RGB565 Brand Tokens (docs/assets/brand/BRAND.md) */
@@ -20,6 +22,7 @@
 #define COL_CYAN     0x3DFFu /* #38BDF8 Aviator Cyan */
 #define COL_GOLD     0xF4E1u /* #F59E0B Pin Amber */
 #define COL_GOLD_HI  0xFDE4u /* #FBBF24 Wing Highlight */
+#define COL_GREEN    0x166Au /* #10B981 Pass Green */
 #define COL_WHITE    0xFFDFu /* #F8FAFC Cloud White */
 #define COL_MUTED    0x94B2u /* #94A3B8 Muted Label */
 
@@ -28,7 +31,7 @@
 
 static uint16_t s_strip[MAX_W * STRIP_H];
 
-/* Compact 5x7 uppercase + digit + symbol bitmap font (columns packed LSB=top) */
+/* Complete 5x7 uppercase + digit + punctuation bitmap font (columns packed LSB=top) */
 static void glyph_5x7(char c, uint8_t out[5]) {
     memset(out, 0, 5);
     if (c >= 'a' && c <= 'z') {
@@ -44,12 +47,14 @@ static void glyph_5x7(char c, uint8_t out[5]) {
         case 'G': out[0]=0x3E; out[1]=0x41; out[2]=0x49; out[3]=0x49; out[4]=0x7A; break;
         case 'H': out[0]=0x7F; out[1]=0x08; out[2]=0x08; out[3]=0x08; out[4]=0x7F; break;
         case 'I': out[0]=0x00; out[1]=0x41; out[2]=0x7F; out[3]=0x41; out[4]=0x00; break;
+        case 'J': out[0]=0x20; out[1]=0x40; out[2]=0x41; out[3]=0x3F; out[4]=0x01; break;
         case 'K': out[0]=0x7F; out[1]=0x08; out[2]=0x14; out[3]=0x22; out[4]=0x41; break;
         case 'L': out[0]=0x7F; out[1]=0x40; out[2]=0x40; out[3]=0x40; out[4]=0x40; break;
         case 'M': out[0]=0x7F; out[1]=0x02; out[2]=0x0C; out[3]=0x02; out[4]=0x7F; break;
         case 'N': out[0]=0x7F; out[1]=0x04; out[2]=0x08; out[3]=0x10; out[4]=0x7F; break;
         case 'O': out[0]=0x3E; out[1]=0x41; out[2]=0x41; out[3]=0x41; out[4]=0x3E; break;
         case 'P': out[0]=0x7F; out[1]=0x09; out[2]=0x09; out[3]=0x09; out[4]=0x06; break;
+        case 'Q': out[0]=0x3E; out[1]=0x41; out[2]=0x51; out[3]=0x21; out[4]=0x5E; break;
         case 'R': out[0]=0x7F; out[1]=0x09; out[2]=0x19; out[3]=0x29; out[4]=0x46; break;
         case 'S': out[0]=0x46; out[1]=0x49; out[2]=0x49; out[3]=0x49; out[4]=0x31; break;
         case 'T': out[0]=0x01; out[1]=0x01; out[2]=0x7F; out[3]=0x01; out[4]=0x01; break;
@@ -58,6 +63,7 @@ static void glyph_5x7(char c, uint8_t out[5]) {
         case 'W': out[0]=0x3F; out[1]=0x40; out[2]=0x38; out[3]=0x40; out[4]=0x3F; break;
         case 'X': out[0]=0x63; out[1]=0x14; out[2]=0x08; out[3]=0x14; out[4]=0x63; break;
         case 'Y': out[0]=0x07; out[1]=0x08; out[2]=0x70; out[3]=0x08; out[4]=0x07; break;
+        case 'Z': out[0]=0x61; out[1]=0x51; out[2]=0x49; out[3]=0x45; out[4]=0x43; break;
         case '0': out[0]=0x3E; out[1]=0x51; out[2]=0x49; out[3]=0x45; out[4]=0x3E; break;
         case '1': out[0]=0x00; out[1]=0x42; out[2]=0x7F; out[3]=0x40; out[4]=0x00; break;
         case '2': out[0]=0x42; out[1]=0x61; out[2]=0x51; out[3]=0x49; out[4]=0x46; break;
@@ -69,46 +75,60 @@ static void glyph_5x7(char c, uint8_t out[5]) {
         case '8': out[0]=0x36; out[1]=0x49; out[2]=0x49; out[3]=0x49; out[4]=0x36; break;
         case '9': out[0]=0x06; out[1]=0x49; out[2]=0x49; out[3]=0x29; out[4]=0x1E; break;
         case '.': out[0]=0x00; out[1]=0x60; out[2]=0x60; out[3]=0x00; out[4]=0x00; break;
+        case ',': out[0]=0x00; out[1]=0x50; out[2]=0x30; out[3]=0x00; out[4]=0x00; break;
+        case ':': out[0]=0x00; out[1]=0x36; out[2]=0x36; out[3]=0x00; out[4]=0x00; break;
         case '-': out[0]=0x08; out[1]=0x08; out[2]=0x08; out[3]=0x08; out[4]=0x08; break;
+        case '_': out[0]=0x40; out[1]=0x40; out[2]=0x40; out[3]=0x40; out[4]=0x40; break;
         case '+': out[0]=0x08; out[1]=0x08; out[2]=0x3E; out[3]=0x08; out[4]=0x08; break;
+        case '/': out[0]=0x20; out[1]=0x10; out[2]=0x08; out[3]=0x04; out[4]=0x02; break;
+        case '%': out[0]=0x23; out[1]=0x13; out[2]=0x08; out[3]=0x64; out[4]=0x62; break;
+        case '!': out[0]=0x00; out[1]=0x00; out[2]=0x5F; out[3]=0x00; out[4]=0x00; break;
+        case '(': out[0]=0x00; out[1]=0x1C; out[2]=0x22; out[3]=0x41; out[4]=0x00; break;
+        case ')': out[0]=0x00; out[1]=0x41; out[2]=0x22; out[3]=0x1C; out[4]=0x00; break;
+        case '&': out[0]=0x36; out[1]=0x49; out[2]=0x55; out[3]=0x22; out[4]=0x50; break;
         default: break;
     }
 }
 
-static inline void put_px(int w, int strip_y0, int x, int y, uint16_t col) {
-    if (x >= 0 && x < w && y >= strip_y0 && y < strip_y0 + STRIP_H) {
-        s_strip[(y - strip_y0) * w + x] = col;
+static inline void put_px_region(int reg_w, int reg_x0, int strip_y0, int x, int y, uint16_t col) {
+    int lx = x - reg_x0;
+    if (lx >= 0 && lx < reg_w && y >= strip_y0 && y < strip_y0 + STRIP_H) {
+        s_strip[(y - strip_y0) * reg_w + lx] = col;
     }
 }
 
-static void draw_rect(int scr_w, int strip_y0, int rx, int ry, int rw, int rh, uint16_t col) {
+static void draw_rect_region(int reg_w, int reg_x0, int strip_y0, int rx, int ry, int rw, int rh,
+                             uint16_t col) {
     int y_start = (ry > strip_y0) ? ry : strip_y0;
     int y_end = ((ry + rh) < (strip_y0 + STRIP_H)) ? (ry + rh) : (strip_y0 + STRIP_H);
-    int x_start = (rx > 0) ? rx : 0;
-    int x_end = ((rx + rw) < scr_w) ? (rx + rw) : scr_w;
+    int x_start = (rx > reg_x0) ? rx : reg_x0;
+    int x_end = ((rx + rw) < (reg_x0 + reg_w)) ? (rx + rw) : (reg_x0 + reg_w);
     for (int y = y_start; y < y_end; ++y) {
-        uint16_t *row = &s_strip[(y - strip_y0) * scr_w];
+        uint16_t *row = &s_strip[(y - strip_y0) * reg_w];
         for (int x = x_start; x < x_end; ++x) {
-            row[x] = col;
+            row[x - reg_x0] = col;
         }
     }
 }
 
-static void draw_text(int scr_w, int strip_y0, int x, int y, const char *s, int scale,
-                      uint16_t col) {
+static void draw_text_region(int reg_w, int reg_x0, int strip_y0, int x, int y, const char *s,
+                             int scale, uint16_t col, int max_x) {
     if (s == NULL) {
         return;
     }
     int cur_x = x;
     for (size_t idx = 0; s[idx] != '\0'; ++idx) {
+        if (max_x > 0 && (cur_x + 5 * scale) > max_x) {
+            break;
+        }
         uint8_t cols[5];
         glyph_5x7(s[idx], cols);
         for (int gx = 0; gx < 5; ++gx) {
             uint8_t bits = cols[gx];
             for (int gy = 0; gy < 7; ++gy) {
                 if ((bits & (1u << gy)) != 0) {
-                    draw_rect(scr_w, strip_y0, cur_x + gx * scale, y + gy * scale, scale, scale,
-                              col);
+                    draw_rect_region(reg_w, reg_x0, strip_y0, cur_x + gx * scale,
+                                     y + gy * scale, scale, scale, col);
                 }
             }
         }
@@ -116,7 +136,7 @@ static void draw_text(int scr_w, int strip_y0, int x, int y, const char *s, int 
     }
 }
 
-/** Draw the 2B-2 Winged Microchip Aviator icon centered at `(cx, cy)` with half-size `sz`. */
+/** Draw the large 2B-2 Winged Microchip Aviator icon centered at `(cx, cy)` with half-size `sz`. */
 static void draw_mascot_2b2(int scr_w, int strip_y0, int cx, int cy, int sz) {
     int chip_w = (sz * 11) / 10;
     int chip_h = (sz * 13) / 10;
@@ -124,16 +144,16 @@ static void draw_mascot_2b2(int scr_w, int strip_y0, int cx, int cy, int sz) {
     int chip_y = cy - chip_h / 2 + 4;
 
     /* 1. OTA Signal Arcs above chip */
-    draw_rect(scr_w, strip_y0, cx - 2, chip_y - 10, 5, 5, COL_CYAN);
+    draw_rect_region(scr_w, 0, strip_y0, cx - 2, chip_y - 10, 5, 5, COL_CYAN);
     for (int dx = -12; dx <= 12; ++dx) {
         int dy1 = (dx * dx) / 26;
-        put_px(scr_w, strip_y0, cx + dx, chip_y - 16 + dy1, COL_CYAN);
-        put_px(scr_w, strip_y0, cx + dx, chip_y - 15 + dy1, COL_CYAN);
+        put_px_region(scr_w, 0, strip_y0, cx + dx, chip_y - 16 + dy1, COL_CYAN);
+        put_px_region(scr_w, 0, strip_y0, cx + dx, chip_y - 15 + dy1, COL_CYAN);
     }
     for (int dx = -20; dx <= 20; ++dx) {
         int dy2 = (dx * dx) / 42;
-        put_px(scr_w, strip_y0, cx + dx, chip_y - 23 + dy2, COL_CYAN);
-        put_px(scr_w, strip_y0, cx + dx, chip_y - 22 + dy2, COL_CYAN);
+        put_px_region(scr_w, 0, strip_y0, cx + dx, chip_y - 23 + dy2, COL_CYAN);
+        put_px_region(scr_w, 0, strip_y0, cx + dx, chip_y - 22 + dy2, COL_CYAN);
     }
 
     /* 2. Symmetrical 3-Feather Swept Golden Wings */
@@ -144,25 +164,26 @@ static void draw_mascot_2b2(int scr_w, int strip_y0, int cx, int cy, int sz) {
             int wx = anchor_x + side * i;
             /* Feather 1 (top longest swept blade + bright gold leading edge) */
             int f1_top = chip_y + 8 - (i * 6) / 10;
-            int f1_bot = chip_y + 18 - (i * 3) / 10;
+            int f1_bot = chip_y + 19 - (i * 3) / 10;
             if (f1_bot > f1_top) {
-                draw_rect(scr_w, strip_y0, wx, f1_top, 1, 2, COL_GOLD_HI);
-                draw_rect(scr_w, strip_y0, wx, f1_top + 2, 1, f1_bot - f1_top - 2, COL_GOLD);
+                draw_rect_region(scr_w, 0, strip_y0, wx, f1_top, 1, 2, COL_GOLD_HI);
+                draw_rect_region(scr_w, 0, strip_y0, wx, f1_top + 2, 1, f1_bot - f1_top - 2,
+                                 COL_GOLD);
             }
             /* Feather 2 (middle blade) */
             if (i < (wing_span * 8) / 10) {
-                int f2_top = chip_y + 21 - (i * 3) / 10;
-                int f2_bot = chip_y + 29 - (i * 1) / 10;
+                int f2_top = chip_y + 22 - (i * 3) / 10;
+                int f2_bot = chip_y + 31 - (i * 1) / 10;
                 if (f2_bot > f2_top) {
-                    draw_rect(scr_w, strip_y0, wx, f2_top, 1, f2_bot - f2_top, COL_GOLD);
+                    draw_rect_region(scr_w, 0, strip_y0, wx, f2_top, 1, f2_bot - f2_top, COL_GOLD);
                 }
             }
             /* Feather 3 (lower blade) */
             if (i < (wing_span * 6) / 10) {
-                int f3_top = chip_y + 32 - (i * 1) / 10;
-                int f3_bot = chip_y + 39;
+                int f3_top = chip_y + 34 - (i * 1) / 10;
+                int f3_bot = chip_y + 42;
                 if (f3_bot > f3_top) {
-                    draw_rect(scr_w, strip_y0, wx, f3_top, 1, f3_bot - f3_top, COL_GOLD);
+                    draw_rect_region(scr_w, 0, strip_y0, wx, f3_top, 1, f3_bot - f3_top, COL_GOLD);
                 }
             }
         }
@@ -172,41 +193,43 @@ static void draw_mascot_2b2(int scr_w, int strip_y0, int cx, int cy, int sz) {
     int pin_w = (chip_w >= 40) ? 6 : 4;
     int pin_h = (sz * 3) / 10 + 4;
     int gap = chip_w / 4;
-    draw_rect(scr_w, strip_y0, cx - gap - pin_w / 2, chip_y + chip_h, pin_w, pin_h, COL_GOLD);
-    draw_rect(scr_w, strip_y0, cx - pin_w / 2,       chip_y + chip_h, pin_w, pin_h, COL_GOLD);
-    draw_rect(scr_w, strip_y0, cx + gap - pin_w / 2, chip_y + chip_h, pin_w, pin_h, COL_GOLD);
+    draw_rect_region(scr_w, 0, strip_y0, cx - gap - pin_w / 2, chip_y + chip_h, pin_w, pin_h,
+                     COL_GOLD);
+    draw_rect_region(scr_w, 0, strip_y0, cx - pin_w / 2, chip_y + chip_h, pin_w, pin_h, COL_GOLD);
+    draw_rect_region(scr_w, 0, strip_y0, cx + gap - pin_w / 2, chip_y + chip_h, pin_w, pin_h,
+                     COL_GOLD);
 
     /* 4. Dark Rounded Silicon Chip Body + Top Bevel */
-    draw_rect(scr_w, strip_y0, chip_x - 1, chip_y - 1, chip_w + 2, chip_h + 2, COL_DARK);
-    draw_rect(scr_w, strip_y0, chip_x, chip_y, chip_w, chip_h, COL_SLATE);
-    draw_rect(scr_w, strip_y0, chip_x + 2, chip_y + 1, chip_w - 4, 3, COL_BEVEL);
+    draw_rect_region(scr_w, 0, strip_y0, chip_x - 1, chip_y - 1, chip_w + 2, chip_h + 2, COL_DARK);
+    draw_rect_region(scr_w, 0, strip_y0, chip_x, chip_y, chip_w, chip_h, COL_SLATE);
+    draw_rect_region(scr_w, 0, strip_y0, chip_x + 2, chip_y + 1, chip_w - 4, 3, COL_BEVEL);
 
     /* 5. Electric-Cyan Wrap-Around Aviator Goggles + White Diagonal Shine */
     int gog_w = chip_w + 6;
     int gog_h = (chip_h * 38) / 100;
     int gog_x = cx - gog_w / 2;
     int gog_y = chip_y + (chip_h * 22) / 100;
-    draw_rect(scr_w, strip_y0, gog_x, gog_y, gog_w, gog_h, COL_DARK);
-    draw_rect(scr_w, strip_y0, gog_x + 2, gog_y + 2, gog_w - 4, gog_h - 4, COL_CYAN);
+    draw_rect_region(scr_w, 0, strip_y0, gog_x, gog_y, gog_w, gog_h, COL_DARK);
+    draw_rect_region(scr_w, 0, strip_y0, gog_x + 2, gog_y + 2, gog_w - 4, gog_h - 4, COL_CYAN);
     /* Nose bridge notch */
-    draw_rect(scr_w, strip_y0, cx - 3, gog_y + gog_h - 5, 6, 5, COL_DARK);
+    draw_rect_region(scr_w, 0, strip_y0, cx - 3, gog_y + gog_h - 5, 6, 5, COL_DARK);
     /* Crisp diagonal white specular slash on left lens */
     for (int dy = 2; dy < gog_h - 2; ++dy) {
         int sx = gog_x + 8 + (gog_h - dy) / 2;
-        draw_rect(scr_w, strip_y0, sx, gog_y + dy, 3, 1, COL_WHITE);
+        draw_rect_region(scr_w, 0, strip_y0, sx, gog_y + dy, 3, 1, COL_WHITE);
     }
 
     /* 6. Confident Aviator Smirk */
     int sm_y = gog_y + gog_h + (chip_h * 14) / 100;
     for (int dx = -8; dx <= 10; ++dx) {
         int curve = (dx * dx) / 24 - dx / 5;
-        draw_rect(scr_w, strip_y0, cx + dx, sm_y + 3 - curve, 1, 2, COL_WHITE);
+        draw_rect_region(scr_w, 0, strip_y0, cx + dx, sm_y + 3 - curve, 1, 2, COL_WHITE);
     }
 }
 
 void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_label,
                             const char *version_str) {
-    if (disp == NULL || disp->width == 0 || disp->height == 0 || disp-> width > MAX_W) {
+    if (disp == NULL || disp->width == 0 || disp->height == 0 || disp->width > MAX_W) {
         return;
     }
 
@@ -221,34 +244,100 @@ void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_lab
         }
 
         if (landscape_wide) {
-            /* Horizontal split hero for 240x135 widescreen (Cardputer ADV) */
-            draw_mascot_2b2(w, y0, 62, h / 2 + 2, 34);
-            draw_text(w, y0, 118, 38, "PYLOT", 2, COL_WHITE);
-            draw_text(w, y0, 118 + 5 * 12, 38, "OS", 2, COL_GOLD);
-            draw_text(w, y0, 118, 62, board_label ? board_label : "ESP32 OS", 1, COL_CYAN);
-            draw_text(w, y0, 118, 76, version_str ? version_str : "0.1.0", 1, COL_MUTED);
-            /* Subtle boot progress track */
-            draw_rect(w, y0, 118, 96, 102, 4, COL_SLATE);
-            draw_rect(w, y0, 118, 96, 36, 4, COL_CYAN);
+            /* Big prominent 2B-2 Aviator mascot on left + PylotOS identity on right */
+            draw_mascot_2b2(w, y0, 56, h / 2 + 4, 38);
+            draw_text_region(w, 0, y0, 114, 18, "PYLOT", 2, COL_WHITE, w - 4);
+            draw_text_region(w, 0, y0, 114 + 5 * 12, 18, "OS", 2, COL_GOLD, w - 4);
+            draw_text_region(w, 0, y0, 114, 40, board_label ? board_label : "ESP32 OS", 1,
+                             COL_CYAN, w - 4);
+            draw_text_region(w, 0, y0, 114, 52, version_str ? version_str : "0.1.0", 1, COL_MUTED,
+                             w - 4);
         } else {
-            /* Centered vertical hero for 320x240, 240x240, 135x240, 128x128 */
-            int sz = (h >= 220) ? 40 : 26;
-            int icon_cy = (h >= 220) ? (h / 2 - 28) : (h / 2 - 18);
+            /* Big centered vertical 2B-2 hero leaving bottom strip for live POST */
+            int sz = (h >= 220) ? 44 : 26;
+            int icon_cy = (h >= 220) ? (h / 2 - 36) : (h / 2 - 22);
             draw_mascot_2b2(w, y0, w / 2, icon_cy, sz);
 
             int scale = (w >= 200) ? 2 : 1;
             int title_w = 7 * 6 * scale;
             int tx = (w - title_w) / 2;
             int ty = icon_cy + sz + 14;
-            draw_text(w, y0, tx, ty, "PYLOT", scale, COL_WHITE);
-            draw_text(w, y0, tx + 5 * 6 * scale, ty, "OS", scale, COL_GOLD);
+            draw_text_region(w, 0, y0, tx, ty, "PYLOT", scale, COL_WHITE, w - 2);
+            draw_text_region(w, 0, y0, tx + 5 * 6 * scale, ty, "OS", scale, COL_GOLD, w - 2);
 
-            if (board_label != NULL && h >= 160) {
+            if (board_label != NULL && h >= 180) {
                 int bl_w = (int)strlen(board_label) * 6;
-                draw_text(w, y0, (w - bl_w) / 2, ty + 8 * scale + 6, board_label, 1, COL_CYAN);
+                draw_text_region(w, 0, y0, (w - bl_w) / 2, ty + 8 * scale + 5, board_label, 1,
+                                 COL_CYAN, w - 4);
             }
         }
 
         (void)hal_panel_blit_rgb565_le(0, y0, w, sh, s_strip);
+    }
+
+    hal_boot_splash_progress(disp, "BOOTING", "INIT HAL", 12, true);
+}
+
+void hal_boot_splash_progress(const hal_display_ops_t *disp, const char *step_label,
+                              const char *detail_label, uint8_t pct, bool ok) {
+    if (disp == NULL || disp->width == 0 || disp->height == 0 || disp->width > MAX_W) {
+        return;
+    }
+    if (pct > 100) {
+        pct = 100;
+    }
+
+    int w = disp->width;
+    int h = disp->height;
+    bool landscape_wide = (w >= 220 && h <= 160);
+
+    int rx = landscape_wide ? 114 : 8;
+    int ry = landscape_wide ? 68 : (h >= 180 ? (h - 48) : (h - 30));
+    int rw = landscape_wide ? (w - 118) : (w - 16);
+    int rh = h - ry - 4;
+    if (rw <= 16 || rh <= 16 || rw > MAX_W) {
+        return;
+    }
+
+    char pct_buf[8];
+    snprintf(pct_buf, sizeof(pct_buf), "%u%%", (unsigned)pct);
+    uint16_t accent = ok ? COL_GREEN : COL_GOLD_HI;
+    uint16_t bar_col = ok ? COL_CYAN : COL_GOLD;
+
+    for (int y0 = ry; y0 < ry + rh; y0 += STRIP_H) {
+        int sh = ((y0 + STRIP_H) <= (ry + rh)) ? STRIP_H : ((ry + rh) - y0);
+        for (int i = 0; i < rw * sh; ++i) {
+            s_strip[i] = COL_BG;
+        }
+
+        if (landscape_wide || h >= 180) {
+            draw_text_region(rw, rx, y0, rx, ry + 2, step_label ? step_label : "SELF-TEST", 1,
+                             COL_WHITE, rx + rw - 24);
+            draw_text_region(rw, rx, y0, rx + rw - (int)strlen(pct_buf) * 6, ry + 2, pct_buf, 1,
+                             COL_MUTED, rx + rw);
+            draw_text_region(rw, rx, y0, rx, ry + 14, detail_label ? detail_label : "", 1, accent,
+                             rx + rw);
+
+            int bar_y = ry + 28;
+            int bar_h = 9;
+            draw_rect_region(rw, rx, y0, rx, bar_y, rw, bar_h, COL_BEVEL);
+            draw_rect_region(rw, rx, y0, rx + 1, bar_y + 1, rw - 2, bar_h - 2, COL_SLATE);
+            int fill_w = ((rw - 2) * pct) / 100;
+            if (fill_w > 0) {
+                draw_rect_region(rw, rx, y0, rx + 1, bar_y + 1, fill_w, bar_h - 2, bar_col);
+            }
+        } else {
+            /* Ultra-compact 128x128 bottom bar */
+            draw_text_region(rw, rx, y0, rx, ry + 1, step_label ? step_label : "POST", 1, accent,
+                             rx + rw);
+            int bar_y = ry + 12;
+            draw_rect_region(rw, rx, y0, rx, bar_y, rw, 7, COL_SLATE);
+            int fill_w = (rw * pct) / 100;
+            if (fill_w > 0) {
+                draw_rect_region(rw, rx, y0, rx, bar_y, fill_w, 7, bar_col);
+            }
+        }
+
+        (void)hal_panel_blit_rgb565_le(rx, y0, rw, sh, s_strip);
     }
 }

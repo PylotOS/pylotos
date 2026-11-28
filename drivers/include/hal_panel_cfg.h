@@ -66,6 +66,19 @@ esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *p
 void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_label,
                             const char *version_str);
 
+/**
+ * @brief Update only the live Self-Test status & progress strip while keeping the
+ *        large 2B-2 Winged Microchip Aviator logo continuously visible on screen.
+ *
+ * @param disp Active display vtable (safe no-op if NULL).
+ * @param step_label Short current POST stage label (e.g., `"I2C0 BUS"`).
+ * @param detail_label Result detail (e.g., `"3 DEV (0X18,0X34)"`).
+ * @param pct Completion percentage (`0..100`).
+ * @param ok True for healthy cyan/green highlight, false for amber warning highlight.
+ */
+void hal_boot_splash_progress(const hal_display_ops_t *disp, const char *step_label,
+                              const char *detail_label, uint8_t pct, bool ok);
+
 #ifdef __cplusplus
 }
 #endif

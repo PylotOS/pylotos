@@ -169,16 +169,23 @@ def format_tty_report(report):
     return "\n".join(lines)
 
 
-def run_boot_post(cv=None):
-    """Run POST at boot, animating progress on `cv` and printing to USB TTY.
+def run_boot_post(cv=None, redraw_logo=False):
+    """Run POST at boot, keeping the big 2B-2 Aviator logo continuously on screen.
 
-    Pauses on a detailed screen ONLY if a hardware warning occurred, the user
-    held `G0`/`BtnA` during boot, or `post_mode == "full"` in Settings.
+    Updates only the live Self-Test progress strip next to/below the big logo
+    via `hal.boot_splash_progress()`. Pauses on a detailed summary ONLY if a
+    hardware warning occurred, `G0`/`BtnA` was held, or `post_mode == "full"`.
     """
     # Apply user-configured backlight brightness immediately
     if hasattr(hal, "display_backlight"):
         try:
             hal.display_backlight(cfg.get("brightness", 80))
+        except Exception:
+            pass
+
+    if redraw_logo and hasattr(hal, "boot_splash"):
+        try:
+            hal.boot_splash()
         except Exception:
             pass
 
@@ -189,35 +196,25 @@ def run_boot_post(cv=None):
     if cv is not None and cv.present:
         checks = report["checks"]
         total = len(checks)
+        use_native_logo = hasattr(hal, "boot_splash_progress")
         for idx, chk in enumerate(checks):
             pct = ((idx + 1) * 100) // total
+            if use_native_logo:
+                hal.boot_splash_progress(chk["name"], chk["detail"], pct, chk["ok"])
+            else:
+                def _draw_step(c, _chk=chk, _pct=pct):
+                    c.fill(theme.BG_MIDNIGHT)
+                    c.text(_chk["name"], 8, 24, theme.WHITE)
+                    c.text(_chk["detail"], 8, 38, theme.CYAN)
+                    c.progress_bar(8, 56, c.width - 16, 10, _pct, theme.CYAN)
+                cv.render(_draw_step)
+            _sleep_ms(145)
 
-            def _draw_step(c, _chk=chk, _pct=pct):
-                c.fill(theme.BG_MIDNIGHT)
-                c.fill_rect(0, 0, c.width, 16, theme.BG_DARK)
-                c.text("PYLOT", 6, 4, theme.WHITE)
-                c.text("OS", 46, 4, theme.GOLD)
-                c.text("SELF-TEST", c.width - 78, 4, theme.CYAN)
-
-                y_mid = max(24, c.height // 2 - 22)
-                c.text(_chk["name"] + ":", 8, y_mid, theme.TEXT)
-                c.text(
-                    _chk["detail"],
-                    8,
-                    y_mid + 12,
-                    theme.GREEN if _chk["ok"] else theme.GOLD_HI,
-                    max_chars=(c.width - 16) // 8,
-                )
-                c.progress_bar(8, y_mid + 30, c.width - 16, 10, _pct, theme.CYAN)
-                c.text(
-                    "{}%".format(_pct),
-                    max(8, c.width // 2 - 12),
-                    y_mid + 44,
-                    theme.MUTED,
-                )
-
-            cv.render(_draw_step)
-            _sleep_ms(85)
+        if use_native_logo:
+            final_lbl = "POST OK" if report["passed"] else "POST WARN"
+            final_det = "READY" if report["passed"] else "{} WARN".format(report["warnings"])
+            hal.boot_splash_progress(final_lbl, final_det, 100, report["passed"])
+            _sleep_ms(220)
 
         if cfg.get("sound", True) and hasattr(hal, "beep"):
             try:
