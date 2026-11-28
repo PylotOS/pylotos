@@ -1,0 +1,36 @@
+# Build artifacts
+build/
+dist/
+out/
+*.bin
+*.elf
+*.map
+*.uf2
+sdkconfig
+sdkconfig.old
+
+# Python
+__pycache__/
+*.py[cod]
+*.mpy
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local secrets & provisioning configs (NEVER commit credentials!)
+*.env
+.env*
+nvs_config.csv
+nvs_config.bin
+wifi_config.json
+secrets.json
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

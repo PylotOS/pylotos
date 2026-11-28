@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Generate multi-board GitHub Releases manifest.json and SHA256SUMS.txt."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+
+def parse_semver(version: str) -> tuple[int, int, int, str]:
+    """Parse a SemVer string (with optional leading 'v' and prerelease suffix)."""
+    clean = version.lstrip("v")
+    if "-" in clean:
+        core, prerelease = clean.split("-", 1)
+    else:
+        core, prerelease = clean, ""
+    parts = core.split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        raise ValueError(f"Invalid semantic version: {version!r}")
+    return int(parts[0]), int(parts[1]), int(parts[2]), prerelease
+
+
+def is_newer_version(candidate: str, current: str) -> bool:
+    """Return True if candidate SemVer is strictly newer than current."""
+    c_maj, c_min, c_pat, c_pre = parse_semver(candidate)
+    cur_maj, cur_min, cur_pat, cur_pre = parse_semver(current)
+    if (c_maj, c_min, c_pat) != (cur_maj, cur_min, cur_pat):
+        return (c_maj, c_min, c_pat) > (cur_maj, cur_min, cur_pat)
+    # Stable release (empty prerelease) is newer than a prerelease of the same core version
+    if cur_pre and not c_pre:
+        return True
+    if not cur_pre and c_pre:
+        return False
+    return c_pre > cur_pre
+
+
+def generate_manifest(
+    dist_dir: Path,
+    release_version: str,
+    channel: str = "stable",
+    published_at: str | None = None,
+) -> dict:
+    """Scan dist/<board>/artifact.json files and emit a unified manifest dict."""
+    parse_semver(release_version)
+    boards: dict[str, dict] = {}
+    for artifact_path in sorted(dist_dir.glob("*/artifact.json")):
+        data = json.loads(artifact_path.read_text(encoding="utf-8"))
+        board_id = data["board_id"]
+        boards[board_id] = {
+            "chip": data["chip"],
+            "min_kernel_version": data.get("min_kernel_version", "0.1.0"),
+            "ota_bin": data["ota_bin"],
+            "ota_size": data["ota_size"],
+            "ota_sha256": data["ota_sha256"],
+            "full_bin": data.get("full_bin"),
+            "full_size": data.get("full_size", 0),
+            "full_sha256": data.get("full_sha256"),
+        }
+
+    if not boards:
+        raise RuntimeError(f"No board artifact.json files found under {dist_dir}")
+
+    return {
+        "schema_version": 1,
+        "release_version": release_version.lstrip("v"),
+        "published_at": published_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "channel": channel,
+        "boards": boards,
+    }
+
+
+def write_checksums(manifest: dict, output_path: Path) -> None:
+    lines: list[str] = []
+    for _board_id, entry in sorted(manifest["boards"].items()):
+        lines.append(f"{entry['ota_sha256']}  {entry['ota_bin']}")
+        if entry.get("full_bin") and entry.get("full_sha256"):
+            lines.append(f"{entry['full_sha256']}  {entry['full_bin']}")
+    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Generate PylotOS multi-board release manifest.")
+    parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
+    parser.add_argument("--version", required=True, help="Release version (e.g., 0.1.0)")
+    parser.add_argument("--channel", default="stable", choices=["stable", "beta", "dev"])
+    parser.add_argument("--out", type=Path, default=Path("dist/manifest.json"))
+    parser.add_argument("--checksums", type=Path, default=Path("dist/SHA256SUMS.txt"))
+    args = parser.parse_args(argv)
+
+    manifest = generate_manifest(args.dist_dir, args.version, channel=args.channel)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    write_checksums(manifest, args.checksums)
+    print(f"Wrote {args.out} ({len(manifest['boards'])} board(s)) and {args.checksums}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

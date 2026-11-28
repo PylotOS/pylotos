@@ -1,0 +1,33 @@
+[project]
+name = "pylotos-tools"
+version = "0.1.0"
+description = "Build, manifest, provisioning, and host test tooling for PylotOS"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+exclude = [
+    "micropython",
+    "build",
+    "dist",
+    ".venv",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = [
+    "E501",  # handled by formatter
+]
+
+[tool.ruff.lint.per-file-ignores]
+# MicroPython kernel/app code runs on MicroPython 3.4-ish subset (avoid CPython-only UP rules)
+"kernel/**/*.py" = ["UP", "F821"]
+"apps/**/*.py" = ["UP", "F821"]
+"boards/**/manifest.py" = ["F821"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/host_py"]
+pythonpath = ["tools", "kernel"]

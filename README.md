@@ -1,0 +1,91 @@
+# PylotOS
+
+[![CI](https://github.com/PylotOS/pylotos/actions/workflows/ci.yml/badge.svg)](https://github.com/PylotOS/pylotos/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**PylotOS** (`pylotos.org`) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates** and a **cloud-free LAN Developer & AI Bridge**.
+
+> **Status:** Active early development (Phase 1 – Foundation & M5Stack Core2 reference bring-up).
+
+---
+
+## Core Design Principles
+
+1. **Pure-C Hardware Layer, Python Runtime:** Time-critical drivers (PMIC, SPI DMA display, capacitive touch, IMU, RTC, shared SPI/I2C bus locking, and HTTPS OTA) live in pure C via ESP-IDF and MicroPython `USER_C_MODULES`. Application logic runs in MicroPython.
+2. **Zero Driver Duplication Across Boards:** Reusable chip drivers (`drivers/`) implement strict C vtables (`hal_pmic_ops_t`, `hal_display_ops_t`, etc.) while each board (`boards/<board_id>/`) is a thin declarative profile with runtime hardware probing (e.g., auto-detecting M5Stack Core2 v1.0 `AXP192` vs. v1.1 `AXP2101`).
+3. **Anti-Brick GitHub Dual-OTA:** Native C `esp_https_ota` with ESP-IDF's full root CA bundle (`esp_crt_bundle`), HTTP 302 redirect handling, SHA-256 verification, dual `ota_0`/`ota_1` slots, and hardware bootloader rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`).
+4. **Cloud-Free Dev & AI Ecosystem:** Planned LAN WebSocket JSON-RPC bridge (`mDNS` + on-screen 6-digit PIN), self-describing `hal.board.describe()`, repo-bundled `skills/pylotos-dev/SKILL.md`, and local MCP tooling compatible with any AI coding agent or IDE.
+5. **Zero-Touch First Flash:** One-click Web Flasher (`flash.pylotos.org`) with client-side NVS Wi-Fi & OTA repo provisioning plus automatic Captive Portal fallback.
+
+---
+
+## Supported & Planned Boards
+
+PylotOS is vendor-neutral and targets the broader ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`, `ESP32-P4`), starting with the M5Stack ecosystem as initial reference hardware:
+
+| Board ID | MCU | Flash / PSRAM | Partition Profile | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| `m5stack_core2` *(v1.0 & v1.1)* | `esp32` | 16 MB / 8 MB | `16MiB-ota` (4 MB x 2 + 7.87 MB VFS) | **Phase 1 (Active Reference)** |
+| `generic_esp32` | `esp32` | 4–16 MB | `4MiB-ota` / `16MiB-ota` | Planned (Phase 7) |
+| `m5stack_cores3` | `esp32s3` | 16 MB / 8 MB | `16MiB-ota` | Planned (Phase 7) |
+| `m5stack_cardputer` *(v1 & ADV)* | `esp32s3` | 8 MB / 0 MB | `8MiB-ota` | Planned |
+| `m5stack_stickc_plus2` | `esp32` | 8 MB / 2 MB | `8MiB-ota` | Planned |
+| `m5stack_atoms3` *(S3 / S3R)* | `esp32s3` | 8 MB / 0–8 MB | `8MiB-ota` | Planned |
+
+---
+
+## Repository Layout
+
+```text
+pylotos/
+├── boards/          # Thin board profiles (sdkconfig, mpconfigboard, board_init.c)
+├── cmodules/        # MicroPython USER_C_MODULES (hal, sys_ota, sys_bridge)
+├── drivers/         # Reusable pure-C ESP-IDF chip drivers & vtable headers
+├── kernel/          # Frozen MicroPython OS layer (boot.py, OTA, Wi-Fi, AppLoader)
+├── partitions/      # Standard 4 / 8 / 16 MiB Dual-OTA partition tables
+├── tools/           # Cross-platform build, manifest, and provisioning CLIs
+├── tests/           # Host unit tests (pytest) and on-device self-tests
+└── micropython/     # Upstream MicroPython Git submodule (unmodified)
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full technical design, partition tables, OTA manifest schema, and 7-phase roadmap.
+
+---
+
+## Quick Start (Building from Source)
+
+### Prerequisites
+- **ESP-IDF `v5.5.2`** (matching pinned MicroPython `v1.29.0`) or Docker (`espressif/idf:v5.5.2`)
+- **Python 3.11+** and **Git**
+
+### Clone & Build
+
+```bash
+git clone --recursive https://github.com/PylotOS/pylotos.git
+cd pylotos
+
+# Inside an activated ESP-IDF v5.5.2 environment:
+python3 tools/build.py --board m5stack_core2
+```
+
+Build outputs are written to `dist/m5stack_core2/`:
+- `pylotos-m5stack_core2-<version>-full.bin` — Full merged image for initial USB / Web Flasher installation (`0x1000` on ESP32, `0x0` on ESP32-S3).
+- `pylotos-m5stack_core2-<version>-ota.bin` — Application-only image for GitHub Releases OTA updates.
+
+### Running Host Tests & Linters
+
+```bash
+python -m pip install pytest ruff
+ruff check tools kernel tests
+pytest
+```
+
+---
+
+## Contributing & Security
+
+- Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a Pull Request. All merges to `main` go through Squash & Merge PRs with passing CI.
+- Security guidelines and vulnerability reporting are documented in [SECURITY.md](SECURITY.md).
+- Licensed under the [MIT License](LICENSE).
+
+*M5Stack and ESP32 are trademarks of their respective owners. PylotOS is an independent open-source project and is not affiliated with or endorsed by M5Stack or Espressif.*

@@ -1,0 +1,79 @@
+"""Host unit tests validating all PylotOS Dual-OTA partition tables and board metadata."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+PARTITIONS_DIR = REPO_ROOT / "partitions"
+BOARDS_DIR = REPO_ROOT / "boards"
+
+PARTITION_EXPECTATIONS = [
+    ("partitions_16MiB_ota.csv", 16 * 1024 * 1024),
+    ("partitions_8MiB_ota.csv", 8 * 1024 * 1024),
+    ("partitions_4MiB_ota.csv", 4 * 1024 * 1024),
+]
+
+
+def parse_partitions(csv_path: Path) -> list[dict]:
+    entries = []
+    for raw in csv_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        assert len(parts) >= 5, f"Malformed partition row in {csv_path}: {raw}"
+        entries.append(
+            {
+                "name": parts[0],
+                "type": parts[1],
+                "subtype": parts[2],
+                "offset": int(parts[3], 0),
+                "size": int(parts[4], 0),
+            }
+        )
+    return entries
+
+
+@pytest.mark.parametrize("filename,expected_total", PARTITION_EXPECTATIONS)
+def test_dual_ota_partition_layout(filename: str, expected_total: int) -> None:
+    path = PARTITIONS_DIR / filename
+    assert path.is_file(), f"Missing partition table: {path}"
+    rows = parse_partitions(path)
+    by_name = {r["name"]: r for r in rows}
+
+    # Required Dual-OTA partitions
+    for req in ("nvs", "otadata", "phy_init", "ota_0", "ota_1", "vfs"):
+        assert req in by_name, f"{filename} missing required partition {req!r}"
+
+    # No overlapping ranges and sorted offsets
+    prev_end = 0
+    for r in rows:
+        assert r["offset"] >= prev_end, f"Overlap in {filename} at {r['name']}"
+        assert r["size"] > 0
+        prev_end = r["offset"] + r["size"]
+
+    # Total flash coverage matches exact flash size
+    assert prev_end == expected_total, (
+        f"{filename} ends at 0x{prev_end:X}, expected 0x{expected_total:X}"
+    )
+
+    # App slots must be 64 KiB aligned and identically sized
+    for slot in ("ota_0", "ota_1"):
+        assert by_name[slot]["offset"] % 0x10000 == 0, f"{slot} offset not 64 KiB aligned"
+        assert by_name[slot]["size"] <= 0x400000, f"{slot} exceeds 4 MiB ESP32 MMU cache limit"
+    assert by_name["ota_0"]["size"] == by_name["ota_1"]["size"]
+
+
+def test_board_manifests_valid() -> None:
+    board_files = list(BOARDS_DIR.glob("*/board.json"))
+    assert board_files, "Expected at least one board.json under boards/"
+    for bf in board_files:
+        meta = json.loads(bf.read_text(encoding="utf-8"))
+        assert meta["board_id"] == bf.parent.name
+        assert meta["chip"] in {"esp32", "esp32s3", "esp32c3", "esp32c6", "esp32p4"}
+        part_path = REPO_ROOT / meta["partition_table"]
+        assert part_path.is_file(), f"Board {meta['board_id']} references missing {part_path}"

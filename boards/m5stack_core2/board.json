@@ -1,0 +1,10 @@
+{
+  "board_id": "m5stack_core2",
+  "board_name": "M5Stack Core2 (v1.0 & v1.1)",
+  "chip": "esp32",
+  "flash_mb": 16,
+  "psram_mb": 8,
+  "partition_table": "partitions/partitions_16MiB_ota.csv",
+  "min_kernel_version": "0.1.0",
+  "flash_offset": "0x1000"
+}

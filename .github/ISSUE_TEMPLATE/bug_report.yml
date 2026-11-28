@@ -1,0 +1,29 @@
+name: Bug Report
+description: Report a bug in PylotOS firmware, C HAL, OTA, or tooling
+labels: ["bug"]
+body:
+  - type: input
+    id: board
+    attributes:
+      label: Target Board & Hardware Revision
+      placeholder: e.g., M5Stack Core2 v1.1 (AXP2101)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PylotOS Version / Commit SHA
+      placeholder: e.g., v0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description & Steps to Reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Serial / REPL Logs
+      render: text

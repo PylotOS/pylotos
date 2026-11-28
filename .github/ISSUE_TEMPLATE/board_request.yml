@@ -1,0 +1,30 @@
+name: New Board Support Request
+description: Request or propose support for a new ESP32 board
+labels: ["board-support", "enhancement"]
+body:
+  - type: input
+    id: board_name
+    attributes:
+      label: Board Name & Manufacturer
+      placeholder: e.g., M5Stack CoreS3
+    validations:
+      required: true
+  - type: dropdown
+    id: chip
+    attributes:
+      label: ESP32 Chip Family
+      options:
+        - esp32
+        - esp32s3
+        - esp32c3
+        - esp32c6
+        - esp32p4
+    validations:
+      required: true
+  - type: textarea
+    id: peripherals
+    attributes:
+      label: Hardware Specs & Peripheral Chips
+      description: Flash/PSRAM size, PMIC, display controller, touch IC, IMU, RTC, schematic link.
+    validations:
+      required: true
