@@ -745,6 +745,10 @@ def write_web_flasher(
     for extra in extra_files:
         shutil.copy2(extra, firmware_out / extra.name)
 
+    nvs_js_src = WEBSITE_DIR / "nvs_gen.js"
+    if nvs_js_src.is_file():
+        shutil.copy2(nvs_js_src, flash_dir / "nvs_gen.js")
+
     manifest_count = 0
     catalog_entries: list[dict[str, object]] = []
     board_cards_html: list[str] = []
@@ -795,6 +799,7 @@ def write_web_flasher(
             "flash_mib": board.flash_mib,
             "psram_mib": board.psram_mib,
             "flash_offset": board.flash_offset,
+            "flash_offset_int": board.flash_offset_int,
             "boot_hint": board.boot_hint,
             "guide_href": guide_rel,
             "ready": fw is not None,
@@ -851,6 +856,7 @@ def write_web_flasher(
     )
 
     esp_script = (
+        '\n  <script src="./nvs_gen.js"></script>'
         '\n  <script type="module" '
         'src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>'
     )
@@ -932,6 +938,69 @@ def write_web_flasher(
           <span id="sel-boot-hint">{html.escape(str(default_entry["boot_hint"]))}</span>
         </div>
 
+        <details class="prov-panel" id="prov-panel">
+          <summary class="prov-summary">
+            <span>&#9881; Pre-Configure Wi-Fi &amp; Device Settings</span>
+            <span class="prov-pill" id="prov-badge">Optional</span>
+          </summary>
+          <div class="prov-body">
+            <p class="prov-note">
+              100% client-side: packed into a 24 KiB ESP-IDF NVS v2 image in your browser RAM. Passwords never leave your device.
+            </p>
+            <div class="prov-grid">
+              <label class="prov-field">
+                <span>Primary Wi-Fi SSID (2.4 GHz)</span>
+                <input id="prov-ssid1" type="text" maxlength="32" autocomplete="off" placeholder="Home / Lab Wi-Fi">
+              </label>
+              <label class="prov-field">
+                <span>Primary Wi-Fi Password</span>
+                <input id="prov-pass1" type="password" maxlength="63" autocomplete="new-password" placeholder="WPA2 password">
+              </label>
+              <label class="prov-field">
+                <span>Backup / Hotspot SSID</span>
+                <input id="prov-ssid2" type="text" maxlength="32" autocomplete="off" placeholder="Optional mobile hotspot">
+              </label>
+              <label class="prov-field">
+                <span>Backup Password</span>
+                <input id="prov-pass2" type="password" maxlength="63" autocomplete="new-password" placeholder="Optional">
+              </label>
+              <label class="prov-field">
+                <span>Device Hostname</span>
+                <input id="prov-hostname" type="text" maxlength="30" autocomplete="off" placeholder="pylot-cardputer-adv">
+              </label>
+              <label class="prov-field">
+                <span>Timezone (POSIX TZ)</span>
+                <input id="prov-tz" type="text" maxlength="40" value="UTC0" placeholder="CET-1CEST,M3.5.0,M10.5.0/3">
+              </label>
+              <label class="prov-field">
+                <span>Display Brightness (<strong id="prov-bri-lbl">80%</strong>)</span>
+                <input id="prov-brightness" type="range" min="20" max="100" step="10" value="80">
+              </label>
+              <label class="prov-field">
+                <span>Startup Mode</span>
+                <select id="prov-boot">
+                  <option value="launcher" selected>PylotOS Launcher UI</option>
+                  <option value="app">Apps Menu (/apps)</option>
+                  <option value="repl">USB REPL Only</option>
+                </select>
+              </label>
+            </div>
+            <label class="prov-check">
+              <input id="prov-sound" type="checkbox" checked>
+              <span>Enable boot &amp; UI feedback tones</span>
+            </label>
+            <div class="prov-actions">
+              <button type="button" class="btn btn-gold btn-sm" id="prov-apply-btn" style="flex:1;">
+                Apply Settings to Firmware
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="prov-clear-btn">
+                Reset
+              </button>
+            </div>
+            <div class="prov-status" id="prov-status" aria-live="polite"></div>
+          </div>
+        </details>
+
         <div class="flash-cta-wrap">
           <esp-web-install-button id="install-btn"{default_manifest_attr}>
             <button slot="activate" class="btn btn-primary btn-flash-lg" id="activate-btn" type="button">
@@ -982,9 +1051,48 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         </div>
         <div class="step-card">
           <span class="step-num">3</span>
-          <h3 style="margin:0 0 6px;color:var(--pylot-white);font-size:1.05rem;">Inspect Hardware &amp; OTA</h3>
-          <p style="margin:0;font-size:0.9rem;color:var(--pylot-muted);">Open <strong>Logs &amp; Console</strong> (or <code>mpremote repl</code>) and run <code>import pylot; print(pylot.describe())</code>.</p>
+          <h3 style="margin:0 0 6px;color:var(--pylot-white);font-size:1.05rem;">Boot Splash, POST &amp; USB TTY</h3>
+          <p style="margin:0;font-size:0.9rem;color:var(--pylot-muted);">Watch the 2B-2 Aviator splash + 7-stage Self-Test on screen, navigate <strong>Settings</strong> &amp; <strong>Diagnostics</strong>, or open the Web USB Console below.</p>
         </div>
+      </div>
+    </section>
+
+    <section class="tty-section" id="web-tty">
+      <div class="tty-card">
+        <div class="tty-header">
+          <div>
+            <span class="eyebrow">WebSerial USB Console &middot; 115200 8N1</span>
+            <h2 class="section-title" style="font-size:1.4rem;margin:8px 0 4px;">Live <code>pylot&gt;</code> TTY &amp; MicroPython REPL</h2>
+            <p style="margin:0;font-size:0.88rem;color:var(--pylot-muted);">
+              Connect after rebooting your board to inspect POST results, configure Wi-Fi, run hardware self-tests, or enter the interactive Python REPL.
+            </p>
+          </div>
+          <div class="tty-controls">
+            <button type="button" class="btn btn-primary btn-sm" id="tty-connect-btn">Connect USB TTY</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="tty-disconnect-btn" disabled>Disconnect</button>
+          </div>
+        </div>
+
+        <div class="tty-quickbar" role="group" aria-label="Quick TTY Commands">
+          <button type="button" class="filter-btn tty-qbtn" data-cmd="help">help</button>
+          <button type="button" class="filter-btn tty-qbtn" data-cmd="status">status</button>
+          <button type="button" class="filter-btn tty-qbtn" data-cmd="selftest">selftest</button>
+          <button type="button" class="filter-btn tty-qbtn" data-cmd="i2c">i2c</button>
+          <button type="button" class="filter-btn tty-qbtn" data-cmd="wifi scan">wifi scan</button>
+          <button type="button" class="filter-btn tty-qbtn" data-cmd="config">config</button>
+          <button type="button" class="filter-btn tty-qbtn" data-cmd="repl">repl (&gt;&gt;&gt;)</button>
+          <button type="button" class="filter-btn" id="tty-ctrlc-btn">Ctrl+C</button>
+          <button type="button" class="filter-btn" id="tty-clear-btn">Clear</button>
+        </div>
+
+        <pre class="tty-screen" id="tty-screen">Disconnected. Click "Connect USB TTY" above after flashing &amp; rebooting your PylotOS board.
+</pre>
+
+        <form class="tty-input-row" id="tty-form">
+          <span class="tty-prompt-lbl">USB &gt;</span>
+          <input id="tty-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type a pylot> command (e.g. status, selftest, wifi set MySSID MyPass, repl) and press Enter...">
+          <button type="submit" class="btn btn-gold btn-sm">Send</button>
+        </form>
       </div>
     </section>
   </section>
@@ -997,18 +1105,147 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   const catalog = {catalog_json_safe};
   const byId = Object.fromEntries(catalog.map((b) => [b.board_id, b]));
   const cards = document.querySelectorAll('.board-card');
-  const filterBtns = document.querySelectorAll('.filter-btn');
+  const filterBtns = document.querySelectorAll('#board-picker, .flasher-layout .filter-btn');
+  const socFilterBtns = document.querySelectorAll('.flasher-layout .filter-btn');
   const installBtn = document.getElementById('install-btn');
   const notStaged = document.getElementById('not-staged-msg');
+
+  let activeEntry = catalog[0];
+  let activeBlobUrls = [];
+  let customSettingsActive = false;
+  const rawFwCache = new Map();
 
   if (!('serial' in navigator)) {{
     const warn = document.getElementById('browser-warning');
     if (warn) warn.style.display = 'block';
   }}
 
+  function revokeBlobs() {{
+    activeBlobUrls.forEach((u) => URL.revokeObjectURL(u));
+    activeBlobUrls = [];
+  }}
+
+  const briSlider = document.getElementById('prov-brightness');
+  const briLbl = document.getElementById('prov-bri-lbl');
+  if (briSlider && briLbl) {{
+    briSlider.addEventListener('input', () => {{
+      briLbl.textContent = briSlider.value + '%';
+    }});
+  }}
+
+  function readProvisioningFields() {{
+    return {{
+      wifi_ssid: document.getElementById('prov-ssid1').value.trim(),
+      wifi_pass: document.getElementById('prov-pass1').value,
+      wifi2_ssid: document.getElementById('prov-ssid2').value.trim(),
+      wifi2_pass: document.getElementById('prov-pass2').value,
+      wifi_auto: true,
+      hostname: document.getElementById('prov-hostname').value.trim(),
+      tz: document.getElementById('prov-tz').value.trim() || 'UTC0',
+      brightness: parseInt(document.getElementById('prov-brightness').value, 10) || 80,
+      sound: document.getElementById('prov-sound').checked,
+      boot_mode: document.getElementById('prov-boot').value || 'launcher',
+    }};
+  }}
+
+  async function applyProvisioningToBoard(entry) {{
+    const statusEl = document.getElementById('prov-status');
+    const badgeEl = document.getElementById('prov-badge');
+    const dl = document.getElementById('sel-download');
+    if (!entry || !entry.ready || !entry.download || !window.PylotNVS) {{
+      if (statusEl) {{
+        statusEl.textContent = 'Staged firmware binary required to inject NVS settings.';
+        statusEl.className = 'prov-status warn';
+      }}
+      return;
+    }}
+
+    try {{
+      statusEl.textContent = 'Building 24 KiB NVS v2 image & patching firmware in browser RAM...';
+      statusEl.className = 'prov-status';
+
+      let baseBytes = rawFwCache.get(entry.download);
+      if (!baseBytes) {{
+        const resp = await fetch(entry.download);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status + ' fetching ' + entry.download);
+        baseBytes = new Uint8Array(await resp.arrayBuffer());
+        rawFwCache.set(entry.download, baseBytes);
+      }}
+
+      const cfgJson = window.PylotNVS.buildConfigJson(readProvisioningFields());
+      const nvsBytes = window.PylotNVS.generateNvsPartition(cfgJson);
+      const patched = window.PylotNVS.patchFullFirmwareImage(
+        baseBytes,
+        nvsBytes,
+        entry.flash_offset_int || 0
+      );
+
+      revokeBlobs();
+      const binBlobUrl = URL.createObjectURL(new Blob([patched], {{ type: 'application/octet-stream' }}));
+      const dynManifest = {{
+        name: 'PylotOS (' + entry.name + ' · Configured)',
+        version: entry.version,
+        new_install_prompt_erase: true,
+        builds: [
+          {{
+            chipFamily: entry.chip_family,
+            parts: [{{ path: binBlobUrl, offset: entry.flash_offset_int || 0 }}],
+          }},
+        ],
+      }};
+      const manifestBlobUrl = URL.createObjectURL(
+        new Blob([JSON.stringify(dynManifest)], {{ type: 'application/json' }})
+      );
+      activeBlobUrls.push(binBlobUrl, manifestBlobUrl);
+
+      installBtn.setAttribute('manifest', manifestBlobUrl);
+      const outName = entry.filename.replace('-full.bin', '-configured-full.bin');
+      dl.href = binBlobUrl;
+      dl.setAttribute('download', outName);
+      dl.textContent = 'Download Configured *-full.bin';
+
+      customSettingsActive = true;
+      badgeEl.textContent = 'Active';
+      badgeEl.classList.add('active');
+      statusEl.textContent =
+        'Ready! Custom NVS v2 partition (0x9000) injected into Web Installer & Download.';
+      statusEl.className = 'prov-status ok';
+    }} catch (err) {{
+      statusEl.textContent = 'Provisioning error: ' + err.message;
+      statusEl.className = 'prov-status warn';
+    }}
+  }}
+
+  function clearProvisioning() {{
+    customSettingsActive = false;
+    revokeBlobs();
+    document.getElementById('prov-ssid1').value = '';
+    document.getElementById('prov-pass1').value = '';
+    document.getElementById('prov-ssid2').value = '';
+    document.getElementById('prov-pass2').value = '';
+    document.getElementById('prov-hostname').value = '';
+    document.getElementById('prov-tz').value = 'UTC0';
+    document.getElementById('prov-brightness').value = '80';
+    document.getElementById('prov-bri-lbl').textContent = '80%';
+    document.getElementById('prov-boot').value = 'launcher';
+    document.getElementById('prov-sound').checked = true;
+    const badgeEl = document.getElementById('prov-badge');
+    badgeEl.textContent = 'Optional';
+    badgeEl.classList.remove('active');
+    const statusEl = document.getElementById('prov-status');
+    statusEl.textContent = '';
+    selectBoard(activeEntry.board_id, false);
+  }}
+
+  document.getElementById('prov-apply-btn').addEventListener('click', () => {{
+    applyProvisioningToBoard(activeEntry);
+  }});
+  document.getElementById('prov-clear-btn').addEventListener('click', clearProvisioning);
+
   function selectBoard(boardId, pushUrl) {{
     const entry = byId[boardId] || catalog[0];
     if (!entry) return;
+    activeEntry = entry;
 
     cards.forEach((card) => {{
       card.classList.toggle('selected', card.dataset.board === entry.board_id);
@@ -1031,6 +1268,11 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       'esptool --chip ' + entry.chip + ' erase_flash\\n' +
       'esptool --chip ' + entry.chip + ' write_flash ' + entry.flash_offset + ' ' + entry.filename;
 
+    const hnInput = document.getElementById('prov-hostname');
+    if (hnInput) {{
+      hnInput.placeholder = 'pylot-' + entry.board_id.replace('m5stack_', '').replace(/_/g, '-');
+    }}
+
     const dl = document.getElementById('sel-download');
     if (entry.ready && entry.manifest) {{
       installBtn.setAttribute('manifest', entry.manifest);
@@ -1040,6 +1282,9 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       dl.setAttribute('download', entry.filename);
       dl.setAttribute('title', entry.filename);
       dl.textContent = 'Download *-full.bin';
+      if (customSettingsActive) {{
+        applyProvisioningToBoard(entry);
+      }}
     }} else {{
       installBtn.removeAttribute('manifest');
       installBtn.style.display = 'none';
@@ -1060,15 +1305,100 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     card.addEventListener('click', () => selectBoard(card.dataset.board, true));
   }});
 
-  filterBtns.forEach((btn) => {{
+  socFilterBtns.forEach((btn) => {{
     btn.addEventListener('click', () => {{
-      filterBtns.forEach((b) => b.classList.remove('active'));
+      socFilterBtns.forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       const chip = btn.dataset.filter;
       cards.forEach((card) => {{
         card.style.display = (chip === 'all' || card.dataset.chip === chip) ? '' : 'none';
       }});
     }});
+  }});
+
+  // --- Built-In WebSerial USB TTY Console ---
+  let ttyPort = null;
+  let ttyReader = null;
+  let ttyWriter = null;
+  const ttyScreen = document.getElementById('tty-screen');
+  const ttyConnectBtn = document.getElementById('tty-connect-btn');
+  const ttyDisconnectBtn = document.getElementById('tty-disconnect-btn');
+  const ttyInput = document.getElementById('tty-input');
+
+  function appendTty(text) {{
+    ttyScreen.textContent += text;
+    if (ttyScreen.textContent.length > 24000) {{
+      ttyScreen.textContent = ttyScreen.textContent.slice(-18000);
+    }}
+    ttyScreen.scrollTop = ttyScreen.scrollHeight;
+  }}
+
+  async function sendTtyRaw(str) {{
+    if (!ttyWriter) {{
+      appendTty('\\n[Not connected — click Connect USB TTY first]\\n');
+      return;
+    }}
+    await ttyWriter.write(new TextEncoder().encode(str));
+  }}
+
+  ttyConnectBtn.addEventListener('click', async () => {{
+    if (!('serial' in navigator)) {{
+      appendTty('\\n[WebSerial requires desktop Chrome, Edge, or Opera]\\n');
+      return;
+    }}
+    try {{
+      ttyPort = await navigator.serial.requestPort();
+      await ttyPort.open({{ baudRate: 115200 }});
+      ttyWriter = ttyPort.writable.getWriter();
+      ttyConnectBtn.disabled = true;
+      ttyDisconnectBtn.disabled = false;
+      ttyScreen.textContent = '[Connected at 115200 baud — press Enter or click a quick command]\\n';
+      await sendTtyRaw('\\r\\n');
+      const decoder = new TextDecoder();
+      while (ttyPort && ttyPort.readable) {{
+        ttyReader = ttyPort.readable.getReader();
+        try {{
+          while (true) {{
+            const {{ value, done }} = await ttyReader.read();
+            if (done) break;
+            if (value) appendTty(decoder.decode(value, {{ stream: true }}));
+          }}
+        }} finally {{
+          ttyReader.releaseLock();
+          ttyReader = null;
+        }}
+      }}
+    }} catch (err) {{
+      appendTty('\\n[Serial status: ' + err.message + ']\\n');
+      ttyConnectBtn.disabled = false;
+      ttyDisconnectBtn.disabled = true;
+    }}
+  }});
+
+  ttyDisconnectBtn.addEventListener('click', async () => {{
+    try {{
+      if (ttyReader) await ttyReader.cancel();
+      if (ttyWriter) {{ ttyWriter.releaseLock(); ttyWriter = null; }}
+      if (ttyPort) {{ await ttyPort.close(); ttyPort = null; }}
+    }} catch (_e) {{}}
+    ttyConnectBtn.disabled = false;
+    ttyDisconnectBtn.disabled = true;
+    appendTty('\\n[Disconnected]\\n');
+  }});
+
+  document.getElementById('tty-form').addEventListener('submit', async (ev) => {{
+    ev.preventDefault();
+    const cmd = ttyInput.value;
+    ttyInput.value = '';
+    await sendTtyRaw(cmd + '\\r\\n');
+  }});
+
+  document.querySelectorAll('.tty-qbtn').forEach((btn) => {{
+    btn.addEventListener('click', () => sendTtyRaw(btn.dataset.cmd + '\\r\\n'));
+  }});
+  document.getElementById('tty-ctrlc-btn').addEventListener('click', () => sendTtyRaw('\\x03'));
+  document.getElementById('tty-clear-btn').addEventListener('click', () => {{
+    ttyScreen.textContent = '';
   }});
 
   const initial = new URLSearchParams(window.location.search).get('board');

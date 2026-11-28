@@ -1,0 +1,166 @@
+/* PylotOS Client-Side ESP-IDF NVS v2 Partition Generator (`window.PylotNVS`)
+ *
+ * Generates a bit-exact 24 KiB (0x6000) ESP-IDF v5.x NVS v2 partition in browser
+ * RAM (zero server roundtrip — Wi-Fi passwords never leave the user's browser!)
+ * matching `tools/provision.py` and `esp_rom_crc32_le(0xFFFFFFFF, ...)`.
+ */
+(function (global) {
+  "use strict";
+
+  const NVS_PARTITION_OFFSET = 0x9000;
+  const NVS_PARTITION_SIZE = 0x6000; // 24,576 bytes (6 x 4096-byte pages)
+  const NVS_PAGE_SIZE = 4096;
+  const NVS_VERSION_V2 = 0xfe;
+  const NVS_PAGE_ACTIVE = 0xfffffffe;
+  const ITEM_TYPE_U8 = 0x01;
+  const ITEM_TYPE_SZ = 0x21;
+  const CHUNK_ANY = 0xff;
+
+  const CRC_TABLE = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    CRC_TABLE[i] = c >>> 0;
+  }
+
+  /** Exact match for ESP32 ROM `esp_rom_crc32_le(initCrc, bytes, len)`. */
+  function espCrc32(bytes, initCrc) {
+    let crc = (~(initCrc === undefined ? 0xffffffff : initCrc)) >>> 0;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = (CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8)) >>> 0;
+    }
+    return (~crc) >>> 0;
+  }
+
+  function packKey16(name) {
+    const enc = new TextEncoder().encode(name);
+    if (enc.length > 15) {
+      throw new Error("NVS key exceeds 15 bytes: " + name);
+    }
+    const out = new Uint8Array(16);
+    out.set(enc, 0);
+    return out;
+  }
+
+  function packItemWithCrc(nsIndex, datatype, span, chunkIdx, key, data8) {
+    const item = new Uint8Array(32);
+    const dv = new DataView(item.buffer);
+    item[0] = nsIndex & 0xff;
+    item[1] = datatype & 0xff;
+    item[2] = span & 0xff;
+    item[3] = chunkIdx & 0xff;
+    item.set(packKey16(key), 8);
+    item.set(data8, 24);
+
+    const crcInput = new Uint8Array(28);
+    crcInput.set(item.subarray(0, 4), 0);
+    crcInput.set(item.subarray(8, 32), 4);
+    dv.setUint32(4, espCrc32(crcInput, 0xffffffff), true);
+    return item;
+  }
+
+  function markEntriesWritten(page, startEntry, count) {
+    for (let idx = startEntry; idx < startEntry + count; idx++) {
+      const byteIdx = 32 + (idx >> 2);
+      const bitShift = (idx & 3) * 2;
+      page[byteIdx] &= ~(1 << bitShift);
+    }
+  }
+
+  function buildConfigJson(fields) {
+    const doc = { ver: 1 };
+    const keys = [
+      "hostname",
+      "wifi_ssid",
+      "wifi_pass",
+      "wifi2_ssid",
+      "wifi2_pass",
+      "wifi_auto",
+      "tz",
+      "brightness",
+      "sound",
+      "sleep_sec",
+      "boot_mode",
+      "post_mode",
+      "ota_repo",
+      "ota_channel",
+    ];
+    for (const k of keys) {
+      const v = fields[k];
+      if (v !== undefined && v !== null && v !== "") {
+        doc[k] = v;
+      }
+    }
+    return JSON.stringify(doc);
+  }
+
+  function generateNvsPartition(configJson, namespace, key) {
+    const ns = namespace || "pylotos";
+    const k = key || "cfg";
+    const rawUtf8 = new TextEncoder().encode(configJson);
+    const strBytes = new Uint8Array(rawUtf8.length + 1);
+    strBytes.set(rawUtf8, 0);
+    strBytes[rawUtf8.length] = 0;
+
+    const dataSize = strBytes.length;
+    const dataEntries = Math.ceil(dataSize / 32);
+    const totalSpan = 1 + dataEntries;
+    if (1 + totalSpan > 126) {
+      throw new Error("Configuration is too large for a single NVS page.");
+    }
+
+    const part = new Uint8Array(NVS_PARTITION_SIZE);
+    part.fill(0xff);
+    const page = part.subarray(0, NVS_PAGE_SIZE);
+    const pageDv = new DataView(part.buffer, 0, NVS_PAGE_SIZE);
+
+    // 1. Page 0 Header (0..31)
+    pageDv.setUint32(0, NVS_PAGE_ACTIVE, true);
+    pageDv.setUint32(4, 0, true); // seq_no = 0
+    page[8] = NVS_VERSION_V2;
+    pageDv.setUint32(28, espCrc32(page.subarray(4, 28), 0xffffffff), true);
+
+    // 2. Entry 0 (64..95): Namespace "pylotos" -> id 1
+    const nsData = new Uint8Array(8);
+    nsData.fill(0xff);
+    nsData[0] = 1;
+    page.set(packItemWithCrc(0, ITEM_TYPE_U8, 1, CHUNK_ANY, ns, nsData), 64);
+
+    // 3. Entry 1 (96..127): SZ item "cfg"
+    const szMeta = new Uint8Array(8);
+    const szDv = new DataView(szMeta.buffer);
+    szDv.setUint16(0, dataSize, true);
+    szDv.setUint16(2, 0xffff, true);
+    szDv.setUint32(4, espCrc32(strBytes, 0xffffffff), true);
+    page.set(packItemWithCrc(1, ITEM_TYPE_SZ, totalSpan, CHUNK_ANY, k, szMeta), 96);
+
+    // 4. Variable-length string payload (128..)
+    page.set(strBytes, 128);
+
+    // 5. Entry State Bitmap
+    markEntriesWritten(page, 0, 1 + totalSpan);
+    return part;
+  }
+
+  function patchFullFirmwareImage(firmwareBytes, nvsBytes, flashOffsetInt) {
+    const fileOffset = NVS_PARTITION_OFFSET - (flashOffsetInt || 0);
+    if (fileOffset < 0 || fileOffset + NVS_PARTITION_SIZE > firmwareBytes.length) {
+      throw new Error("Firmware image is smaller than NVS partition range.");
+    }
+    const copy = new Uint8Array(firmwareBytes.length);
+    copy.set(firmwareBytes, 0);
+    copy.set(nvsBytes, fileOffset);
+    return copy;
+  }
+
+  global.PylotNVS = {
+    NVS_PARTITION_OFFSET,
+    NVS_PARTITION_SIZE,
+    espCrc32,
+    buildConfigJson,
+    generateNvsPartition,
+    patchFullFirmwareImage,
+  };
+})(typeof window !== "undefined" ? window : globalThis);

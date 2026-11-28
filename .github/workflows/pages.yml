@@ -12,8 +12,9 @@ on:
   release:
     types: [published]
   workflow_run:
-    workflows: ["Release"]
+    workflows: ["Release", "CI"]
     types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -29,6 +30,7 @@ concurrency:
 jobs:
   build:
     name: Build PylotOS Website & Web Flasher
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

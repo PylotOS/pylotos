@@ -1,0 +1,259 @@
+"""Power-On Self-Test (`pylot.post`) — visual LCD + USB TTY boot health verification."""
+
+import gc
+import os
+import time
+
+import hal
+
+import pylot
+from pylot.config import cfg
+from pylot.ui import theme
+from pylot.wifi import wifi
+
+_sleep_ms = getattr(time, "sleep_ms", lambda ms: time.sleep(ms / 1000.0))
+
+# Known M5Stack I2C peripheral signatures for human-readable POST & Diagnostics output
+I2C_CHIP_NAMES = {
+    0x10: "BMM150-Mag",
+    0x18: "ES8311-DAC",
+    0x28: "WS1850S-RFID",
+    0x30: "LP5562-BL",
+    0x34: "PMIC/TCA8418",
+    0x36: "AW88298-Amp",
+    0x38: "FT6336-Touch",
+    0x40: "INA3221/ES7210",
+    0x51: "BM8563-RTC",
+    0x58: "AW9523-IOExp",
+    0x68: "BMI270/MPU6886",
+    0x69: "BMI270-IMU",
+    0x75: "IP5306-Power",
+}
+
+# Expected internal I2C addresses per board (`0x34` on Cardputer ADV is TCA8418!)
+EXPECTED_I2C = {
+    "m5stack_cardputer_adv": (0x34, 0x18, 0x68),
+    "m5stack_core2": (0x34, 0x38, 0x51, 0x68),
+    "m5stack_cores3": (0x34, 0x58, 0x38, 0x51),
+    "m5stack_stickc_plus2": (0x51, 0x68),
+    "m5stack_atoms3": (0x68,),
+    "m5stack_atoms3r": (0x68, 0x30),
+    "m5stack_dial": (0x38, 0x51),
+    "m5stack_fire": (0x68,),
+}
+
+
+def run_checks(trigger_wifi=True):
+    """Execute the 7-stage PylotOS hardware & storage self-test suite.
+
+    Args:
+        trigger_wifi: When True, initiates non-blocking Wi-Fi auto-connect if configured.
+
+    Returns:
+        dict: Summary containing `passed`, `warnings`, `checks` list, and `i2c_devices`.
+    """
+    checks = []
+    warnings = 0
+
+    # 1. Board & Dual-OTA Partition Slot
+    desc = hal.describe()
+    board_id = desc.get("board_id", "unknown")
+    slot = desc.get("ota", {}).get("running_slot", "ota_0")
+    confirmed = pylot.safe_boot_check()
+    checks.append({
+        "name": "Kernel & OTA",
+        "ok": True,
+        "detail": "{} ({}{})".format(desc.get("chip", "esp32").upper(), slot, "+OK" if confirmed else ""),
+    })
+
+    # 2. Heap & PSRAM
+    gc.collect()
+    mem = desc.get("memory", {})
+    free_fn = getattr(gc, "mem_free", lambda: 0)
+    heap_kb = int(mem.get("heap_free_bytes", free_fn())) // 1024
+    psram_mb = int(mem.get("psram_bytes", 0)) // (1024 * 1024)
+    mem_str = "{}KB RAM".format(heap_kb) + (" + {}MB PSRAM".format(psram_mb) if psram_mb else "")
+    checks.append({"name": "Memory", "ok": heap_kb >= 32, "detail": mem_str})
+    if heap_kb < 32:
+        warnings += 1
+
+    # 3. Display Engine
+    dinfo = hal.display_info() if hasattr(hal, "display_info") else {"present": False}
+    if dinfo.get("present"):
+        checks.append({
+            "name": "Display",
+            "ok": True,
+            "detail": "{} {}x{}".format(dinfo["controller"], dinfo["width"], dinfo["height"]),
+        })
+    else:
+        checks.append({"name": "Display", "ok": True, "detail": "Headless (USB TTY)"})
+
+    # 4. Power & Battery
+    pwr = hal.power_status() if hasattr(hal, "power_status") else {"present": False, "pmic": "USB"}
+    if pwr.get("present") and pwr.get("battery_mv", 0) > 2500:
+        bdetail = "{}mV ({}%)".format(pwr["battery_mv"], pwr["battery_pct"])
+    else:
+        bdetail = "{} (USB)".format(pwr.get("pmic", "USB"))
+    checks.append({"name": "Power", "ok": True, "detail": bdetail})
+
+    # 5. Shared I2C Bus Scan vs Expected Chips
+    addrs = hal.i2c_scan(0) if hasattr(hal, "i2c_scan") else []
+    expected = EXPECTED_I2C.get(board_id, ())
+    missing = [a for a in expected if a not in addrs]
+    # Note: BMI270 may appear at 0x69 instead of 0x68 on some batches
+    if 0x68 in missing and 0x69 in addrs:
+        missing.remove(0x68)
+    i2c_ok = len(missing) == 0
+    if not i2c_ok:
+        warnings += 1
+    i2c_detail = "{} dev ({})".format(
+        len(addrs),
+        ",".join("0x{:02X}".format(a) for a in addrs[:4]) if addrs else "none",
+    )
+    checks.append({"name": "I2C0 Bus", "ok": i2c_ok, "detail": i2c_detail})
+
+    # 6. LittleFS `/vfs` Storage
+    vfs_ok = True
+    try:
+        st = os.statvfs("/")
+        free_kb = (st[0] * st[3]) // 1024
+        vfs_detail = "{} KB free".format(free_kb)
+    except Exception:
+        vfs_ok = False
+        warnings += 1
+        vfs_detail = "unmounted"
+    checks.append({"name": "Storage", "ok": vfs_ok, "detail": vfs_detail})
+
+    # 7. Wi-Fi Provisioning & Auto-Connect
+    ssid = cfg.get("wifi_ssid", "")
+    if ssid:
+        if trigger_wifi:
+            wifi.start_auto_connect()
+        wf_detail = "SSID: {}".format(ssid[:14])
+    else:
+        wf_detail = "Unconfigured"
+    checks.append({"name": "Wi-Fi", "ok": True, "detail": wf_detail})
+
+    named_i2c = [
+        {"addr": "0x{:02X}".format(a), "name": I2C_CHIP_NAMES.get(a, "I2C-Device")}
+        for a in addrs
+    ]
+    return {
+        "board_id": board_id,
+        "board_name": desc.get("board_name", board_id),
+        "version": desc.get("kernel_version", "0.1.0"),
+        "passed": warnings == 0,
+        "warnings": warnings,
+        "checks": checks,
+        "i2c_devices": named_i2c,
+    }
+
+
+def format_tty_report(report):
+    """Format the POST result as a clean ASCII table for USB Serial TTY."""
+    lines = [
+        "",
+        "============================================================",
+        "  PylotOS {}  |  {} ({})".format(
+            report["version"], report["board_name"], report["board_id"]
+        ),
+        "============================================================",
+    ]
+    for c in report["checks"]:
+        badge = "[ OK ]" if c["ok"] else "[WARN]"
+        lines.append("  {} {:<14} {}".format(badge, c["name"], c["detail"]))
+    status = "ALL CHECKS PASSED" if report["passed"] else "{} WARNING(S)".format(report["warnings"])
+    lines.append("------------------------------------------------------------")
+    lines.append("  POST: {}  |  Type 'help' at pylot> prompt".format(status))
+    lines.append("============================================================")
+    return "\n".join(lines)
+
+
+def run_boot_post(cv=None):
+    """Run POST at boot, animating progress on `cv` and printing to USB TTY.
+
+    Pauses on a detailed screen ONLY if a hardware warning occurred, the user
+    held `G0`/`BtnA` during boot, or `post_mode == "full"` in Settings.
+    """
+    # Apply user-configured backlight brightness immediately
+    if hasattr(hal, "display_backlight"):
+        try:
+            hal.display_backlight(cfg.get("brightness", 80))
+        except Exception:
+            pass
+
+    btn_held = bool(hal.boot_btn_pressed()) if hasattr(hal, "boot_btn_pressed") else False
+    report = run_checks(trigger_wifi=True)
+    print(format_tty_report(report))
+
+    if cv is not None and cv.present:
+        checks = report["checks"]
+        total = len(checks)
+        for idx, chk in enumerate(checks):
+            pct = ((idx + 1) * 100) // total
+
+            def _draw_step(c, _chk=chk, _pct=pct):
+                c.fill(theme.BG_MIDNIGHT)
+                c.fill_rect(0, 0, c.width, 16, theme.BG_DARK)
+                c.text("PYLOT", 6, 4, theme.WHITE)
+                c.text("OS", 46, 4, theme.GOLD)
+                c.text("SELF-TEST", c.width - 78, 4, theme.CYAN)
+
+                y_mid = max(24, c.height // 2 - 22)
+                c.text(_chk["name"] + ":", 8, y_mid, theme.TEXT)
+                c.text(
+                    _chk["detail"],
+                    8,
+                    y_mid + 12,
+                    theme.GREEN if _chk["ok"] else theme.GOLD_HI,
+                    max_chars=(c.width - 16) // 8,
+                )
+                c.progress_bar(8, y_mid + 30, c.width - 16, 10, _pct, theme.CYAN)
+                c.text(
+                    "{}%".format(_pct),
+                    max(8, c.width // 2 - 12),
+                    y_mid + 44,
+                    theme.MUTED,
+                )
+
+            cv.render(_draw_step)
+            _sleep_ms(85)
+
+        if cfg.get("sound", True) and hasattr(hal, "beep"):
+            try:
+                hal.beep(1046 if report["passed"] else 440, 45, 35)
+            except Exception:
+                pass
+
+        # Pause on full summary if requested (`G0` held, `post_mode=="full"`, or warning)
+        if btn_held or not report["passed"] or cfg.get("post_mode") == "full":
+            def _draw_summary(c):
+                c.fill(theme.BG_MIDNIGHT)
+                c.fill_rect(0, 0, c.width, 16, theme.BG_DARK)
+                hdr = "POST SUMMARY" if report["passed"] else "POST WARNING"
+                c.text(hdr, 6, 4, theme.GREEN if report["passed"] else theme.GOLD_HI)
+                y = 20
+                for item in checks[: max(4, (c.height - 34) // 12)]:
+                    mark = "+" if item["ok"] else "!"
+                    col = theme.GREEN if item["ok"] else theme.GOLD_HI
+                    c.text(mark, 4, y, col)
+                    c.text(
+                        "{}: {}".format(item["name"][:7], item["detail"]),
+                        14,
+                        y,
+                        theme.TEXT,
+                        max_chars=(c.width - 18) // 8,
+                    )
+                    y += 12
+                if c.height >= 120:
+                    c.text("Press any key...", 6, c.height - 11, theme.CYAN)
+
+            cv.render(_draw_summary)
+            # Wait up to 8 seconds for any key/button press before continuing
+            for _ in range(160):
+                evt = hal.input_poll() if hasattr(hal, "input_poll") else None
+                if evt and evt[0] in (theme.EVT_KEY_DOWN, theme.EVT_TOUCH):
+                    break
+                _sleep_ms(50)
+
+    return report

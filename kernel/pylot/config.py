@@ -1,0 +1,162 @@
+"""Persistent NVS configuration store for PylotOS (`pylot.config`).
+
+Stores user and Web-Flasher pre-provisioned settings as a compact JSON string
+in the ESP-IDF NVS `pylotos` namespace under key `"cfg"` (`NVS_TYPE_STR`).
+Because both on-device `hal.nvs_get_str` / `hal.nvs_set_str` and the browser
+Web Flasher (`website/nvs_gen.js` / `tools/provision.py`) use native ESP-IDF
+NVS v2 `NVS_TYPE_STR` records at partition offset `0x9000`, settings configured
+during browser flashing appear immediately on first boot.
+"""
+
+try:
+    import json
+except ImportError:
+    import ujson as json  # type: ignore
+
+import hal
+
+NVS_NAMESPACE = "pylotos"
+NVS_KEY = "cfg"
+
+SCHEMA_VERSION = 1
+
+DEFAULTS = {
+    "ver": SCHEMA_VERSION,
+    "hostname": "",
+    "wifi_ssid": "",
+    "wifi_pass": "",
+    "wifi2_ssid": "",
+    "wifi2_pass": "",
+    "wifi_auto": True,
+    "tz": "UTC0",
+    "brightness": 80,
+    "sound": True,
+    "sleep_sec": 120,
+    "boot_mode": "launcher",  # "launcher" | "app" | "repl"
+    "boot_app": "",
+    "post_mode": "quick",     # "quick" | "full"
+    "ota_repo": "PylotOS/pylotos",
+    "ota_channel": "stable",  # "stable" | "beta" | "dev"
+}
+
+SECRET_KEYS = ("wifi_pass", "wifi2_pass")
+
+
+def _default_hostname():
+    """Build a deterministic default hostname from the active board ID."""
+    try:
+        bid = hal.board_info().get("board_id", "esp32")
+    except Exception:
+        bid = "esp32"
+    short = bid.replace("m5stack_", "").replace("_", "-")
+    return "pylot-" + short
+
+
+class ConfigStore:
+    """In-memory + NVS-backed configuration dictionary with schema defaults."""
+
+    def __init__(self):
+        self._data = {}
+        self.reload()
+
+    def reload(self):
+        """Reload configuration from ESP-IDF NVS, merging missing defaults."""
+        merged = dict(DEFAULTS)
+        merged["hostname"] = _default_hostname()
+        raw = None
+        if hasattr(hal, "nvs_get_str"):
+            try:
+                raw = hal.nvs_get_str(NVS_NAMESPACE, NVS_KEY)
+            except Exception:
+                raw = None
+        if raw:
+            try:
+                loaded = json.loads(raw)
+                if isinstance(loaded, dict):
+                    for k, v in loaded.items():
+                        if k in merged and v is not None:
+                            if k == "hostname" and not v:
+                                continue
+                            merged[k] = v
+            except Exception:
+                pass
+        self._data = merged
+        return self._data
+
+    def get(self, key, default=None):
+        """Return the active value for `key`."""
+        return self._data.get(key, default)
+
+    def set(self, key, value, save=True):
+        """Update `key` (coercing types to match schema defaults) and optionally commit."""
+        if key in DEFAULTS:
+            tmpl = DEFAULTS[key]
+            if isinstance(tmpl, bool):
+                if isinstance(value, str):
+                    value = value.strip().lower() in ("1", "true", "yes", "on")
+                else:
+                    value = bool(value)
+            elif isinstance(tmpl, int):
+                value = int(value)
+            elif isinstance(tmpl, str):
+                value = str(value)
+        self._data[key] = value
+        if key == "brightness" and hasattr(hal, "display_backlight"):
+            try:
+                b = max(5, min(100, int(value)))
+                self._data[key] = b
+                hal.display_backlight(b)
+            except Exception:
+                pass
+        if save:
+            return self.save()
+        return True
+
+    def update(self, mapping, save=True):
+        """Bulk-update multiple configuration keys and save once."""
+        for k, v in mapping.items():
+            self.set(k, v, save=False)
+        return self.save() if save else True
+
+    def save(self):
+        """Serialize and commit the current configuration dictionary into NVS."""
+        self._data["ver"] = SCHEMA_VERSION
+        payload = json.dumps(self._data)
+        if hasattr(hal, "nvs_set_str"):
+            try:
+                return bool(hal.nvs_set_str(NVS_NAMESPACE, NVS_KEY, payload))
+            except Exception:
+                return False
+        return False
+
+    def reset(self):
+        """Erase persisted NVS settings and restore factory defaults."""
+        if hasattr(hal, "nvs_erase"):
+            try:
+                hal.nvs_erase(NVS_NAMESPACE, NVS_KEY)
+            except Exception:
+                pass
+        self.reload()
+        if hasattr(hal, "display_backlight"):
+            try:
+                hal.display_backlight(self._data["brightness"])
+            except Exception:
+                pass
+        return True
+
+    def public_dict(self):
+        """Return a copy of all settings with Wi-Fi passwords masked."""
+        out = {}
+        for k, v in self._data.items():
+            if k in SECRET_KEYS:
+                out[k] = "********" if v else ""
+            else:
+                out[k] = v
+        return out
+
+    def raw_dict(self):
+        """Return a shallow copy of the full unmasked configuration dictionary."""
+        return dict(self._data)
+
+
+cfg = ConfigStore()
