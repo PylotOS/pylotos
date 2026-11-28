@@ -16,16 +16,34 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hal_bus.h"
 
 #define BOUNCE_PIXELS 3840 /* 7,680 bytes in DMA-capable internal SRAM */
 
+static const char *TAG = "pylotos_lcd";
+
 static hal_panel_cfg_t s_panel_cfg;
 static esp_lcd_panel_io_handle_t s_io = NULL;
 static uint16_t *s_bounce_be = NULL;
+static SemaphoreHandle_t s_tx_done = NULL;
 static bool s_ready = false;
+
+static bool IRAM_ATTR on_color_trans_done(esp_lcd_panel_io_handle_t io,
+                                          esp_lcd_panel_io_event_data_t *edata,
+                                          void *user_ctx) {
+    (void)io;
+    (void)edata;
+    (void)user_ctx;
+    BaseType_t hp_woken = pdFALSE;
+    if (s_tx_done != NULL) {
+        xSemaphoreGiveFromISR(s_tx_done, &hp_woken);
+    }
+    return hp_woken == pdTRUE;
+}
 
 typedef struct {
     uint8_t cmd;
@@ -33,6 +51,20 @@ typedef struct {
     uint8_t len;
     uint16_t delay_ms;
 } lcd_init_cmd_t;
+
+/* Hardware-verified M5GFX Panel_ST7789 initialization table (Cardputer ADV / Cardputer / StickC+) */
+static const lcd_init_cmd_t s_st7789_init[] = {
+    { 0xB7, { 0x35 }, 1, 0 },
+    { 0xBB, { 0x28 }, 1, 0 },
+    { 0xC0, { 0x0C }, 1, 0 },
+    { 0xC2, { 0x01, 0xFF }, 2, 0 },
+    { 0xC3, { 0x10 }, 1, 0 },
+    { 0xC4, { 0x20 }, 1, 0 },
+    { 0xD0, { 0xA4, 0xA1 }, 2, 0 },
+    { 0xB0, { 0x00, 0xC0 }, 2, 0 },
+    { 0xE0, { 0xD0, 0x00, 0x02, 0x07, 0x0A, 0x28, 0x32, 0x44, 0x42, 0x06, 0x0E, 0x12, 0x14, 0x17 }, 14, 0 },
+    { 0xE1, { 0xD0, 0x00, 0x02, 0x07, 0x0A, 0x28, 0x31, 0x54, 0x47, 0x0E, 0x1C, 0x17, 0x1B, 0x1E }, 14, 0 },
+};
 
 /* GC9107 128x128 IPS initialization table (AtomS3 / AtomS3R) */
 static const lcd_init_cmd_t s_gc9107_init[] = {
@@ -160,13 +192,17 @@ static esp_err_t panel_op_init(void) {
         }
     }
 
+    if (s_tx_done == NULL) {
+        s_tx_done = xSemaphoreCreateBinary();
+    }
+
     if (s_panel_cfg.rst_gpio >= 0) {
         gpio_reset_pin((gpio_num_t)s_panel_cfg.rst_gpio);
         gpio_set_direction((gpio_num_t)s_panel_cfg.rst_gpio, GPIO_MODE_OUTPUT);
         gpio_set_level((gpio_num_t)s_panel_cfg.rst_gpio, 0);
-        vTaskDelay(pdMS_TO_TICKS(12));
-        gpio_set_level((gpio_num_t)s_panel_cfg.rst_gpio, 1);
         vTaskDelay(pdMS_TO_TICKS(20));
+        gpio_set_level((gpio_num_t)s_panel_cfg.rst_gpio, 1);
+        vTaskDelay(pdMS_TO_TICKS(120));
     }
 
     esp_lcd_panel_io_spi_config_t io_cfg = {
@@ -176,36 +212,41 @@ static esp_err_t panel_op_init(void) {
         .lcd_cmd_bits = 8,
         .lcd_param_bits = 8,
         .spi_mode = 0,
-        .trans_queue_depth = 4,
+        .trans_queue_depth = 1,
+        .on_color_trans_done = on_color_trans_done,
     };
 
     err = esp_lcd_new_panel_io_spi(
         (esp_lcd_spi_bus_handle_t)(uintptr_t)s_panel_cfg.spi_host, &io_cfg, &s_io);
     if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_lcd_new_panel_io_spi failed: %d", (int)err);
         return err;
     }
 
     hal_spi_bus_lock(s_panel_cfg.spi_host);
 
-    /* Software reset & sleep out */
+    /* Software reset (ST7789V2 requires >= 120 ms before SLPOUT) */
     (void)esp_lcd_panel_io_tx_param(s_io, 0x01, NULL, 0);
-    vTaskDelay(pdMS_TO_TICKS(25));
-    (void)esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0);
-    vTaskDelay(pdMS_TO_TICKS(60));
+    vTaskDelay(pdMS_TO_TICKS(120));
 
     if (s_panel_cfg.kind == HAL_PANEL_ILI9342C) {
+        (void)esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(120));
         send_cmd_table(s_ili9342c_init, sizeof(s_ili9342c_init) / sizeof(s_ili9342c_init[0]));
     } else if (s_panel_cfg.kind == HAL_PANEL_GC9107) {
+        (void)esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(120));
         send_cmd_table(s_gc9107_init, sizeof(s_gc9107_init) / sizeof(s_gc9107_init[0]));
     } else if (s_panel_cfg.kind == HAL_PANEL_GC9A01) {
+        (void)esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(120));
         send_cmd_table(s_gc9a01_init, sizeof(s_gc9a01_init) / sizeof(s_gc9a01_init[0]));
     } else if (s_panel_cfg.kind == HAL_PANEL_ST7789V2) {
-        uint8_t porch[5] = { 0x0C, 0x0C, 0x00, 0x33, 0x33 };
-        uint8_t gctrl = 0x35;
-        uint8_t vcoms = 0x1F;
-        (void)esp_lcd_panel_io_tx_param(s_io, 0xB2, porch, 5);
-        (void)esp_lcd_panel_io_tx_param(s_io, 0xB7, &gctrl, 1);
-        (void)esp_lcd_panel_io_tx_param(s_io, 0xBB, &vcoms, 1);
+        send_cmd_table(s_st7789_init, sizeof(s_st7789_init) / sizeof(s_st7789_init[0]));
+        (void)esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0); /* SLPOUT */
+        vTaskDelay(pdMS_TO_TICKS(130));
+        (void)esp_lcd_panel_io_tx_param(s_io, 0x38, NULL, 0); /* IDMOFF */
+        (void)esp_lcd_panel_io_tx_param(s_io, 0x13, NULL, 0); /* NORON */
     }
 
     /* 16-bit RGB565 pixel format (`0x55`), orientation (`0x36`), inversion (`0x21`/`0x20`) */
@@ -215,10 +256,12 @@ static esp_err_t panel_op_init(void) {
     (void)esp_lcd_panel_io_tx_param(s_io, 0x36, &madctl, 1);
     (void)esp_lcd_panel_io_tx_param(s_io, s_panel_cfg.invert_colors ? 0x21 : 0x20, NULL, 0);
     (void)esp_lcd_panel_io_tx_param(s_io, 0x29, NULL, 0); /* DISPON */
-    vTaskDelay(pdMS_TO_TICKS(15));
+    vTaskDelay(pdMS_TO_TICKS(20));
 
     hal_spi_bus_unlock(s_panel_cfg.spi_host);
     s_ready = true;
+    ESP_LOGW(TAG, "Display ready (%ux%u, madctl=0x%02X, inv=%d)",
+             s_panel_cfg.width, s_panel_cfg.height, madctl, s_panel_cfg.invert_colors ? 1 : 0);
     return ESP_OK;
 }
 
@@ -244,10 +287,16 @@ esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *p
             for (size_t i = 0; i < chunk; ++i) {
                 s_bounce_be[i] = __builtin_bswap16(pixels_le[offset + i]);
             }
+            if (s_tx_done != NULL) {
+                (void)xSemaphoreTake(s_tx_done, 0);
+            }
             err = esp_lcd_panel_io_tx_color(
                 s_io, first ? 0x2C : -1, s_bounce_be, chunk * sizeof(uint16_t));
             if (err != ESP_OK) {
                 break;
+            }
+            if (s_tx_done != NULL) {
+                (void)xSemaphoreTake(s_tx_done, pdMS_TO_TICKS(200));
             }
             first = false;
             offset += chunk;
@@ -277,10 +326,16 @@ static esp_err_t panel_op_fill(uint16_t rgb565) {
             if (chunk > BOUNCE_PIXELS) {
                 chunk = BOUNCE_PIXELS;
             }
+            if (s_tx_done != NULL) {
+                (void)xSemaphoreTake(s_tx_done, 0);
+            }
             err = esp_lcd_panel_io_tx_color(
                 s_io, first ? 0x2C : -1, s_bounce_be, chunk * sizeof(uint16_t));
             if (err != ESP_OK) {
                 break;
+            }
+            if (s_tx_done != NULL) {
+                (void)xSemaphoreTake(s_tx_done, pdMS_TO_TICKS(200));
             }
             first = false;
             sent += chunk;

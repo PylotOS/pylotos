@@ -11,5 +11,14 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 # Enable HTTPS support in esp_http_client (used by esp_https_ota)
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 
+# Give app_main() ample stack headroom for early C HAL display/I2C/SPI init
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# Print PylotOS boot telemetry and warnings cleanly on USB-Serial/JTAG / UART
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=n
+CONFIG_BOOTLOADER_LOG_LEVEL_INFO=y
+CONFIG_LOG_DEFAULT_LEVEL_ERROR=n
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+
 # Default network hostname
 CONFIG_LWIP_LOCAL_HOSTNAME="pylotos"
