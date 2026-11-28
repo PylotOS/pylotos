@@ -15,7 +15,15 @@ Thank you for your interest in contributing to **PylotOS**! This repository foll
    - `docs(boards): document M5Stack Core2 pinout`
 4. Open a Pull Request targeting `main`. Once CI passes and review is complete, PRs are merged via **Squash & Merge**, and the feature branch is automatically deleted.
 
-## Coding Standards
+## Coding & Documentation Standards
+
+### Code Comments (Mandatory)
+- **C headers & sources (`drivers/`, `boards/`, `cmodules/`):** Every file must include a top-level `@file` Doxygen header block. Document all public structs, enums, vtable hooks, and MicroPython bindings with Doxygen comments (`/** @brief ... @param ... @return ... */`) and explain non-obvious hardware quirks (register values, bus locks, power sequencing) inline.
+- **Python modules (`kernel/`, `tools/`, `tests/`):** Every module and public function/class must include a clear docstring (`Args:`, `Returns:`, `Raises:`).
+
+### Tutorials & GitHub Wiki (`docs/wiki/`)
+- All tutorials and Wiki guides are version-controlled under `docs/wiki/` and synced automatically to the [PylotOS GitHub Wiki](https://github.com/PylotOS/pylotos/wiki) via `.github/workflows/wiki-sync.yml` on every merge to `main`.
+- **Every feature, driver, board, or API change must update the relevant tutorial/Wiki page in the same Pull Request** so documentation never drifts behind the code.
 
 ### C Code (`drivers/`, `boards/`, `cmodules/`)
 - Pure C11 targeting ESP-IDF `v5.5.x` and MicroPython `v1.29.x`.

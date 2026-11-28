@@ -1,3 +1,17 @@
+/**
+ * @file hal_board.h
+ * @brief Core board descriptor and hardware capability registry for PylotOS.
+ *
+ * Every supported board provides exactly one implementation of @ref hal_board_init
+ * and @ref hal_board_get_desc under `boards/<board_id>/board_init.c`.
+ *
+ * Design rule:
+ * - Chip drivers under `drivers/` MUST remain board-agnostic.
+ * - Board profiles under `boards/` bind pins, probe runtime hardware revisions
+ *   (e.g., M5Stack Core2 v1.0 vs. v1.1 PMIC), and expose the active driver vtables
+ *   through @ref hal_board_desc_t.
+ */
+
 #pragma once
 
 #include <stdbool.h>
@@ -10,36 +24,65 @@
 extern "C" {
 #endif
 
+/**
+ * @brief Bitmask flags advertising which hardware subsystems exist on the board.
+ *
+ * Python apps query these flags via `hal.has_cap("display")` or `hal.describe()`
+ * so a single Python script can adapt gracefully across displays, headless boards,
+ * touchscreens, keyboards, and battery/USB-only devices.
+ */
 typedef enum {
-    HAL_CAP_DISPLAY  = (1u << 0),
-    HAL_CAP_TOUCH    = (1u << 1),
-    HAL_CAP_KEYBOARD = (1u << 2),
-    HAL_CAP_SDCARD   = (1u << 3),
-    HAL_CAP_BATTERY  = (1u << 4),
-    HAL_CAP_IMU      = (1u << 5),
-    HAL_CAP_RTC      = (1u << 6),
-    HAL_CAP_AUDIO    = (1u << 7),
-    HAL_CAP_PSRAM    = (1u << 8),
-    HAL_CAP_WIFI     = (1u << 9),
-    HAL_CAP_BLE      = (1u << 10),
+    HAL_CAP_DISPLAY  = (1u << 0),  /**< Onboard graphical display */
+    HAL_CAP_TOUCH    = (1u << 1),  /**< Capacitive or resistive touchscreen */
+    HAL_CAP_KEYBOARD = (1u << 2),  /**< Physical keyboard (e.g., Cardputer) */
+    HAL_CAP_SDCARD   = (1u << 3),  /**< microSD card slot */
+    HAL_CAP_BATTERY  = (1u << 4),  /**< Battery / PMIC voltage & charge reporting */
+    HAL_CAP_IMU      = (1u << 5),  /**< Accelerometer / gyroscope IMU */
+    HAL_CAP_RTC      = (1u << 6),  /**< Dedicated hardware real-time clock IC */
+    HAL_CAP_AUDIO    = (1u << 7),  /**< Speaker amplifier and/or microphone */
+    HAL_CAP_PSRAM    = (1u << 8),  /**< External SPI PSRAM available */
+    HAL_CAP_WIFI     = (1u << 9),  /**< Wi-Fi radio */
+    HAL_CAP_BLE      = (1u << 10), /**< Bluetooth Low Energy radio */
 } hal_cap_flags_t;
 
+/**
+ * @brief Immutable-after-init description of the active board and its C drivers.
+ */
 typedef struct {
+    /** Canonical board ID matching the GitHub Release manifest key (e.g., "m5stack_core2"). */
     const char *board_id;
+    /** Human-readable board model name (e.g., "M5Stack Core2"). */
     const char *board_name;
+    /** Espressif SoC target matching ESP-IDF IDF_TARGET (e.g., "esp32", "esp32s3"). */
     const char *chip_name;
+    /** Runtime-probed hardware revision string (e.g., "v1.0", "v1.1", or "unprobed"). */
     const char *hw_revision;
+    /** Bitwise OR of @ref hal_cap_flags_t values supported by this board. */
     uint32_t capabilities;
+    /** Display horizontal resolution in pixels (0 if headless). */
     uint16_t display_width;
+    /** Display vertical resolution in pixels (0 if headless). */
     uint16_t display_height;
+    /** Active PMIC / power-management driver vtable (NULL until bound/if absent). */
     const hal_pmic_ops_t *pmic;
+    /** Active display panel driver vtable (NULL until bound/if headless). */
     const hal_display_ops_t *display;
 } hal_board_desc_t;
 
 /**
- * Implemented once per board under boards/<board_id>/board_init.c.
+ * @brief Initialize board-level buses, probe runtime hardware revision, and bind drivers.
+ *
+ * Called automatically during ESP-IDF startup via MicroPython's `MICROPY_BOARD_STARTUP`
+ * hook, right after NVS initialization and before the MicroPython VM starts.
+ *
+ * @return ESP_OK on success, or an ESP-IDF error code if critical init failed.
  */
 esp_err_t hal_board_init(void);
+
+/**
+ * @brief Return a pointer to the singleton board descriptor for the running firmware.
+ * @return Non-NULL pointer to the board's @ref hal_board_desc_t.
+ */
 const hal_board_desc_t *hal_board_get_desc(void);
 
 #ifdef __cplusplus

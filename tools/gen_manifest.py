@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Generate multi-board GitHub Releases manifest.json and SHA256SUMS.txt."""
+"""Generate multi-board GitHub Releases `manifest.json` and `SHA256SUMS.txt`.
+
+Each board build produces a `dist/<board_id>/artifact.json`. This script merges
+all board artifacts into a single `schema_version = 1` manifest so every PylotOS
+device can safely discover and verify its exact OTA binary from GitHub Releases.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +15,17 @@ from pathlib import Path
 
 
 def parse_semver(version: str) -> tuple[int, int, int, str]:
-    """Parse a SemVer string (with optional leading 'v' and prerelease suffix)."""
+    """Parse a SemVer string with optional leading `'v'` and prerelease suffix.
+
+    Args:
+        version: Version string such as `"1.2.0"`, `"v0.1.0-beta.1"`.
+
+    Returns:
+        Tuple of `(major, minor, patch, prerelease)`.
+
+    Raises:
+        ValueError: If the core version does not contain three numeric components.
+    """
     clean = version.lstrip("v")
     if "-" in clean:
         core, prerelease = clean.split("-", 1)
@@ -23,12 +38,15 @@ def parse_semver(version: str) -> tuple[int, int, int, str]:
 
 
 def is_newer_version(candidate: str, current: str) -> bool:
-    """Return True if candidate SemVer is strictly newer than current."""
+    """Return True if `candidate` SemVer is strictly newer than `current`.
+
+    Follows SemVer precedence: a stable release (`1.0.0`) is considered newer
+    than a prerelease of the same core version (`1.0.0-beta.1`).
+    """
     c_maj, c_min, c_pat, c_pre = parse_semver(candidate)
     cur_maj, cur_min, cur_pat, cur_pre = parse_semver(current)
     if (c_maj, c_min, c_pat) != (cur_maj, cur_min, cur_pat):
         return (c_maj, c_min, c_pat) > (cur_maj, cur_min, cur_pat)
-    # Stable release (empty prerelease) is newer than a prerelease of the same core version
     if cur_pre and not c_pre:
         return True
     if not cur_pre and c_pre:
@@ -42,7 +60,20 @@ def generate_manifest(
     channel: str = "stable",
     published_at: str | None = None,
 ) -> dict:
-    """Scan dist/<board>/artifact.json files and emit a unified manifest dict."""
+    """Scan `dist/<board>/artifact.json` files and emit a unified manifest dictionary.
+
+    Args:
+        dist_dir: Root directory containing per-board `artifact.json` folders.
+        release_version: Target release SemVer (leading `'v'` is stripped).
+        channel: Release channel (`"stable"`, `"beta"`, or `"dev"`).
+        published_at: Optional ISO-8601 UTC timestamp override (used in tests).
+
+    Returns:
+        Schema v1 manifest dictionary ready to serialize as `manifest.json`.
+
+    Raises:
+        RuntimeError: If no `artifact.json` files are found under `dist_dir`.
+    """
     parse_semver(release_version)
     boards: dict[str, dict] = {}
     for artifact_path in sorted(dist_dir.glob("*/artifact.json")):
@@ -72,6 +103,7 @@ def generate_manifest(
 
 
 def write_checksums(manifest: dict, output_path: Path) -> None:
+    """Write a standard `sha256sum`-compatible `SHA256SUMS.txt` file for all assets."""
     lines: list[str] = []
     for _board_id, entry in sorted(manifest["boards"].items()):
         lines.append(f"{entry['ota_sha256']}  {entry['ota_bin']}")
@@ -81,6 +113,7 @@ def write_checksums(manifest: dict, output_path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for `python3 tools/gen_manifest.py`."""
     parser = argparse.ArgumentParser(description="Generate PylotOS multi-board release manifest.")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument("--version", required=True, help="Release version (e.g., 0.1.0)")

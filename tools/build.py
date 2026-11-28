@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""Cross-platform build & packaging CLI for PylotOS firmware."""
+"""Cross-platform firmware build and packaging CLI for PylotOS.
+
+Invokes ESP-IDF (`idf.py`) out-of-tree against the unmodified `micropython/`
+submodule, passing PylotOS's board directory, C `USER_C_MODULES`, and frozen
+Python manifest. Produces two cleanly separated binary artifacts per board:
+
+1. `pylotos-<board>-<version>-ota.bin`: Application-only image (`micropython.bin`)
+   safe to stream into `ota_0`/`ota_1` during GitHub Releases OTA updates.
+2. `pylotos-<board>-<version>-full.bin`: Merged flash image (bootloader +
+   partition table + `ota_data_initial` + app) for first-time USB / Web Flasher
+   installation.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +33,14 @@ DIST_DIR = REPO_ROOT / "dist"
 
 
 def sha256_file(path: Path) -> str:
+    """Compute the lowercase hex SHA-256 digest of a file using 64 KiB chunks.
+
+    Args:
+        path: Path to the file to hash.
+
+    Returns:
+        64-character lowercase hexadecimal SHA-256 string.
+    """
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):
@@ -30,6 +49,17 @@ def sha256_file(path: Path) -> str:
 
 
 def load_board_meta(board: str) -> dict:
+    """Load and parse `boards/<board>/board.json`.
+
+    Args:
+        board: Canonical board ID (directory name under `boards/`).
+
+    Returns:
+        Parsed JSON metadata dictionary.
+
+    Raises:
+        FileNotFoundError: If the board's `board.json` does not exist.
+    """
     meta_path = BOARDS_DIR / board / "board.json"
     if not meta_path.is_file():
         raise FileNotFoundError(f"Board metadata not found: {meta_path}")
@@ -37,11 +67,17 @@ def load_board_meta(board: str) -> dict:
 
 
 def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
+    """Execute a subprocess command with clear logging and strict error propagation."""
     print(f"[pylotos-build] $ {' '.join(cmd)}")
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
 
 
 def ensure_mpy_cross(jobs: int) -> None:
+    """Compile MicroPython's host bytecode compiler (`mpy-cross`) if not already built.
+
+    `mpy-cross` is required to freeze `kernel/` Python sources into `.mpy` bytecode
+    embedded directly in firmware ROM.
+    """
     mpy_cross_bin = MPY_DIR / "mpy-cross" / "build" / "mpy-cross"
     if os.name == "nt":
         mpy_cross_bin = mpy_cross_bin.with_suffix(".exe")
@@ -50,6 +86,17 @@ def ensure_mpy_cross(jobs: int) -> None:
 
 
 def build_board(board: str, version: str, jobs: int, clean: bool = False) -> Path:
+    """Compile and package OTA + full firmware binaries for a single board.
+
+    Args:
+        board: Board ID under `boards/` (e.g., `"m5stack_core2"`).
+        version: Semantic version string baked into `PYLOTOS_VERSION`.
+        jobs: Parallelism level for `mpy-cross`.
+        clean: If True, delete `build/<board>` before building.
+
+    Returns:
+        Path to `dist/<board>/` containing packaged binaries and `artifact.json`.
+    """
     meta = load_board_meta(board)
     board_dir = BOARDS_DIR / board
     build_dir = REPO_ROOT / "build" / board
@@ -59,7 +106,8 @@ def build_board(board: str, version: str, jobs: int, clean: bool = False) -> Pat
 
     ensure_mpy_cross(jobs)
 
-    # Invoke idf.py directly so build artifacts stay out of the micropython submodule tree
+    # Invoke idf.py with an out-of-tree build directory (`-B`) so the upstream
+    # `micropython/` submodule stays completely clean and unmodified.
     idf_cmd = [
         "idf.py",
         "-C",
@@ -75,7 +123,7 @@ def build_board(board: str, version: str, jobs: int, clean: bool = False) -> Pat
     ]
     run(idf_cmd)
 
-    # Package separate OTA (app-only) and FULL (merged) binaries
+    # Package separate OTA (app-only) and FULL (merged) binaries for release tooling.
     out_dir = DIST_DIR / board
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -93,7 +141,8 @@ def build_board(board: str, version: str, jobs: int, clean: bool = False) -> Pat
     if full_src.is_file():
         shutil.copy2(full_src, full_dst)
     else:
-        # Generate merged full image via esptool using flash_args if MicroPython did not emit firmware.bin
+        # Merge bootloader + partition table + ota_data_initial + app via esptool
+        # using ESP-IDF's generated `flash_args` file.
         flash_args = build_dir / "flash_args"
         if flash_args.is_file():
             args = flash_args.read_text(encoding="utf-8").split()
@@ -129,17 +178,25 @@ def build_board(board: str, version: str, jobs: int, clean: bool = False) -> Pat
         json.dumps(artifact_meta, indent=2) + "\n", encoding="utf-8"
     )
     print(f"[pylotos-build] Packaged {board} -> {out_dir}")
-    print(f"  OTA : {ota_name} ({artifact_meta['ota_size']:,} bytes, sha256={artifact_meta['ota_sha256'][:16]}...)")
+    print(
+        f"  OTA : {ota_name} ({artifact_meta['ota_size']:,} bytes, "
+        f"sha256={artifact_meta['ota_sha256'][:16]}...)"
+    )
     if full_dst.is_file():
         print(f"  FULL: {full_name} ({artifact_meta['full_size']:,} bytes)")
     return out_dir
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for `python3 tools/build.py`."""
     parser = argparse.ArgumentParser(description="Build PylotOS firmware for an ESP32 board.")
-    parser.add_argument("--board", required=True, help="Board ID under boards/ (e.g., m5stack_core2)")
+    parser.add_argument(
+        "--board", required=True, help="Board ID under boards/ (e.g., m5stack_core2)"
+    )
     parser.add_argument("--version", default="0.1.0-dev", help="Semantic version string")
-    parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4, help="Parallel build jobs")
+    parser.add_argument(
+        "-j", "--jobs", type=int, default=os.cpu_count() or 4, help="Parallel build jobs"
+    )
     parser.add_argument("--clean", action="store_true", help="Clean build directory before building")
     args = parser.parse_args(argv)
 
