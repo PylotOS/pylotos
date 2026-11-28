@@ -13,6 +13,9 @@
 
 #define PYLOTOS_BOARD_ID "m5stack_atoms3"
 
+#define MICROPY_HW_USB_MANUFACTURER_STRING "PylotOS"
+#define MICROPY_HW_USB_PRODUCT_FS_STRING   "PylotOS AtomS3"
+
 #define MICROPY_HW_I2C0_SDA (38)
 #define MICROPY_HW_I2C0_SCL (39)
 

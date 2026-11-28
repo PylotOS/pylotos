@@ -1,0 +1,71 @@
+/**
+ * @file hal_panel_cfg.h
+ * @brief Unified SPI MIPI-DCS display configuration and boot splash API for PylotOS.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include "hal_display.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** Supported SPI display controller families across the PylotOS board matrix. */
+typedef enum {
+    HAL_PANEL_NONE = 0,
+    HAL_PANEL_ST7789V2, /**< Cardputer ADV / Cardputer (240x135) & StickC Plus2 (135x240) */
+    HAL_PANEL_ILI9342C, /**< M5Stack Core2, CoreS3, Core Basic, Fire (320x240) */
+    HAL_PANEL_GC9107,   /**< M5Stack AtomS3 & AtomS3R (128x128) */
+    HAL_PANEL_GC9A01,   /**< M5Stack Dial circular TFT (240x240) */
+} hal_panel_kind_t;
+
+/** Declarative SPI panel configuration passed by `boards/<board>/board_init.c`. */
+typedef struct {
+    hal_panel_kind_t kind;
+    int spi_host;          /**< `1` (`SPI2_HOST`) or `2` (`SPI3_HOST`) */
+    int sclk_gpio;
+    int mosi_gpio;
+    int miso_gpio;         /**< `-1` if write-only */
+    int cs_gpio;
+    int dc_gpio;
+    int rst_gpio;          /**< `-1` if reset is driven by PMIC / IO expander */
+    uint32_t pclk_hz;      /**< Pixel SPI clock in Hz (typically `40000000`) */
+    uint16_t width;        /**< Logical width in default orientation */
+    uint16_t height;       /**< Logical height in default orientation */
+    uint16_t col_offset;   /**< Panel GRAM X offset in default orientation */
+    uint16_t row_offset;   /**< Panel GRAM Y offset in default orientation */
+    uint8_t madctl;        /**< Initial MIPI-DCS `0x36` MADCTL value */
+    bool invert_colors;    /**< True to issue `0x21` (`INVON`) for IPS panels */
+} hal_panel_cfg_t;
+
+/**
+ * @brief Initialize the SPI bus + MIPI-DCS panel and return its @ref hal_display_ops_t vtable.
+ */
+const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg);
+
+/**
+ * @brief Render a rectangular little-endian RGB565 buffer (such as MicroPython `framebuf.RGB565`)
+ *        directly to the active display using DMA byte-swapping.
+ */
+esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *pixels_le);
+
+/**
+ * @brief Render the instant C-level PylotOS 2B-2 Winged Microchip Aviator boot splash.
+ *
+ * Called at the end of `hal_board_init()` so every display-equipped board lights up
+ * within `< 100 ms` of power-on while MicroPython & LittleFS finish booting.
+ *
+ * @param disp Active display vtable (safe no-op if NULL).
+ * @param board_label Short human-readable board label (e.g., `"CARDPUTER ADV"`).
+ * @param version_str Firmware version string (e.g., `"0.1.0"`).
+ */
+void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_label,
+                            const char *version_str);
+
+#ifdef __cplusplus
+}
+#endif
