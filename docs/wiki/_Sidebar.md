@@ -2,8 +2,10 @@
 
 - [Home](Home)
 - [Getting Started](Getting-Started)
+- [Supported Boards](Supported-Boards)
 
 #### Tutorials
+- [First Flash (Cardputer ADV)](Tutorial-First-Flash-Cardputer-ADV)
 - [First Flash (M5Stack Core2)](Tutorial-First-Flash-Core2)
 - [C HAL & Python Architecture](Tutorial-Architecture-C-and-Python)
 - [GitHub PR Workflow](Tutorial-GitHub-PR-Workflow)

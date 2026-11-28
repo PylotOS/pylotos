@@ -1,0 +1,10 @@
+{
+  "board_id": "m5stack_cores3",
+  "board_name": "M5Stack CoreS3 / CoreS3 SE",
+  "chip": "esp32s3",
+  "flash_mb": 16,
+  "psram_mb": 8,
+  "partition_table": "partitions/partitions_16MiB_ota.csv",
+  "min_kernel_version": "0.1.0",
+  "flash_offset": "0x0"
+}

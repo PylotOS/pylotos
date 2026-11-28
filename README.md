@@ -19,18 +19,26 @@
 
 ---
 
-## Supported & Planned Boards
+## Supported Boards (M5Stack Portfolio & ESP32 Family)
 
-PylotOS is vendor-neutral and targets the broader ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`, `ESP32-P4`), starting with the M5Stack ecosystem as initial reference hardware:
+PylotOS is vendor-neutral and targets the broader ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`, `ESP32-P4`). All **12 M5Stack board profiles** below compile in CI on every Pull Request:
 
-| Board ID | MCU | Flash / PSRAM | Partition Profile | Status |
-| :--- | :--- | :--- | :--- | :--- |
-| `m5stack_core2` *(v1.0 & v1.1)* | `esp32` | 16 MB / 8 MB | `16MiB-ota` (4 MB x 2 + 7.87 MB VFS) | **Phase 1 (Active Reference)** |
-| `generic_esp32` | `esp32` | 4–16 MB | `4MiB-ota` / `16MiB-ota` | Planned (Phase 7) |
-| `m5stack_cores3` | `esp32s3` | 16 MB / 8 MB | `16MiB-ota` | Planned (Phase 7) |
-| `m5stack_cardputer` *(v1 & ADV)* | `esp32s3` | 8 MB / 0 MB | `8MiB-ota` | Planned |
-| `m5stack_stickc_plus2` | `esp32` | 8 MB / 2 MB | `8MiB-ota` | Planned |
-| `m5stack_atoms3` *(S3 / S3R)* | `esp32s3` | 8 MB / 0–8 MB | `8MiB-ota` | Planned |
+| Board ID | MCU | Flash / PSRAM | Partition Profile | USB Offset | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `m5stack_cardputer_adv` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified (Active Reference)** |
+| `m5stack_cardputer` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified** |
+| `m5stack_core2` *(v1.0 & v1.1)* | `esp32` | 16 MiB / 8 MiB | `16MiB-ota` | `0x1000` | **CI Verified (Active Reference)** |
+| `m5stack_cores3` | `esp32s3` | 16 MiB / 8 MiB Quad | `16MiB-ota` | `0x0` | **CI Verified** |
+| `m5stack_core_basic` | `esp32` | 16 MiB / – | `16MiB-ota` | `0x1000` | **CI Verified** |
+| `m5stack_fire` | `esp32` | 16 MiB / 8 MiB | `16MiB-ota` | `0x1000` | **CI Verified** |
+| `m5stack_stickc_plus2` | `esp32` | 8 MiB / 2 MiB | `8MiB-ota` | `0x1000` | **CI Verified** |
+| `m5stack_atoms3` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified** |
+| `m5stack_atoms3r` | `esp32s3` | 8 MiB / 8 MiB Octal | `8MiB-ota` | `0x0` | **CI Verified** |
+| `m5stack_atom_lite` | `esp32` | 4 MiB / – | `4MiB-ota` | `0x1000` | **CI Verified** |
+| `m5stack_dial` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified** |
+| `m5stack_nanoc6` | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` | **CI Verified** |
+
+Full pinout notes and flashing guides are in [Supported Boards](docs/wiki/Supported-Boards.md).
 
 ---
 
@@ -57,7 +65,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full technical design, partition 
 All tutorials and guides live in [`docs/wiki/`](docs/wiki/) and are automatically mirrored to the **[PylotOS GitHub Wiki](https://github.com/PylotOS/pylotos/wiki)**:
 
 - [Getting Started](docs/wiki/Getting-Started.md) — Clone, test locally, and build firmware
-- [Tutorial: First Flash on M5Stack Core2](docs/wiki/Tutorial-First-Flash-Core2.md) — Core2 v1.0 vs. v1.1, USB flashing, and REPL walkthrough
+- [Supported Boards Matrix](docs/wiki/Supported-Boards.md) — All 12 M5Stack ESP32 / S3 / C6 profiles
+- [Tutorial: First Flash on M5Stack Cardputer ADV](docs/wiki/Tutorial-First-Flash-Cardputer-ADV.md) — ESP32-S3 USB download mode, flashing at `0x0`, and REPL verification
+- [Tutorial: First Flash on M5Stack Core2](docs/wiki/Tutorial-First-Flash-Core2.md) — Core2 v1.0 vs. v1.1, USB flashing at `0x1000`, and REPL walkthrough
 - [Tutorial: C HAL & MicroPython Architecture](docs/wiki/Tutorial-Architecture-C-and-Python.md) — How C vtables, `USER_C_MODULES`, and frozen Python connect
 - [Tutorial: GitHub PR Workflow](docs/wiki/Tutorial-GitHub-PR-Workflow.md) — Feature branches, Conventional Commits, CI, and Squash & Merge
 - [Porting a New Board](docs/wiki/Porting-a-New-Board.md) — Add another M5Stack or ESP32 board with zero driver duplication

@@ -46,6 +46,17 @@ jobs:
       matrix:
         board:
           - m5stack_core2
+          - m5stack_cardputer_adv
+          - m5stack_cardputer
+          - m5stack_cores3
+          - m5stack_core_basic
+          - m5stack_fire
+          - m5stack_stickc_plus2
+          - m5stack_atoms3
+          - m5stack_atoms3r
+          - m5stack_atom_lite
+          - m5stack_dial
+          - m5stack_nanoc6
     steps:
       - name: Configure git safe directories
         run: |
@@ -67,12 +78,6 @@ jobs:
           . /opt/esp/idf/export.sh
           python3 tools/build.py --board ${{ matrix.board }} --version 0.1.0-ci
 
-      - name: Generate and verify release manifest
-        run: |
-          python3 tools/gen_manifest.py --dist-dir dist --version 0.1.0-ci --channel dev
-          cat dist/manifest.json
-          cat dist/SHA256SUMS.txt
-
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -80,6 +85,34 @@ jobs:
           path: |
             dist/${{ matrix.board }}/*.bin
             dist/${{ matrix.board }}/artifact.json
+          retention-days: 14
+
+  merge-manifest:
+    name: Generate Unified Multi-Board Manifest
+    runs-on: ubuntu-latest
+    needs: build-firmware
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all board artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pylotos-*-firmware
+          path: dist
+          merge-multiple: false
+
+      - name: Generate unified multi-board manifest.json and SHA256SUMS.txt
+        run: |
+          python3 tools/gen_manifest.py --dist-dir dist --version 0.1.0-ci --channel dev
+          cat dist/manifest.json
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload unified release manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: pylotos-multi-board-manifest
+          path: |
             dist/manifest.json
             dist/SHA256SUMS.txt
           retention-days: 14

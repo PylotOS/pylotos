@@ -10,7 +10,7 @@ Check your board's SPI Flash size and pick the matching Dual-OTA table from `par
 
 - **16 MiB Flash** -> `partitions/partitions_16MiB_ota.csv` (`ota_0` 4 MiB, `ota_1` 4 MiB, `vfs` 7.875 MiB)
 - **8 MiB Flash** -> `partitions/partitions_8MiB_ota.csv` (`ota_0` 3 MiB, `ota_1` 3 MiB, `vfs` 1.875 MiB)
-- **4 MiB Flash** -> `partitions/partitions_4MiB_ota.csv` (`ota_0` 1.625 MiB, `ota_1` 1.625 MiB, `vfs` 640 KiB)
+- **4 MiB Flash** -> `partitions/partitions_4MiB_ota.csv` (`ota_0` 1.8125 MiB, `ota_1` 1.8125 MiB, `vfs` 256 KiB)
 
 ---
 
