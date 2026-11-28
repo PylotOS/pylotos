@@ -136,52 +136,60 @@ static void draw_text_region(int reg_w, int reg_x0, int strip_y0, int x, int y, 
     }
 }
 
-/** Draw the large 2B-2 Winged Microchip Aviator icon centered at `(cx, cy)` with half-size `sz`. */
+/** Draw the 2B-2 Winged Microchip Aviator icon centered at `(cx, cy)` with half-size `sz`. */
 static void draw_mascot_2b2(int scr_w, int strip_y0, int cx, int cy, int sz) {
     int chip_w = (sz * 11) / 10;
     int chip_h = (sz * 13) / 10;
     int chip_x = cx - chip_w / 2;
-    int chip_y = cy - chip_h / 2 + 4;
+    int chip_y = cy - chip_h / 2 + 2;
 
-    /* 1. OTA Signal Arcs above chip */
-    draw_rect_region(scr_w, 0, strip_y0, cx - 2, chip_y - 10, 5, 5, COL_CYAN);
-    for (int dx = -12; dx <= 12; ++dx) {
-        int dy1 = (dx * dx) / 26;
-        put_px_region(scr_w, 0, strip_y0, cx + dx, chip_y - 16 + dy1, COL_CYAN);
-        put_px_region(scr_w, 0, strip_y0, cx + dx, chip_y - 15 + dy1, COL_CYAN);
+    /* 1. OTA Signal Arcs above chip (scaled proportionally to sz) */
+    int dot_s = (sz >= 32) ? 5 : 4;
+    int arc1_w = (sz * 34) / 100;
+    int arc2_w = (sz * 55) / 100;
+    draw_rect_region(scr_w, 0, strip_y0, cx - dot_s / 2, chip_y - (sz * 28) / 100, dot_s, dot_s,
+                     COL_CYAN);
+    for (int dx = -arc1_w; dx <= arc1_w; ++dx) {
+        int dy1 = (dx * dx) / (arc1_w * 2 + 2);
+        int ay = chip_y - (sz * 44) / 100 + dy1;
+        put_px_region(scr_w, 0, strip_y0, cx + dx, ay, COL_CYAN);
+        put_px_region(scr_w, 0, strip_y0, cx + dx, ay + 1, COL_CYAN);
     }
-    for (int dx = -20; dx <= 20; ++dx) {
-        int dy2 = (dx * dx) / 42;
-        put_px_region(scr_w, 0, strip_y0, cx + dx, chip_y - 23 + dy2, COL_CYAN);
-        put_px_region(scr_w, 0, strip_y0, cx + dx, chip_y - 22 + dy2, COL_CYAN);
+    for (int dx = -arc2_w; dx <= arc2_w; ++dx) {
+        int dy2 = (dx * dx) / (arc2_w * 2 + 2);
+        int ay = chip_y - (sz * 64) / 100 + dy2;
+        put_px_region(scr_w, 0, strip_y0, cx + dx, ay, COL_CYAN);
+        put_px_region(scr_w, 0, strip_y0, cx + dx, ay + 1, COL_CYAN);
     }
 
-    /* 2. Symmetrical 3-Feather Swept Golden Wings */
-    int wing_span = (sz * 11) / 8;
+    /* 2. Symmetrical 3-Feather Swept Golden Wings (scaled to chip_h) */
+    int wing_span = (sz * 13) / 10;
     for (int side = -1; side <= 1; side += 2) {
         int anchor_x = (side < 0) ? chip_x : (chip_x + chip_w - 1);
         for (int i = 0; i < wing_span; ++i) {
             int wx = anchor_x + side * i;
             /* Feather 1 (top longest swept blade + bright gold leading edge) */
-            int f1_top = chip_y + 8 - (i * 6) / 10;
-            int f1_bot = chip_y + 19 - (i * 3) / 10;
+            int f1_top = chip_y + (chip_h * 16) / 100 - (i * 5) / 10;
+            int f1_bot = chip_y + (chip_h * 40) / 100 - (i * 2) / 10;
             if (f1_bot > f1_top) {
                 draw_rect_region(scr_w, 0, strip_y0, wx, f1_top, 1, 2, COL_GOLD_HI);
-                draw_rect_region(scr_w, 0, strip_y0, wx, f1_top + 2, 1, f1_bot - f1_top - 2,
-                                 COL_GOLD);
+                if (f1_bot - f1_top > 2) {
+                    draw_rect_region(scr_w, 0, strip_y0, wx, f1_top + 2, 1, f1_bot - f1_top - 2,
+                                     COL_GOLD);
+                }
             }
             /* Feather 2 (middle blade) */
-            if (i < (wing_span * 8) / 10) {
-                int f2_top = chip_y + 22 - (i * 3) / 10;
-                int f2_bot = chip_y + 31 - (i * 1) / 10;
+            if (i < (wing_span * 80) / 100) {
+                int f2_top = chip_y + (chip_h * 46) / 100 - (i * 2) / 10;
+                int f2_bot = chip_y + (chip_h * 66) / 100 - (i * 1) / 10;
                 if (f2_bot > f2_top) {
                     draw_rect_region(scr_w, 0, strip_y0, wx, f2_top, 1, f2_bot - f2_top, COL_GOLD);
                 }
             }
             /* Feather 3 (lower blade) */
-            if (i < (wing_span * 6) / 10) {
-                int f3_top = chip_y + 34 - (i * 1) / 10;
-                int f3_bot = chip_y + 42;
+            if (i < (wing_span * 58) / 100) {
+                int f3_top = chip_y + (chip_h * 72) / 100 - (i * 1) / 10;
+                int f3_bot = chip_y + (chip_h * 90) / 100;
                 if (f3_bot > f3_top) {
                     draw_rect_region(scr_w, 0, strip_y0, wx, f3_top, 1, f3_bot - f3_top, COL_GOLD);
                 }
@@ -190,8 +198,8 @@ static void draw_mascot_2b2(int scr_w, int strip_y0, int cx, int cy, int sz) {
     }
 
     /* 3. Three Chunky Golden Bottom IC Pins */
-    int pin_w = (chip_w >= 40) ? 6 : 4;
-    int pin_h = (sz * 3) / 10 + 4;
+    int pin_w = (chip_w >= 36) ? 6 : 4;
+    int pin_h = (sz * 28) / 100 + 3;
     int gap = chip_w / 4;
     draw_rect_region(scr_w, 0, strip_y0, cx - gap - pin_w / 2, chip_y + chip_h, pin_w, pin_h,
                      COL_GOLD);
@@ -202,28 +210,29 @@ static void draw_mascot_2b2(int scr_w, int strip_y0, int cx, int cy, int sz) {
     /* 4. Dark Rounded Silicon Chip Body + Top Bevel */
     draw_rect_region(scr_w, 0, strip_y0, chip_x - 1, chip_y - 1, chip_w + 2, chip_h + 2, COL_DARK);
     draw_rect_region(scr_w, 0, strip_y0, chip_x, chip_y, chip_w, chip_h, COL_SLATE);
-    draw_rect_region(scr_w, 0, strip_y0, chip_x + 2, chip_y + 1, chip_w - 4, 3, COL_BEVEL);
+    draw_rect_region(scr_w, 0, strip_y0, chip_x + 2, chip_y + 1, chip_w - 4, 2, COL_BEVEL);
 
     /* 5. Electric-Cyan Wrap-Around Aviator Goggles + White Diagonal Shine */
     int gog_w = chip_w + 6;
     int gog_h = (chip_h * 38) / 100;
     int gog_x = cx - gog_w / 2;
-    int gog_y = chip_y + (chip_h * 22) / 100;
+    int gog_y = chip_y + (chip_h * 20) / 100;
     draw_rect_region(scr_w, 0, strip_y0, gog_x, gog_y, gog_w, gog_h, COL_DARK);
     draw_rect_region(scr_w, 0, strip_y0, gog_x + 2, gog_y + 2, gog_w - 4, gog_h - 4, COL_CYAN);
     /* Nose bridge notch */
-    draw_rect_region(scr_w, 0, strip_y0, cx - 3, gog_y + gog_h - 5, 6, 5, COL_DARK);
+    draw_rect_region(scr_w, 0, strip_y0, cx - 2, gog_y + gog_h - 4, 5, 4, COL_DARK);
     /* Crisp diagonal white specular slash on left lens */
     for (int dy = 2; dy < gog_h - 2; ++dy) {
-        int sx = gog_x + 8 + (gog_h - dy) / 2;
-        draw_rect_region(scr_w, 0, strip_y0, sx, gog_y + dy, 3, 1, COL_WHITE);
+        int sx = gog_x + 6 + (gog_h - dy) / 2;
+        draw_rect_region(scr_w, 0, strip_y0, sx, gog_y + dy, 2, 1, COL_WHITE);
     }
 
     /* 6. Confident Aviator Smirk */
     int sm_y = gog_y + gog_h + (chip_h * 14) / 100;
-    for (int dx = -8; dx <= 10; ++dx) {
-        int curve = (dx * dx) / 24 - dx / 5;
-        draw_rect_region(scr_w, 0, strip_y0, cx + dx, sm_y + 3 - curve, 1, 2, COL_WHITE);
+    int sm_half = (chip_w * 28) / 100;
+    for (int dx = -sm_half; dx <= sm_half + 1; ++dx) {
+        int curve = (dx * dx) / (sm_half * 2 + 4) - dx / 4;
+        draw_rect_region(scr_w, 0, strip_y0, cx + dx, sm_y + 2 - curve, 1, 2, COL_WHITE);
     }
 }
 
@@ -244,18 +253,19 @@ void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_lab
         }
 
         if (landscape_wide) {
-            /* Big prominent 2B-2 Aviator mascot on left + PylotOS identity on right */
-            draw_mascot_2b2(w, y0, 56, h / 2 + 4, 38);
-            draw_text_region(w, 0, y0, 114, 18, "PYLOT", 2, COL_WHITE, w - 4);
-            draw_text_region(w, 0, y0, 114 + 5 * 12, 18, "OS", 2, COL_GOLD, w - 4);
-            draw_text_region(w, 0, y0, 114, 40, board_label ? board_label : "ESP32 OS", 1,
+            /* Clean non-overlapping split: mascot x=5..105 (cx=55, sz=27), text x=118..234 */
+            draw_mascot_2b2(w, y0, 55, h / 2 + 6, 27);
+            draw_text_region(w, 0, y0, 118, 16, "PYLOT", 2, COL_WHITE, w - 4);
+            draw_text_region(w, 0, y0, 118 + 5 * 12, 16, "OS", 2, COL_GOLD, w - 4);
+            draw_text_region(w, 0, y0, 118, 38, board_label ? board_label : "ESP32 OS", 1,
                              COL_CYAN, w - 4);
-            draw_text_region(w, 0, y0, 114, 52, version_str ? version_str : "0.1.0", 1, COL_MUTED,
+            draw_text_region(w, 0, y0, 118, 50, version_str ? version_str : "0.1.0", 1, COL_MUTED,
                              w - 4);
+            draw_rect_region(w, 0, y0, 118, 63, w - 124, 1, COL_BEVEL);
         } else {
             /* Big centered vertical 2B-2 hero leaving bottom strip for live POST */
-            int sz = (h >= 220) ? 44 : 26;
-            int icon_cy = (h >= 220) ? (h / 2 - 36) : (h / 2 - 22);
+            int sz = (h >= 220) ? 42 : 24;
+            int icon_cy = (h >= 220) ? (h / 2 - 36) : (h / 2 - 20);
             draw_mascot_2b2(w, y0, w / 2, icon_cy, sz);
 
             int scale = (w >= 200) ? 2 : 1;
@@ -291,9 +301,9 @@ void hal_boot_splash_progress(const hal_display_ops_t *disp, const char *step_la
     int h = disp->height;
     bool landscape_wide = (w >= 220 && h <= 160);
 
-    int rx = landscape_wide ? 114 : 8;
-    int ry = landscape_wide ? 68 : (h >= 180 ? (h - 48) : (h - 30));
-    int rw = landscape_wide ? (w - 118) : (w - 16);
+    int rx = landscape_wide ? 118 : 8;
+    int ry = landscape_wide ? 70 : (h >= 180 ? (h - 48) : (h - 30));
+    int rw = landscape_wide ? (w - 124) : (w - 16);
     int rh = h - ry - 4;
     if (rw <= 16 || rh <= 16 || rw > MAX_W) {
         return;
@@ -312,14 +322,14 @@ void hal_boot_splash_progress(const hal_display_ops_t *disp, const char *step_la
 
         if (landscape_wide || h >= 180) {
             draw_text_region(rw, rx, y0, rx, ry + 2, step_label ? step_label : "SELF-TEST", 1,
-                             COL_WHITE, rx + rw - 24);
+                             COL_WHITE, rx + rw - 26);
             draw_text_region(rw, rx, y0, rx + rw - (int)strlen(pct_buf) * 6, ry + 2, pct_buf, 1,
                              COL_MUTED, rx + rw);
-            draw_text_region(rw, rx, y0, rx, ry + 14, detail_label ? detail_label : "", 1, accent,
+            draw_text_region(rw, rx, y0, rx, ry + 15, detail_label ? detail_label : "", 1, accent,
                              rx + rw);
 
-            int bar_y = ry + 28;
-            int bar_h = 9;
+            int bar_y = ry + 30;
+            int bar_h = 10;
             draw_rect_region(rw, rx, y0, rx, bar_y, rw, bar_h, COL_BEVEL);
             draw_rect_region(rw, rx, y0, rx + 1, bar_y + 1, rw - 2, bar_h - 2, COL_SLATE);
             int fill_w = ((rw - 2) * pct) / 100;

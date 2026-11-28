@@ -989,6 +989,10 @@ def write_web_flasher(
               <input id="prov-sound" type="checkbox" checked>
               <span>Enable boot &amp; UI feedback tones</span>
             </label>
+            <label class="prov-check" style="margin-top:-4px;">
+              <input id="prov-remember" type="checkbox" checked>
+              <span>Remember settings locally in this browser</span>
+            </label>
             <div class="prov-actions">
               <button type="button" class="btn btn-gold btn-sm" id="prov-apply-btn" style="flex:1;">
                 Apply Settings to Firmware
@@ -1216,9 +1220,54 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     }}
   }}
 
+  const PROV_STORAGE_KEY = 'pylotos_flash_prov_v1';
+  const BOARD_STORAGE_KEY = 'pylotos_flash_board_v1';
+
+  function saveProvisioningLocal() {{
+    const rem = document.getElementById('prov-remember');
+    try {{
+      if (rem && rem.checked) {{
+        localStorage.setItem(PROV_STORAGE_KEY, JSON.stringify(readProvisioningFields()));
+      }} else {{
+        localStorage.removeItem(PROV_STORAGE_KEY);
+      }}
+    }} catch (_e) {{}}
+  }}
+
+  function restoreProvisioningLocal() {{
+    try {{
+      const raw = localStorage.getItem(PROV_STORAGE_KEY);
+      if (!raw) return false;
+      const d = JSON.parse(raw);
+      if (!d || typeof d !== 'object') return false;
+      if (d.wifi_ssid) document.getElementById('prov-ssid1').value = d.wifi_ssid;
+      if (d.wifi_pass) document.getElementById('prov-pass1').value = d.wifi_pass;
+      if (d.wifi2_ssid) document.getElementById('prov-ssid2').value = d.wifi2_ssid;
+      if (d.wifi2_pass) document.getElementById('prov-pass2').value = d.wifi2_pass;
+      if (d.hostname) document.getElementById('prov-hostname').value = d.hostname;
+      if (d.tz) document.getElementById('prov-tz').value = d.tz;
+      if (d.brightness) {{
+        document.getElementById('prov-brightness').value = String(d.brightness);
+        if (briLbl) briLbl.textContent = d.brightness + '%';
+      }}
+      if (typeof d.sound === 'boolean') document.getElementById('prov-sound').checked = d.sound;
+      if (d.boot_mode) document.getElementById('prov-boot').value = d.boot_mode;
+      return Boolean(
+        d.wifi_ssid || d.wifi2_ssid || d.hostname ||
+        (d.tz && d.tz !== 'UTC0') ||
+        (d.brightness && d.brightness !== 85) ||
+        d.sound === false ||
+        (d.boot_mode && d.boot_mode !== 'launcher')
+      );
+    }} catch (_e) {{
+      return false;
+    }}
+  }}
+
   function clearProvisioning() {{
     customSettingsActive = false;
     revokeBlobs();
+    try {{ localStorage.removeItem(PROV_STORAGE_KEY); }} catch (_e) {{}}
     document.getElementById('prov-ssid1').value = '';
     document.getElementById('prov-pass1').value = '';
     document.getElementById('prov-ssid2').value = '';
@@ -1238,15 +1287,16 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   }}
 
   document.getElementById('prov-apply-btn').addEventListener('click', () => {{
+    saveProvisioningLocal();
     applyProvisioningToBoard(activeEntry);
   }});
   document.getElementById('prov-clear-btn').addEventListener('click', clearProvisioning);
 
-  // Auto-apply provisioning settings (debounced) whenever the user edits any field
-  // so Wi-Fi credentials are always baked in even if they click Flash directly.
+  // Auto-save to localStorage & auto-apply provisioning settings (debounced) on edit
   let provDebounce = null;
   document.querySelectorAll('#prov-panel input, #prov-panel select').forEach((el) => {{
     const sched = () => {{
+      saveProvisioningLocal();
       if (!activeEntry || !activeEntry.ready) return;
       clearTimeout(provDebounce);
       provDebounce = setTimeout(() => applyProvisioningToBoard(activeEntry), 350);
@@ -1308,6 +1358,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     }}
 
     if (pushUrl) {{
+      try {{ localStorage.setItem(BOARD_STORAGE_KEY, entry.board_id); }} catch (_e) {{}}
       const url = new URL(window.location.href);
       url.searchParams.set('board', entry.board_id);
       window.history.replaceState(null, '', url.toString());
@@ -1417,8 +1468,14 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     ttyScreen.textContent = '';
   }});
 
-  const initial = new URLSearchParams(window.location.search).get('board');
+  const hadSavedProv = restoreProvisioningLocal();
+  let savedBoard = null;
+  try {{ savedBoard = localStorage.getItem(BOARD_STORAGE_KEY); }} catch (_e) {{}}
+  const initial = new URLSearchParams(window.location.search).get('board') || savedBoard;
   selectBoard(initial && byId[initial] ? initial : catalog[0].board_id, false);
+  if (hadSavedProv && activeEntry && activeEntry.ready) {{
+    applyProvisioningToBoard(activeEntry);
+  }}
 }})();
 </script>
 </body>

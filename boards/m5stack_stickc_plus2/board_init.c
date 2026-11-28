@@ -52,7 +52,7 @@ static const hal_panel_cfg_t s_panel_cfg = {
     .height = STICKC_P2_LCD_HEIGHT,
     .col_offset = 52,
     .row_offset = 40,
-    .madctl = 0x00,
+    .madctl = 0x08,
     .invert_colors = true,
 };
 
