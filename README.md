@@ -1,11 +1,21 @@
-# PylotOS
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/readme-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/brand/readme-banner-light.svg">
+    <img alt="PylotOS — Modular ESP32 MicroPython OS & Dual-OTA Kernel" src="docs/assets/brand/readme-banner-dark.svg" width="100%">
+  </picture>
+</p>
 
-[![CI](https://github.com/PylotOS/pylotos/actions/workflows/ci.yml/badge.svg)](https://github.com/PylotOS/pylotos/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <a href="https://github.com/PylotOS/pylotos/actions/workflows/ci.yml"><img src="https://github.com/PylotOS/pylotos/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/PylotOS/pylotos/actions/workflows/pages.yml"><img src="https://github.com/PylotOS/pylotos/actions/workflows/pages.yml/badge.svg" alt="GitHub Pages"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="https://pylotos.github.io/pylotos/"><img src="https://img.shields.io/badge/Docs-Website-38BDF8.svg" alt="Website & Docs"></a>
+</p>
 
-**PylotOS** (`pylotos.org`) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates** and a **cloud-free LAN Developer & AI Bridge**.
+**PylotOS** (`pylotos.org` · [Docs Website](https://pylotos.github.io/pylotos/)) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates** and a **cloud-free LAN Developer & AI Bridge**.
 
-> **Status:** Active early development (Phase 1 – Foundation & M5Stack Core2 reference bring-up).
+> **Status:** Active development — **12 M5Stack ESP32/S3/C6 boards** build in CI on every PR; official Brand Kit and GitHub Pages documentation site are live.
 
 ---
 
@@ -48,10 +58,12 @@ Full pinout notes and flashing guides are in [Supported Boards](docs/wiki/Suppor
 pylotos/
 ├── boards/          # Thin board profiles (sdkconfig, mpconfigboard, board_init.c)
 ├── cmodules/        # MicroPython USER_C_MODULES (hal, sys_ota, sys_bridge)
+├── docs/            # Version-controlled Wiki tutorials & Brand Kit (docs/assets/brand/)
 ├── drivers/         # Reusable pure-C ESP-IDF chip drivers & vtable headers
 ├── kernel/          # Frozen MicroPython OS layer (boot.py, OTA, Wi-Fi, AppLoader)
 ├── partitions/      # Standard 4 / 8 / 16 MiB Dual-OTA partition tables
-├── tools/           # Cross-platform build, manifest, and provisioning CLIs
+├── tools/           # Build, manifest, provisioning, and static site generator CLIs
+├── website/         # GitHub Pages stylesheet & site assets (deployed via Actions)
 ├── tests/           # Host unit tests (pytest) and on-device self-tests
 └── micropython/     # Upstream MicroPython Git submodule (unmodified)
 ```
@@ -71,6 +83,7 @@ All tutorials and guides live in [`docs/wiki/`](docs/wiki/) and are automaticall
 - [Tutorial: C HAL & MicroPython Architecture](docs/wiki/Tutorial-Architecture-C-and-Python.md) — How C vtables, `USER_C_MODULES`, and frozen Python connect
 - [Tutorial: GitHub PR Workflow](docs/wiki/Tutorial-GitHub-PR-Workflow.md) — Feature branches, Conventional Commits, CI, and Squash & Merge
 - [Porting a New Board](docs/wiki/Porting-a-New-Board.md) — Add another M5Stack or ESP32 board with zero driver duplication
+- [Brand Guidelines & Assets](docs/assets/brand/BRAND.md) — Master SVGs, HEX & ESP32 RGB565 palette, favicons, and embedded TFT boot splashes
 
 ---
 

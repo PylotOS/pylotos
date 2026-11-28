@@ -2,6 +2,7 @@
 build/
 dist/
 out/
+_site/
 *.bin
 *.elf
 *.map
