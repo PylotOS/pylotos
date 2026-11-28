@@ -6,12 +6,12 @@ with zero third-party Python dependencies:
 
 1. Reads all ``boards/*/board.json`` profiles to populate the interactive
    multi-board compatibility matrix on the landing page.
-2. Converts all ``docs/wiki/*.md`` tutorials and ``docs/assets/brand/BRAND.md``
-   into styled, sidebar-navigated, searchable HTML documentation pages.
-3. Copies all vector/raster Brand Kit assets, favicons, OpenGraph card, and
-   ``site.webmanifest`` into the output directory using relative paths so the
-   site works identically on both ``pylotos.github.io/pylotos/`` and
-   ``pylotos.org``.
+2. Converts all ``docs/wiki/*.md`` tutorials into styled, sidebar-navigated,
+   searchable HTML documentation pages.
+3. Copies only the required runtime web icons, logo lockup, OpenGraph card,
+   boot-splash previews, and ``site.webmanifest`` into the output directory
+   using relative paths so the site works identically on both
+   ``pylotos.github.io/pylotos/`` and ``pylotos.org``.
 """
 
 from __future__ import annotations
@@ -121,8 +121,6 @@ def rewrite_doc_href(raw_href: str, known_wiki_slugs: set[str]) -> str:
         return f"./{stem}.html{suffix}"
     if stem.startswith("docs/wiki/") and stem.removeprefix("docs/wiki/") in known_wiki_slugs:
         return f"./{stem.removeprefix('docs/wiki/')}.html{suffix}"
-    if base.endswith("BRAND.md"):
-        return f"./Brand-Guidelines.html{suffix}"
 
     return raw_href
 
@@ -311,17 +309,7 @@ def parse_sidebar(sidebar_path: Path, known_wiki_slugs: set[str]) -> list[tuple[
         link_match = re.match(r"^[-*]\s+\[([^\]]+)\]\(([^)]+)\)", line)
         if link_match:
             label, target = link_match.group(1), link_match.group(2).strip()
-            if "pylotos.github.io/pylotos" in target:
-                continue
-            if target.endswith("BRAND.md"):
-                current_items.append(
-                    SidebarItem(
-                        label=label,
-                        href="./Brand-Guidelines.html",
-                        slug="Brand-Guidelines",
-                        external=False,
-                    )
-                )
+            if "pylotos.github.io/pylotos" in target or target.endswith("BRAND.md"):
                 continue
             external = target.startswith(("http://", "https://"))
             href = target if external else rewrite_doc_href(target, known_wiki_slugs)
@@ -330,21 +318,6 @@ def parse_sidebar(sidebar_path: Path, known_wiki_slugs: set[str]) -> list[tuple[
 
     if current_items:
         groups.append((current_title, current_items))
-
-    has_brand = any(
-        item.slug == "Brand-Guidelines" for _, items in groups for item in items
-    )
-    if not has_brand:
-        brand_item = SidebarItem(
-            label="Brand Guidelines",
-            href="./Brand-Guidelines.html",
-            slug="Brand-Guidelines",
-            external=False,
-        )
-        if groups:
-            groups[-1][1].append(brand_item)
-        else:
-            groups.append(("Brand", [brand_item]))
     return groups
 
 
@@ -374,7 +347,6 @@ def render_head(title: str, description: str, root_prefix: str) -> str:
 def render_navbar(root_prefix: str, active_nav: str) -> str:
     """Render the shared top navigation bar."""
     docs_cls = ' class="active"' if active_nav == "docs" else ""
-    brand_cls = ' class="active"' if active_nav == "brand" else ""
     return f"""<header class="site-header">
   <div class="nav-inner">
     <a class="brand-link" href="{root_prefix}index.html" aria-label="PylotOS Home">
@@ -384,7 +356,6 @@ def render_navbar(root_prefix: str, active_nav: str) -> str:
       <a href="{root_prefix}index.html#features">Architecture</a>
       <a href="{root_prefix}index.html#boards">Boards</a>
       <a href="{root_prefix}docs/Home.html"{docs_cls}>Docs &amp; Tutorials</a>
-      <a href="{root_prefix}docs/Brand-Guidelines.html"{brand_cls}>Brand Kit</a>
       <a class="btn btn-secondary btn-sm" href="https://github.com/PylotOS/pylotos" target="_blank" rel="noopener noreferrer">GitHub</a>
     </nav>
   </div>
@@ -402,7 +373,7 @@ def render_footer(root_prefix: str) -> str:
       <div class="nav-links">
         <a href="{root_prefix}docs/Getting-Started.html">Getting Started</a>
         <a href="{root_prefix}docs/Supported-Boards.html">Supported Boards</a>
-        <a href="{root_prefix}docs/Brand-Guidelines.html">Brand Kit</a>
+        <a href="{root_prefix}docs/Porting-a-New-Board.html">Port a Board</a>
         <a href="https://github.com/PylotOS/pylotos" target="_blank" rel="noopener noreferrer">Repository</a>
       </div>
     </div>
@@ -578,7 +549,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
           </p>
           <div class="hero-actions" style="margin-bottom: 0;">
             <a class="btn btn-primary" href="./docs/Home.html">Browse Full Tutorials</a>
-            <a class="btn btn-secondary" href="./docs/Brand-Guidelines.html">View Brand Kit &amp; Assets</a>
+            <a class="btn btn-secondary" href="./docs/Porting-a-New-Board.html">Port a New Board</a>
           </div>
         </div>
         <div class="boot-previews">
@@ -641,13 +612,12 @@ def build_doc_page(
             )
         sidebar_parts.append("</ul>")
 
-    active_nav = "brand" if slug == "Brand-Guidelines" else "docs"
     head = render_head(
         f"{title} — PylotOS Docs",
         f"PylotOS documentation: {title}. Modular ESP32 MicroPython OS and Dual-OTA kernel.",
         "../",
     )
-    navbar = render_navbar("../", active_nav)
+    navbar = render_navbar("../", "docs")
     footer = render_footer("../")
 
     return f"""{head}
@@ -708,10 +678,20 @@ def build_site(output_dir: Path) -> dict[str, int]:
     docs_out.mkdir(parents=True, exist_ok=True)
     brand_out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy Brand Kit assets & root favicons / manifest
-    for asset in BRAND_DIR.iterdir():
-        if asset.is_file():
-            shutil.copy2(asset, brand_out / asset.name)
+    # 1. Copy only runtime website assets (keep full Brand Kit private to repo docs/)
+    web_brand_assets = (
+        "pylotos-mark.svg",
+        "pylotos-lockup-dark.svg",
+        "social-preview-1280x640.png",
+        "icon-192.png",
+        "icon-512.png",
+        "boot-cardputer-240x135.png",
+        "boot-core2-320x240.png",
+    )
+    for asset_name in web_brand_assets:
+        src = BRAND_DIR / asset_name
+        if src.is_file():
+            shutil.copy2(src, brand_out / asset_name)
 
     for root_icon in ("favicon.svg", "favicon.ico", "apple-touch-icon.png"):
         src = BRAND_DIR / root_icon
@@ -741,9 +721,9 @@ def build_site(output_dir: Path) -> dict[str, int]:
     boards = load_boards(BOARDS_DIR)
     (output_dir / "index.html").write_text(build_landing_page(boards), encoding="utf-8")
 
-    # 3. Build Documentation Pages from docs/wiki/*.md + docs/assets/brand/BRAND.md
+    # 3. Build Documentation Pages from docs/wiki/*.md
     wiki_files = sorted(p for p in WIKI_DIR.glob("*.md") if not p.name.startswith("_"))
-    known_slugs = {p.stem for p in wiki_files} | {"Brand-Guidelines"}
+    known_slugs = {p.stem for p in wiki_files}
     sidebar_groups = parse_sidebar(WIKI_DIR / "_Sidebar.md", known_slugs)
 
     doc_count = 0
@@ -754,23 +734,6 @@ def build_site(output_dir: Path) -> dict[str, int]:
         page_html = build_doc_page(md_path.stem, title, body_html, sidebar_groups)
         (docs_out / f"{md_path.stem}.html").write_text(page_html, encoding="utf-8")
         doc_count += 1
-
-    # Brand Guidelines doc page
-    brand_md = (BRAND_DIR / "BRAND.md").read_text(encoding="utf-8")
-    brand_hero = (
-        '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:24px;'
-        'padding:20px;margin-bottom:24px;border-radius:14px;background:#0B1120;'
-        'border:1px solid #334155;">'
-        '<img src="../assets/brand/pylotos-mark.svg" alt="PylotOS Mark" width="96" height="96">'
-        '<img src="../assets/brand/pylotos-lockup-dark.svg" alt="PylotOS Lockup" height="64">'
-        "</div>"
-    )
-    brand_body = brand_hero + markdown_to_html(brand_md, known_slugs)
-    (docs_out / "Brand-Guidelines.html").write_text(
-        build_doc_page("Brand-Guidelines", "Brand Guidelines", brand_body, sidebar_groups),
-        encoding="utf-8",
-    )
-    doc_count += 1
 
     # Convenience /docs/index.html redirecting to Home.html
     (docs_out / "index.html").write_text(

@@ -58,13 +58,16 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     summary = build_site(out_dir)
 
     assert summary["boards"] >= 12
-    assert summary["docs"] >= 9
+    assert summary["docs"] >= 8
 
     index_html = (out_dir / "index.html").read_text(encoding="utf-8")
     assert "m5stack_cardputer_adv" in index_html
     assert "m5stack_core2" in index_html
     assert "m5stack_nanoc6" in index_html
     assert "./assets/brand/pylotos-mark.svg" in index_html
+    assert "Brand Kit" not in index_html
+    assert not (out_dir / "docs" / "Brand-Guidelines.html").exists()
+    assert not (out_dir / "assets" / "brand" / "BRAND.md").exists()
     assert (out_dir / ".nojekyll").is_file()
     assert (out_dir / "favicon.ico").is_file()
     assert (out_dir / "favicon.svg").is_file()

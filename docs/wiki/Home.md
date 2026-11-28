@@ -15,7 +15,6 @@
 - **[Tutorial: C HAL & MicroPython Architecture](Tutorial-Architecture-C-and-Python)** — Understand how ESP-IDF, C vtables, `USER_C_MODULES`, and frozen Python packages fit together.
 - **[Tutorial: Industry-Standard GitHub PR Workflow](Tutorial-GitHub-PR-Workflow)** — Learn how PylotOS uses feature branches, Conventional Commits, automated CI, and Squash & Merge PRs.
 - **[Porting a New Board](Porting-a-New-Board)** — Add a new M5Stack or generic ESP32 board with zero driver duplication.
-- **[Brand Guidelines & Assets](https://github.com/PylotOS/pylotos/blob/main/docs/assets/brand/BRAND.md)** — Official Winged Microchip Aviator SVGs, HEX + RGB565 design tokens, favicons, and TFT boot splashes.
 - **[PylotOS Website & Docs](https://pylotos.github.io/pylotos/)** — Interactive board catalog and searchable documentation deployed via GitHub Pages.
 
 ---
