@@ -1,4 +1,4 @@
-"""Host unit tests validating all PylotOS Dual-OTA partition tables and board metadata."""
+"""Host unit tests validating PylotOS Dual-OTA partitions, board profiles, and CI coverage."""
 
 from __future__ import annotations
 
@@ -10,12 +10,22 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PARTITIONS_DIR = REPO_ROOT / "partitions"
 BOARDS_DIR = REPO_ROOT / "boards"
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 PARTITION_EXPECTATIONS = [
     ("partitions_16MiB_ota.csv", 16 * 1024 * 1024),
     ("partitions_8MiB_ota.csv", 8 * 1024 * 1024),
     ("partitions_4MiB_ota.csv", 4 * 1024 * 1024),
 ]
+
+REQUIRED_BOARD_FILES = (
+    "board.json",
+    "board_config.h",
+    "board_init.c",
+    "mpconfigboard.cmake",
+    "mpconfigboard.h",
+    "sdkconfig.board",
+)
 
 
 def parse_partitions(csv_path: Path) -> list[dict]:
@@ -68,12 +78,36 @@ def test_dual_ota_partition_layout(filename: str, expected_total: int) -> None:
     assert by_name["ota_0"]["size"] == by_name["ota_1"]["size"]
 
 
-def test_board_manifests_valid() -> None:
-    board_files = list(BOARDS_DIR.glob("*/board.json"))
-    assert board_files, "Expected at least one board.json under boards/"
-    for bf in board_files:
-        meta = json.loads(bf.read_text(encoding="utf-8"))
-        assert meta["board_id"] == bf.parent.name
+def test_board_manifests_and_ci_coverage() -> None:
+    """Validate every board directory under boards/ has complete files and CI coverage."""
+    ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    board_dirs = sorted(
+        d for d in BOARDS_DIR.iterdir() if d.is_dir() and d.name != "common"
+    )
+    assert len(board_dirs) >= 12, f"Expected full M5Stack portfolio, found {len(board_dirs)}"
+
+    for bdir in board_dirs:
+        for req_file in REQUIRED_BOARD_FILES:
+            assert (bdir / req_file).is_file(), f"Board {bdir.name} missing {req_file}"
+
+        meta = json.loads((bdir / "board.json").read_text(encoding="utf-8"))
+        assert meta["board_id"] == bdir.name
         assert meta["chip"] in {"esp32", "esp32s3", "esp32c3", "esp32c6", "esp32p4"}
+
+        # Verify bootloader offset matches Espressif chip convention
+        expected_offset = "0x1000" if meta["chip"] == "esp32" else "0x0"
+        assert meta["flash_offset"] == expected_offset, (
+            f"Board {bdir.name} ({meta['chip']}) should use flash_offset {expected_offset}"
+        )
+
+        # Verify referenced partition table exists and matches declared flash_mb
         part_path = REPO_ROOT / meta["partition_table"]
-        assert part_path.is_file(), f"Board {meta['board_id']} references missing {part_path}"
+        assert part_path.is_file(), f"Board {bdir.name} references missing {part_path}"
+        rows = parse_partitions(part_path)
+        total_mb = (rows[-1]["offset"] + rows[-1]["size"]) // (1024 * 1024)
+        assert total_mb == meta["flash_mb"], (
+            f"Board {bdir.name} flash_mb={meta['flash_mb']} != partition size {total_mb} MiB"
+        )
+
+        # Every board profile must be built in CI matrix
+        assert f"- {bdir.name}" in ci_text, f"Board {bdir.name} missing from .github/workflows/ci.yml"

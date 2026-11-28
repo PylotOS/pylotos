@@ -15,6 +15,8 @@ def test_wiki_core_pages_exist() -> None:
         "Home.md",
         "_Sidebar.md",
         "Getting-Started.md",
+        "Supported-Boards.md",
+        "Tutorial-First-Flash-Cardputer-ADV.md",
         "Tutorial-First-Flash-Core2.md",
         "Tutorial-Architecture-C-and-Python.md",
         "Tutorial-GitHub-PR-Workflow.md",
