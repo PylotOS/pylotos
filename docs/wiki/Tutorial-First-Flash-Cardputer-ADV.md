@@ -19,7 +19,20 @@ In this tutorial you will flash **PylotOS** onto an **M5Stack Cardputer ADV** (E
 
 ---
 
-## Step 1: Download the Cardputer ADV Full Image
+## Option A: 1-Click Browser Web Flasher (Recommended)
+
+No Python or `esptool` required — flash straight from desktop **Chrome** or **Edge**:
+
+1. Put the Cardputer ADV into USB download mode: slide power **OFF**, hold **`G0` (Boot)**, plug in **USB-C**, wait 1 second, and release `G0`.
+2. Open **[https://pylotos.org/flash/?board=m5stack_cardputer_adv](https://pylotos.org/flash/?board=m5stack_cardputer_adv)**.
+3. Click **Connect & Flash PylotOS**, select the Cardputer ADV USB serial port, tick **Erase device** on first install, and wait ~30 seconds.
+4. Reboot the device, then click **Logs & Console** inside the browser dialog to test the MicroPython REPL directly.
+
+---
+
+## Option B: Manual CLI Flash (`esptool`)
+
+### Step 1: Download the Cardputer ADV Full Image
 
 1. Open the latest green **CI** run under [Actions](https://github.com/PylotOS/pylotos/actions) (or the latest GitHub Release).
 2. Download the **`pylotos-m5stack_cardputer_adv-firmware`** artifact and extract **`pylotos-m5stack_cardputer_adv-<version>-full.bin`**.

@@ -9,10 +9,16 @@ on:
       - "boards/*/board.json"
       - "tools/build_site.py"
       - ".github/workflows/pages.yml"
+  release:
+    types: [published]
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -22,7 +28,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build PylotOS Website
+    name: Build PylotOS Website & Web Flasher
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -36,8 +42,35 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Build static site from boards & docs
-        run: python3 tools/build_site.py --out _site
+      - name: Fetch latest firmware binaries for Web Flasher (Release or main CI)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p firmware_bundle
+          LATEST_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName // empty')"
+          if [ -n "$LATEST_TAG" ]; then
+            echo "Downloading firmware bundle from GitHub Release: $LATEST_TAG"
+            gh release download "$LATEST_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern '*-full.bin' \
+              --pattern 'manifest.json' \
+              --pattern 'SHA256SUMS.txt' \
+              --dir firmware_bundle || true
+          else
+            echo "No GitHub Release published yet; falling back to latest green main CI build..."
+            RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            if [ -n "$RUN_ID" ]; then
+              echo "Downloading firmware artifacts from CI run $RUN_ID"
+              gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --dir firmware_bundle || true
+            else
+              echo "::warning::No green CI firmware artifacts found yet; building Web Flasher without staged binaries."
+            fi
+          fi
+          find firmware_bundle -maxdepth 3 -type f | sort || true
+
+      - name: Build static site and ESP Web Tools manifests
+        run: python3 tools/build_site.py --out _site --firmware-dir firmware_bundle
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

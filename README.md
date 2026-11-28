@@ -10,12 +10,13 @@
   <a href="https://github.com/PylotOS/pylotos/actions/workflows/ci.yml"><img src="https://github.com/PylotOS/pylotos/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/PylotOS/pylotos/actions/workflows/pages.yml"><img src="https://github.com/PylotOS/pylotos/actions/workflows/pages.yml/badge.svg" alt="GitHub Pages"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
-  <a href="https://pylotos.github.io/pylotos/"><img src="https://img.shields.io/badge/Docs-Website-38BDF8.svg" alt="Website & Docs"></a>
+  <a href="https://pylotos.org/"><img src="https://img.shields.io/badge/Website-pylotos.org-38BDF8.svg" alt="Website & Docs"></a>
+  <a href="https://pylotos.org/flash/"><img src="https://img.shields.io/badge/Web_Flasher-1--Click_USB-F59E0B.svg" alt="Web Flasher"></a>
 </p>
 
-**PylotOS** (`pylotos.org` · [Docs Website](https://pylotos.github.io/pylotos/)) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates** and a **cloud-free LAN Developer & AI Bridge**.
+**PylotOS** ([pylotos.org](https://pylotos.org/) · [1-Click Web Flasher](https://pylotos.org/flash/)) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates** and a **cloud-free LAN Developer & AI Bridge**.
 
-> **Status:** Active development — **12 M5Stack ESP32/S3/C6 boards** build in CI on every PR; official Brand Kit and GitHub Pages documentation site are live.
+> **Status:** Active development — **12 M5Stack ESP32/S3/C6 boards** build in CI on every PR; live website and 1-click browser Web Flasher are live at **[pylotos.org/flash](https://pylotos.org/flash/)**.
 
 ---
 

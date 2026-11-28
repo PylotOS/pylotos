@@ -13,6 +13,7 @@
 #### Hardware & Contributing
 - [Porting a New Board](Porting-a-New-Board)
 - [Architecture Spec](https://github.com/PylotOS/pylotos/blob/main/ARCHITECTURE.md)
-- [Docs Website (Pages)](https://pylotos.github.io/pylotos/)
+- [Web Flasher (pylotos.org/flash)](https://pylotos.org/flash/)
+- [Docs Website (pylotos.org)](https://pylotos.org/)
 - [Contributing Guide](https://github.com/PylotOS/pylotos/blob/main/CONTRIBUTING.md)
 - [Security Policy](https://github.com/PylotOS/pylotos/blob/main/SECURITY.md)
