@@ -18,6 +18,7 @@ def _install_mock_firmware_modules(
     """Register deterministic `hal`, `sys_ota`, and `framebuf` mocks in `sys.modules`."""
     nvs_store: dict[tuple[str, str], str] = {}
     blits: list[tuple[int, int, int, int]] = []
+    splash_updates: list[tuple[str, str, int, bool]] = []
     beeps: list[tuple[int, int, int]] = []
     backlight_history: list[int] = []
 
@@ -55,6 +56,8 @@ def _install_mock_firmware_modules(
     hal_mod.display_backlight = lambda pct: backlight_history.append(int(pct))
     hal_mod.display_fill = lambda _c: None
     hal_mod.display_blit = lambda _b, x, y, w, h: blits.append((x, y, w, h))
+    hal_mod.boot_splash = lambda: splash_updates.append(("SPLASH", "", 0, True))
+    hal_mod.boot_splash_progress = lambda s, d, p, ok=True: splash_updates.append((s, d, p, ok))
     hal_mod.power_status = lambda: {
         "pmic": "GPIO_ADC",
         "present": True,
@@ -122,6 +125,7 @@ def _install_mock_firmware_modules(
     return {
         "nvs": nvs_store,
         "blits": blits,
+        "splash_updates": splash_updates,
         "beeps": beeps,
         "backlight": backlight_history,
     }
@@ -168,7 +172,7 @@ def test_post_self_test_and_canvas_modes() -> None:
     report = post.run_boot_post(cv)
     assert report["passed"] is True
     assert len(report["checks"]) == 7
-    assert len(state["blits"]) >= 7
+    assert len(state["splash_updates"]) >= 8  # 7 checks + final 100% READY beside big logo
     assert len(state["beeps"]) == 1
 
     # Now verify a 320x240 board WITHOUT PSRAM (Core Basic) uses 60-row tiled bands!
@@ -201,7 +205,7 @@ def test_shell_screens_and_usb_tty_commands() -> None:
 
     # Edit Primary SSID via TextInputModal on QWERTY keyboard
     settings = shell._screens["settings"]
-    settings.menu.index = 2  # Primary SSID
+    settings.menu.index = 3  # Primary SSID (after Back, Scan, Reconnect)
     settings.handle_event((theme.EVT_KEY_DOWN, theme.KEY_ENTER, "", 0, 0, 0), shell.cv)
     assert settings.modal is not None
     for ch in "LabNet":

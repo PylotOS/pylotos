@@ -1242,6 +1242,19 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   }});
   document.getElementById('prov-clear-btn').addEventListener('click', clearProvisioning);
 
+  // Auto-apply provisioning settings (debounced) whenever the user edits any field
+  // so Wi-Fi credentials are always baked in even if they click Flash directly.
+  let provDebounce = null;
+  document.querySelectorAll('#prov-panel input, #prov-panel select').forEach((el) => {{
+    const sched = () => {{
+      if (!activeEntry || !activeEntry.ready) return;
+      clearTimeout(provDebounce);
+      provDebounce = setTimeout(() => applyProvisioningToBoard(activeEntry), 350);
+    }};
+    el.addEventListener('input', sched);
+    el.addEventListener('change', sched);
+  }});
+
   function selectBoard(boardId, pushUrl) {{
     const entry = byId[boardId] || catalog[0];
     if (!entry) return;

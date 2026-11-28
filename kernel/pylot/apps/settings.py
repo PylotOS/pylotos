@@ -28,6 +28,7 @@ class SettingsScreen:
             [
                 ("<- Back", "", "back"),
                 ("Wi-Fi Scan & Join", self._wifi_state, "wifi_scan"),
+                ("Wi-Fi Reconnect", self._wifi_action_lbl, "wifi_reconnect"),
                 ("Primary SSID", lambda: cfg.get("wifi_ssid") or "(unset)", "edit_ssid1"),
                 ("Primary Password", lambda: "****" if cfg.get("wifi_pass") else "(empty)", "edit_pass1"),
                 ("Backup SSID", lambda: cfg.get("wifi2_ssid") or "(unset)", "edit_ssid2"),
@@ -46,10 +47,17 @@ class SettingsScreen:
     def _wifi_state(self):
         st = wifi.status()
         if st.get("connected"):
-            return st.get("ssid", "Connected")[:10]
+            return st.get("ip", "Connected")[:15]
         if st.get("connecting"):
             return "Joining.."
+        if st.get("error"):
+            return st["error"][:14]
         return "Scan"
+
+    def _wifi_action_lbl(self):
+        if wifi.is_connected():
+            return "OK"
+        return "Try Now" if cfg.get("wifi_ssid") else "No SSID"
 
     def _cycle(self, key, options, step=1):
         cur = cfg.get(key, options[0])
@@ -149,6 +157,11 @@ class SettingsScreen:
         elif kind == "select":
             if act == "wifi_scan":
                 self._start_wifi_scan(cv)
+            elif act == "wifi_reconnect":
+                if wifi.start_auto_connect():
+                    self._show_toast("Joining " + cfg.get("wifi_ssid", "")[:12])
+                else:
+                    self._show_toast("Set SSID first")
             elif act == "edit_ssid1":
                 self._modal_target = "wifi_ssid"
                 self.modal = TextInputModal("Primary SSID", cfg.get("wifi_ssid", ""))

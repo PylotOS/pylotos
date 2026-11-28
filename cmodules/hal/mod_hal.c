@@ -202,6 +202,27 @@ static mp_obj_t hal_py_display_blit(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_blit_obj, 5, 5, hal_py_display_blit);
 
+static mp_obj_t hal_py_boot_splash(void) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    hal_boot_splash_render(desc->display, desc->board_name, PYLOTOS_VERSION);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_boot_splash_obj, hal_py_boot_splash);
+
+static mp_obj_t hal_py_boot_splash_progress(size_t n_args, const mp_obj_t *args) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    const char *step = mp_obj_str_get_str(args[0]);
+    const char *detail = mp_obj_str_get_str(args[1]);
+    int pct = mp_obj_get_int(args[2]);
+    bool ok = (n_args >= 4) ? mp_obj_is_true(args[3]) : true;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    hal_boot_splash_progress(desc->display, step, detail, (uint8_t)pct, ok);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_boot_splash_progress_obj, 3, 4,
+                                           hal_py_boot_splash_progress);
+
 /* --- Power & Battery Bindings --- */
 
 static mp_obj_t hal_py_power_status(void) {
@@ -376,6 +397,8 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_display_backlight), MP_ROM_PTR(&hal_py_display_backlight_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_fill),      MP_ROM_PTR(&hal_py_display_fill_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_blit),      MP_ROM_PTR(&hal_py_display_blit_obj) },
+    { MP_ROM_QSTR(MP_QSTR_boot_splash),       MP_ROM_PTR(&hal_py_boot_splash_obj) },
+    { MP_ROM_QSTR(MP_QSTR_boot_splash_progress), MP_ROM_PTR(&hal_py_boot_splash_progress_obj) },
     { MP_ROM_QSTR(MP_QSTR_power_status),      MP_ROM_PTR(&hal_py_power_status_obj) },
     { MP_ROM_QSTR(MP_QSTR_power_off),         MP_ROM_PTR(&hal_py_power_off_obj) },
     { MP_ROM_QSTR(MP_QSTR_i2c_scan),          MP_ROM_PTR(&hal_py_i2c_scan_obj) },

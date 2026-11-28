@@ -55,7 +55,7 @@ class PylotOSShell:
             self._dirty = True
 
     def rerun_post(self):
-        run_boot_post(self.cv)
+        run_boot_post(self.cv, redraw_logo=True)
         self._dirty = True
 
     def exit_to_repl(self):
