@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="PylotOS Modular ESP32 MicroPython OS Banner">
+  <defs>
+    <radialGradient id="rb-dark-glow" cx="22%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.20"/>
+      <stop offset="55%" stop-color="#0EA5E9" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="rb-gold-glow" cx="85%" cy="22%" r="42%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="rb-dark-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E293B" stroke-width="1"/>
+    </pattern>
+    <clipPath id="rbd-frame"><rect x="0" y="0" width="1200" height="320" rx="24"/></clipPath>
+    <clipPath id="rbd-chip-clip"><rect x="172" y="176" width="168" height="204" rx="28"/></clipPath>
+    <clipPath id="rbd-visor-clip"><path d="M 180 232 C 212 222, 300 222, 332 232 C 340 235, 343 244, 341 258 C 338 282, 323 296, 302 296 C 282 296, 272 280, 263 274 C 259 271, 253 271, 249 274 C 240 280, 230 296, 210 296 C 189 296, 174 282, 171 258 C 169 244, 172 235, 180 232 Z"/></clipPath>
+    <g id="rbd-wing">
+      <path d="M 164 218 L 178 218 L 178 344 L 156 338 C 140 298, 142 250, 164 218 Z" fill="#F59E0B"/>
+      <path d="M 170 222 C 134 190, 82 154, 24 122 C 32 168, 62 206, 126 234 L 170 258 Z" fill="#F59E0B"/>
+      <path d="M 170 222 C 134 190, 82 154, 24 122 C 58 158, 114 198, 170 236 Z" fill="#FBBF24"/>
+      <path d="M 170 268 L 122 246 C 94 234, 68 224, 46 216 C 58 256, 86 286, 138 298 L 170 306 Z" fill="#F59E0B"/>
+      <path d="M 170 268 L 122 246 C 94 234, 68 224, 46 216 C 72 236, 116 258, 170 278 Z" fill="#FBBF24" opacity="0.55"/>
+      <path d="M 170 314 L 134 306 C 110 300, 92 294, 76 288 C 86 324, 112 346, 154 348 L 170 348 Z" fill="#F59E0B"/>
+    </g>
+    <g id="rbd-pin">
+      <rect x="-12" y="0" width="24" height="48" rx="11" fill="#F59E0B"/>
+      <rect x="-7" y="4" width="6" height="36" rx="3" fill="#FBBF24"/>
+      <rect x="-12" y="0" width="24" height="8" fill="#D97706"/>
+    </g>
+  </defs>
+
+  <g clip-path="url(#rbd-frame)">
+    <rect width="1200" height="320" fill="#0B1120"/>
+    <rect width="1200" height="320" fill="url(#rb-dark-grid)" opacity="0.55"/>
+    <rect width="1200" height="320" fill="url(#rb-dark-glow)"/>
+    <rect width="1200" height="320" fill="url(#rb-gold-glow)"/>
+
+    <!-- Subtle decorative PCB trace lines on right -->
+    <g fill="none" stroke="#334155" stroke-width="2" opacity="0.65">
+      <path d="M 940 0 L 940 74 L 986 120 L 1200 120"/>
+      <path d="M 1010 320 L 1010 246 L 1054 202 L 1200 202"/>
+      <circle cx="986" cy="120" r="5" fill="#38BDF8" stroke="none"/>
+      <circle cx="1054" cy="202" r="5" fill="#F59E0B" stroke="none"/>
+    </g>
+
+    <!-- Winged Microchip Aviator Mark -->
+    <g transform="translate(205, 160) scale(0.56) translate(-256, -236)">
+      <g fill="none" stroke="#38BDF8" stroke-linecap="round">
+        <path d="M 200 74 A 80 80 0 0 1 312 74" stroke-width="18"/>
+        <path d="M 224 100 A 47 47 0 0 1 288 100" stroke-width="17"/>
+      </g>
+      <circle cx="256" cy="134" r="14.5" fill="#38BDF8"/>
+      <use href="#rbd-wing"/>
+      <use href="#rbd-wing" transform="translate(512, 0) scale(-1, 1)"/>
+      <use href="#rbd-pin" transform="translate(210, 376)"/>
+      <use href="#rbd-pin" transform="translate(256, 376)"/>
+      <use href="#rbd-pin" transform="translate(302, 376)"/>
+      <rect x="172" y="176" width="168" height="204" rx="28" fill="#1E293B"/>
+      <g clip-path="url(#rbd-chip-clip)">
+        <rect x="172" y="176" width="168" height="13" fill="#334155"/>
+        <rect x="172" y="367" width="168" height="13" fill="#0F172A"/>
+      </g>
+      <rect x="172" y="176" width="168" height="204" rx="28" fill="none" stroke="#0F172A" stroke-width="7"/>
+      <rect x="152" y="236" width="24" height="44" rx="9" fill="#0F172A"/>
+      <rect x="157" y="243" width="11" height="30" rx="5" fill="#38BDF8"/>
+      <rect x="336" y="236" width="24" height="44" rx="9" fill="#0F172A"/>
+      <rect x="344" y="243" width="11" height="30" rx="5" fill="#38BDF8"/>
+      <path d="M 176 222 C 210 210, 302 210, 336 222 C 349 227, 354 240, 352 260 C 348 291, 329 308, 302 308 C 280 308, 268 292, 260 286 C 258 284, 254 284, 252 286 C 244 292, 232 308, 210 308 C 183 308, 164 291, 160 260 C 158 240, 163 227, 176 222 Z" fill="#0F172A"/>
+      <path d="M 180 232 C 212 222, 300 222, 332 232 C 340 235, 343 244, 341 258 C 338 282, 323 296, 302 296 C 282 296, 272 280, 263 274 C 259 271, 253 271, 249 274 C 240 280, 230 296, 210 296 C 189 296, 174 282, 171 258 C 169 244, 172 235, 180 232 Z" fill="#38BDF8"/>
+      <g clip-path="url(#rbd-visor-clip)">
+        <path d="M 168 220 L 344 220 L 344 240 C 296 232, 216 232, 168 240 Z" fill="#7DD3FC" opacity="0.65"/>
+        <polygon points="228,214 252,214 202,306 178,306" fill="#F8FAFC"/>
+        <polygon points="260,214 270,214 220,306 210,306" fill="#F8FAFC" opacity="0.92"/>
+        <path d="M 168 284 C 216 296, 296 296, 344 284 L 344 306 L 168 306 Z" fill="#0284C7" opacity="0.3"/>
+      </g>
+      <path d="M 218 334 C 244 345, 274 340, 296 322 C 288 350, 248 362, 218 334 Z" fill="#F8FAFC"/>
+    </g>
+
+    <!-- Title & Tagline -->
+    <text x="380" y="150" font-family="'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif" font-size="96" font-weight="800" letter-spacing="-3">
+      <tspan fill="#F8FAFC">Pylot</tspan><tspan fill="#F59E0B">OS</tspan>
+    </text>
+    <text x="384" y="196" font-family="'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="23" font-weight="500" fill="#CBD5E1">
+      Modular ESP32 MicroPython OS &amp; Dual-OTA Kernel
+    </text>
+
+    <!-- Feature Pills -->
+    <g transform="translate(384, 222)" font-family="'JetBrains Mono', Consolas, monospace" font-size="14" font-weight="600">
+      <rect x="0" y="0" width="150" height="32" rx="16" fill="#1E293B" stroke="#334155"/>
+      <text x="75" y="21" text-anchor="middle" fill="#38BDF8">12 M5Stack Boards</text>
+
+      <rect x="164" y="0" width="144" height="32" rx="16" fill="#1E293B" stroke="#334155"/>
+      <text x="236" y="21" text-anchor="middle" fill="#FBBF24">Pure-C HAL + OTA</text>
+
+      <rect x="322" y="0" width="118" height="32" rx="16" fill="#1E293B" stroke="#334155"/>
+      <text x="381" y="21" text-anchor="middle" fill="#E2E8F0">pylotos.org</text>
+    </g>
+  </g>
+  <rect x="1" y="1" width="1198" height="318" rx="23" fill="none" stroke="#334155" stroke-width="2"/>
+</svg>

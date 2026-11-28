@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="PylotOS Favicon">
+  <defs>
+    <clipPath id="fav-visor">
+      <path d="M 180 232 C 212 222, 300 222, 332 232 C 340 235, 343 244, 341 258 C 338 282, 323 296, 302 296 C 282 296, 272 280, 263 274 C 259 271, 253 271, 249 274 C 240 280, 230 296, 210 296 C 189 296, 174 282, 171 258 C 169 244, 172 235, 180 232 Z"/>
+    </clipPath>
+    <g id="fav-wing">
+      <path d="M 164 218 L 178 218 L 178 344 L 156 338 C 140 298, 142 250, 164 218 Z" fill="#F59E0B"/>
+      <path d="M 170 222 C 134 190, 82 154, 24 122 C 32 168, 62 206, 126 234 L 170 258 Z" fill="#F59E0B"/>
+      <path d="M 170 222 C 134 190, 82 154, 24 122 C 58 158, 114 198, 170 236 Z" fill="#FBBF24"/>
+      <path d="M 170 270 L 120 248 C 92 236, 68 226, 46 218 C 58 258, 86 286, 138 298 L 170 306 Z" fill="#F59E0B"/>
+      <path d="M 170 318 L 134 310 C 110 304, 92 298, 76 292 C 86 326, 112 346, 154 348 L 170 348 Z" fill="#F59E0B"/>
+    </g>
+  </defs>
+  <!-- Rounded midnight badge ensures crisp visibility on both light and dark browser tabs -->
+  <rect x="0" y="0" width="64" height="64" rx="14" fill="#0B1120"/>
+  <g transform="translate(32, 32) scale(0.118) translate(-256, -240)">
+    <g fill="none" stroke="#38BDF8" stroke-linecap="round">
+      <path d="M 196 74 A 84 84 0 0 1 316 74" stroke-width="24"/>
+      <path d="M 222 104 A 49 49 0 0 1 290 104" stroke-width="22"/>
+    </g>
+    <circle cx="256" cy="138" r="17" fill="#38BDF8"/>
+    <use href="#fav-wing"/>
+    <use href="#fav-wing" transform="translate(512, 0) scale(-1, 1)"/>
+    <rect x="196" y="376" width="28" height="50" rx="12" fill="#F59E0B"/>
+    <rect x="242" y="376" width="28" height="50" rx="12" fill="#F59E0B"/>
+    <rect x="288" y="376" width="28" height="50" rx="12" fill="#F59E0B"/>
+    <rect x="172" y="176" width="168" height="204" rx="28" fill="#1E293B" stroke="#0F172A" stroke-width="10"/>
+    <path d="M 174 220 C 210 208, 302 208, 338 220 C 351 225, 356 240, 354 260 C 350 293, 330 310, 302 310 C 280 310, 268 294, 260 288 C 258 286, 254 286, 252 288 C 244 294, 232 310, 210 310 C 182 310, 162 293, 158 260 C 156 240, 161 225, 174 220 Z" fill="#0F172A"/>
+    <path d="M 180 232 C 212 222, 300 222, 332 232 C 340 235, 343 244, 341 258 C 338 282, 323 296, 302 296 C 282 296, 272 280, 263 274 C 259 271, 253 271, 249 274 C 240 280, 230 296, 210 296 C 189 296, 174 282, 171 258 C 169 244, 172 235, 180 232 Z" fill="#38BDF8"/>
+    <g clip-path="url(#fav-visor)">
+      <polygon points="224,214 256,214 206,306 174,306" fill="#F8FAFC"/>
+    </g>
+    <path d="M 216 334 C 244 346, 274 340, 298 322 C 290 352, 248 364, 216 334 Z" fill="#F8FAFC"/>
+  </g>
+</svg>

@@ -13,5 +13,7 @@
 #### Hardware & Contributing
 - [Porting a New Board](Porting-a-New-Board)
 - [Architecture Spec](https://github.com/PylotOS/pylotos/blob/main/ARCHITECTURE.md)
+- [Brand Guidelines](https://github.com/PylotOS/pylotos/blob/main/docs/assets/brand/BRAND.md)
+- [Docs Website (Pages)](https://pylotos.github.io/pylotos/)
 - [Contributing Guide](https://github.com/PylotOS/pylotos/blob/main/CONTRIBUTING.md)
 - [Security Policy](https://github.com/PylotOS/pylotos/blob/main/SECURITY.md)

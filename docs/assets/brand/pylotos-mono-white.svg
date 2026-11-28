@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="PylotOS Monochrome White Mark">
+  <defs>
+    <mask id="mw-chip-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect x="0" y="0" width="512" height="512" fill="white"/>
+      <!-- Cut out visor frame & smile for crisp 1-color silkscreen / engraving -->
+      <path d="M 176 222 C 210 210, 302 210, 336 222 C 349 227, 354 240, 352 260 C 348 291, 329 308, 302 308 C 280 308, 268 292, 260 286 C 258 284, 254 284, 252 286 C 244 292, 232 308, 210 308 C 183 308, 164 291, 160 260 C 158 240, 163 227, 176 222 Z" fill="black"/>
+      <path d="M 218 334 C 244 345, 274 340, 296 322 C 288 350, 248 362, 218 334 Z" fill="black"/>
+    </mask>
+    <mask id="mw-visor-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect x="0" y="0" width="512" height="512" fill="white"/>
+      <polygon points="228,214 252,214 202,306 178,306" fill="black"/>
+      <polygon points="260,214 270,214 220,306 210,306" fill="black"/>
+    </mask>
+    <g id="mw-wing">
+      <path d="M 160 222 C 126 190, 78 154, 24 122 C 32 168, 62 206, 126 234 L 160 254 Z" fill="#FFFFFF"/>
+      <path d="M 160 268 L 122 246 C 94 234, 68 224, 46 216 C 58 256, 86 286, 138 298 L 160 304 Z" fill="#FFFFFF"/>
+      <path d="M 160 314 L 134 306 C 110 300, 92 294, 76 288 C 86 324, 112 346, 152 348 L 160 348 Z" fill="#FFFFFF"/>
+    </g>
+  </defs>
+
+  <g transform="translate(256, 256) scale(0.92) translate(-256, -236)">
+    <g fill="none" stroke="#FFFFFF" stroke-linecap="round">
+      <path d="M 200 74 A 80 80 0 0 1 312 74" stroke-width="18"/>
+      <path d="M 224 100 A 47 47 0 0 1 288 100" stroke-width="17"/>
+    </g>
+    <circle cx="256" cy="134" r="14.5" fill="#FFFFFF"/>
+    <use href="#mw-wing"/>
+    <use href="#mw-wing" transform="translate(512, 0) scale(-1, 1)"/>
+    <rect x="198" y="388" width="24" height="38" rx="10" fill="#FFFFFF"/>
+    <rect x="244" y="388" width="24" height="38" rx="10" fill="#FFFFFF"/>
+    <rect x="290" y="388" width="24" height="38" rx="10" fill="#FFFFFF"/>
+    <rect x="172" y="176" width="168" height="204" rx="28" fill="#FFFFFF" mask="url(#mw-chip-mask)"/>
+    <path d="M 180 232 C 212 222, 300 222, 332 232 C 340 235, 343 244, 341 258 C 338 282, 323 296, 302 296 C 282 296, 272 280, 263 274 C 259 271, 253 271, 249 274 C 240 280, 230 296, 210 296 C 189 296, 174 282, 171 258 C 169 244, 172 235, 180 232 Z" fill="#FFFFFF" mask="url(#mw-visor-mask)"/>
+  </g>
+</svg>
