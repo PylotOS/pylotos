@@ -24,7 +24,7 @@ PylotOS separates hardware control from application logic across four clean laye
 | :--- | :--- | :--- | :--- | :--- |
 | `partitions_16MiB_ota.csv` | M5Stack Core2, CoreS3 | 4 MiB (`0x400000`) | 4 MiB (`0x400000`) | 7.875 MiB (`0x7E0000`) |
 | `partitions_8MiB_ota.csv` | Cardputer, StickC Plus2, AtomS3 | 3 MiB (`0x300000`) | 3 MiB (`0x300000`) | 1.875 MiB (`0x1E0000`) |
-| `partitions_4MiB_ota.csv` | Core Basic, Generic ESP32 | 1.625 MiB (`0x1A0000`) | 1.625 MiB (`0x1A0000`) | 640 KiB (`0xA0000`) |
+| `partitions_4MiB_ota.csv` | Atom Lite, NanoC6, Generic ESP32 | 1.8125 MiB (`0x1D0000`) | 1.8125 MiB (`0x1D0000`) | 256 KiB (`0x40000`) |
 
 All app slots are 64 KiB (`0x10000`) aligned. USB / Web Flasher installations write `*-full.bin`; GitHub OTA updates write **only** the app image `*-ota.bin`.
 
