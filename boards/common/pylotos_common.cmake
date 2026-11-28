@@ -28,6 +28,7 @@ list(APPEND MICROPY_DEF_BOARD
 
 list(APPEND MICROPY_INC_CORE
     ${PYLOTOS_ROOT}/drivers/include
+    $ENV{IDF_PATH}/components/esp_lcd/include
 )
 
 # Compile reusable pure-C PylotOS hardware drivers once into the main firmware target

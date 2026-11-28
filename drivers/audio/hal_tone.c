@@ -86,14 +86,14 @@ esp_err_t hal_audio_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume_
         ledc_channel_config_t ccfg = {
             .gpio_num = s_acfg.buzzer_gpio,
             .speed_mode = LEDC_LOW_SPEED_MODE,
-            .channel = LEDC_CHANNEL_6,
+            .channel = LEDC_CHANNEL_5,
             .timer_sel = LEDC_TIMER_2,
             .duty = (uint32_t)(volume_pct * 128) / 100,
             .hpoint = 0,
         };
         (void)ledc_channel_config(&ccfg);
         vTaskDelay(pdMS_TO_TICKS(duration_ms));
-        (void)ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_6, 0);
+        (void)ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_5, 0);
         return ESP_OK;
     }
 

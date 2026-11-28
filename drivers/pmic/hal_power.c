@@ -23,8 +23,8 @@
 #include "freertos/task.h"
 #include "hal_bus.h"
 
-#define PYLOT_BL_LEDC_TIMER   LEDC_TIMER_3
-#define PYLOT_BL_LEDC_CHANNEL LEDC_CHANNEL_7
+#define PYLOT_BL_LEDC_TIMER   LEDC_TIMER_1
+#define PYLOT_BL_LEDC_CHANNEL LEDC_CHANNEL_4
 #define PYLOT_BL_LEDC_MODE    LEDC_LOW_SPEED_MODE
 
 typedef enum {
