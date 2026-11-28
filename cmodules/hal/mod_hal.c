@@ -1,28 +1,35 @@
 /**
  * @file mod_hal.c
- * @brief MicroPython C module (`import hal`) bridging Python to PylotOS's C HAL.
+ * @brief MicroPython C module (`import hal`) bridging Python to PylotOS's pure-C HAL.
  *
- * Exposes a uniform, board-independent Python API across all supported ESP32 targets:
- * - `hal.board_info()` -> Static & runtime-probed board metadata dictionary.
- * - `hal.has_cap(name)` -> Fast capability check (e.g., `hal.has_cap("display")`).
- * - `hal.describe()` -> Full machine-readable snapshot (board, memory, PSRAM, OTA slot)
- *   used by IDEs, remote dev bridges, and AI coding agents.
- *
- * Note on MicroPython QSTRs:
- * All `MP_QSTR_*` identifiers referenced below are automatically extracted by
- * MicroPython's build-time QSTR scanner (`py/mkrules.cmake`) from `USER_C_MODULES`.
+ * Exposes a uniform, board-independent Python API across all 12 supported M5Stack
+ * ESP32 / ESP32-S3 / ESP32-C6 boards:
+ * - Board & telemetry: `board_info()`, `has_cap(name)`, `describe()`
+ * - Display (`framebuf.RGB565` DMA bridge): `display_info()`, `display_backlight(pct)`,
+ *   `display_fill(rgb565)`, `display_blit(buf, x, y, w, h)`
+ * - Power & battery: `power_status()`, `power_off()`
+ * - Bus diagnostics: `i2c_scan([port=0])`
+ * - Input (QWERTY / Touch / Encoder / Buttons): `input_poll()`, `input_matrix()`,
+ *   `boot_btn_pressed()`
+ * - Audio tone: `beep([freq_hz, duration_ms, volume_pct])`
  */
 
 #include <string.h>
 
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "sdkconfig.h"
 #if CONFIG_SPIRAM
 #include "esp_psram.h"
 #endif
 
+#include "hal_audio.h"
 #include "hal_board.h"
+#include "hal_bus.h"
+#include "hal_input.h"
+#include "hal_panel_cfg.h"
 #include "py/obj.h"
 #include "py/runtime.h"
 
@@ -30,7 +37,6 @@
 #define PYLOTOS_VERSION "0.1.0-dev"
 #endif
 
-/** Mapping entry between a C capability bitmask flag and its Python string name. */
 typedef struct {
     hal_cap_flags_t flag;
     const char *name;
@@ -50,11 +56,6 @@ static const cap_entry_t s_cap_table[] = {
     { HAL_CAP_BLE,      "ble"      },
 };
 
-/**
- * @brief Convert a @ref hal_cap_flags_t bitmask into a Python `list[str]`.
- * @param caps Bitmask from @ref hal_board_desc_t::capabilities.
- * @return Newly allocated MicroPython list of capability names.
- */
 static mp_obj_t caps_to_py_list(uint32_t caps) {
     mp_obj_t list = mp_obj_new_list(0, NULL);
     for (size_t i = 0; i < sizeof(s_cap_table) / sizeof(s_cap_table[0]); ++i) {
@@ -66,12 +67,6 @@ static mp_obj_t caps_to_py_list(uint32_t caps) {
     return list;
 }
 
-/**
- * @brief Python binding: `hal.board_info() -> dict`
- *
- * Returns a dictionary with `board_id`, `board_name`, `chip`, `hw_revision`,
- * `kernel_version`, and `caps`.
- */
 static mp_obj_t hal_py_board_info(void) {
     const hal_board_desc_t *desc = hal_board_get_desc();
     mp_obj_t d = mp_obj_new_dict(6);
@@ -90,11 +85,6 @@ static mp_obj_t hal_py_board_info(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_board_info_obj, hal_py_board_info);
 
-/**
- * @brief Python binding: `hal.has_cap(name: str) -> bool`
- *
- * Checks whether the active board advertises the requested hardware capability.
- */
 static mp_obj_t hal_py_has_cap(mp_obj_t cap_obj) {
     const char *cap_name = mp_obj_str_get_str(cap_obj);
     const hal_board_desc_t *desc = hal_board_get_desc();
@@ -107,37 +97,30 @@ static mp_obj_t hal_py_has_cap(mp_obj_t cap_obj) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_has_cap_obj, hal_py_has_cap);
 
-/**
- * @brief Python binding: `hal.describe() -> dict`
- *
- * Produces a structured, JSON-serializable snapshot of the running board, live
- * memory counters (heap + PSRAM), and active OTA slot/rollback state.
- */
 static mp_obj_t hal_py_describe(void) {
     const hal_board_desc_t *desc = hal_board_get_desc();
     const esp_partition_t *running = esp_ota_get_running_partition();
     esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
     bool rollback_pending = false;
 
-    /* If we booted into a freshly flashed OTA slot for the first time, ESP-IDF
-     * marks it PENDING_VERIFY until `sys_ota.confirm_boot()` is called. */
     if (running != NULL && esp_ota_get_state_partition(running, &ota_state) == ESP_OK) {
         rollback_pending = (ota_state == ESP_OTA_IMG_PENDING_VERIFY);
     }
 
-    mp_obj_t root = mp_obj_new_dict(8);
+    mp_obj_t root = mp_obj_new_dict(9);
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_kernel_version),
         mp_obj_new_str(PYLOTOS_VERSION, strlen(PYLOTOS_VERSION)));
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_api_version), MP_OBJ_NEW_SMALL_INT(1));
+    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_api_version), MP_OBJ_NEW_SMALL_INT(2));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_board_id),
         mp_obj_new_str(desc->board_id, strlen(desc->board_id)));
+    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_board_name),
+        mp_obj_new_str(desc->board_name, strlen(desc->board_name)));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_hw_revision),
         mp_obj_new_str(desc->hw_revision, strlen(desc->hw_revision)));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_chip),
         mp_obj_new_str(desc->chip_name, strlen(desc->chip_name)));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_caps), caps_to_py_list(desc->capabilities));
 
-    /* Live memory telemetry (ESP-IDF heap + external PSRAM when present). */
     mp_obj_t mem = mp_obj_new_dict(2);
     mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_heap_free_bytes),
         mp_obj_new_int_from_uint(esp_get_free_heap_size()));
@@ -151,7 +134,6 @@ static mp_obj_t hal_py_describe(void) {
         mp_obj_new_int_from_uint((mp_uint_t)psram_bytes));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_memory), mem);
 
-    /* Active OTA partition summary. */
     mp_obj_t ota = mp_obj_new_dict(2);
     const char *slot = (running != NULL) ? running->label : "unknown";
     mp_obj_dict_store(ota, MP_OBJ_NEW_QSTR(MP_QSTR_running_slot),
@@ -164,12 +146,246 @@ static mp_obj_t hal_py_describe(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_describe_obj, hal_py_describe);
 
-/* Module symbol table exposed to `import hal`. */
+/* --- Display Bindings --- */
+
+static mp_obj_t hal_py_display_info(void) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    mp_obj_t d = mp_obj_new_dict(4);
+    bool present = (desc->display != NULL);
+    const char *ctrl = present ? desc->display->name : "NONE";
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(present));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_controller), mp_obj_new_str(ctrl, strlen(ctrl)));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_width), MP_OBJ_NEW_SMALL_INT(desc->display_width));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_height), MP_OBJ_NEW_SMALL_INT(desc->display_height));
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_display_info_obj, hal_py_display_info);
+
+static mp_obj_t hal_py_display_backlight(mp_obj_t pct_obj) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    int pct = mp_obj_get_int(pct_obj);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (desc->pmic != NULL && desc->pmic->set_backlight != NULL) {
+        (void)desc->pmic->set_backlight((uint8_t)pct);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_display_backlight_obj, hal_py_display_backlight);
+
+static mp_obj_t hal_py_display_fill(mp_obj_t col_obj) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    if (desc->display != NULL && desc->display->fill != NULL) {
+        (void)desc->display->fill((uint16_t)mp_obj_get_int(col_obj));
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_display_fill_obj, hal_py_display_fill);
+
+static mp_obj_t hal_py_display_blit(size_t n_args, const mp_obj_t *args) {
+    /* args: (buf, x, y, w, h) */
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    if (desc->display == NULL) {
+        return mp_const_none;
+    }
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[0], &bufinfo, MP_BUFFER_READ);
+    int x = mp_obj_get_int(args[1]);
+    int y = mp_obj_get_int(args[2]);
+    int w = mp_obj_get_int(args[3]);
+    int h = mp_obj_get_int(args[4]);
+    if (w <= 0 || h <= 0 || bufinfo.len < (size_t)w * (size_t)h * 2) {
+        mp_raise_ValueError(MP_ERROR_TEXT("buffer smaller than w*h*2"));
+    }
+    (void)hal_panel_blit_rgb565_le(x, y, w, h, (const uint16_t *)bufinfo.buf);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_blit_obj, 5, 5, hal_py_display_blit);
+
+/* --- Power & Battery Bindings --- */
+
+static mp_obj_t hal_py_power_status(void) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    mp_obj_t d = mp_obj_new_dict(4);
+    const char *name = (desc->pmic != NULL) ? desc->pmic->name : "NONE";
+    uint16_t mv = 0;
+    uint8_t pct = 0;
+    bool chg = false;
+    bool has_bat = false;
+
+    if (desc->pmic != NULL) {
+        if (desc->pmic->get_battery_mv != NULL && desc->pmic->get_battery_mv(&mv) == ESP_OK) {
+            has_bat = true;
+        }
+        if (desc->pmic->get_battery_pct != NULL) {
+            (void)desc->pmic->get_battery_pct(&pct);
+        }
+        if (desc->pmic->is_charging != NULL) {
+            (void)desc->pmic->is_charging(&chg);
+        }
+    }
+
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_pmic), mp_obj_new_str(name, strlen(name)));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(has_bat));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_battery_mv), MP_OBJ_NEW_SMALL_INT(mv));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_battery_pct), MP_OBJ_NEW_SMALL_INT(pct));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_charging), mp_obj_new_bool(chg));
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_power_status_obj, hal_py_power_status);
+
+static mp_obj_t hal_py_power_off(void) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    if (desc->pmic != NULL && desc->pmic->power_off != NULL) {
+        (void)desc->pmic->power_off();
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_power_off_obj, hal_py_power_off);
+
+/* --- I2C Bus Scan Binding --- */
+
+static mp_obj_t hal_py_i2c_scan(size_t n_args, const mp_obj_t *args) {
+    int port = (n_args >= 1) ? mp_obj_get_int(args[0]) : 0;
+    uint8_t addrs[32];
+    size_t count = hal_i2c_scan(port, addrs, sizeof(addrs));
+    mp_obj_t list = mp_obj_new_list(0, NULL);
+    for (size_t i = 0; i < count; ++i) {
+        mp_obj_list_append(list, MP_OBJ_NEW_SMALL_INT(addrs[i]));
+    }
+    return list;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_i2c_scan_obj, 0, 1, hal_py_i2c_scan);
+
+/* --- Input & Audio Bindings --- */
+
+static mp_obj_t hal_py_input_poll(void) {
+    hal_input_event_t evt;
+    if (!hal_input_poll(&evt)) {
+        return mp_const_none;
+    }
+    char ch_buf[2] = { evt.ch, '\0' };
+    mp_obj_t items[6] = {
+        MP_OBJ_NEW_SMALL_INT(evt.type),
+        MP_OBJ_NEW_SMALL_INT(evt.code),
+        mp_obj_new_str(ch_buf, evt.ch ? 1 : 0),
+        MP_OBJ_NEW_SMALL_INT(evt.modifiers),
+        MP_OBJ_NEW_SMALL_INT(evt.x),
+        MP_OBJ_NEW_SMALL_INT(evt.y),
+    };
+    return mp_obj_new_tuple(6, items);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_input_poll_obj, hal_py_input_poll);
+
+static mp_obj_t hal_py_input_matrix(void) {
+    return mp_obj_new_int_from_ull(hal_input_get_matrix_state());
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_input_matrix_obj, hal_py_input_matrix);
+
+static mp_obj_t hal_py_boot_btn_pressed(void) {
+    return mp_obj_new_bool(hal_input_is_boot_btn_pressed());
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_boot_btn_pressed_obj, hal_py_boot_btn_pressed);
+
+static mp_obj_t hal_py_beep(size_t n_args, const mp_obj_t *args) {
+    uint16_t freq = (n_args >= 1) ? (uint16_t)mp_obj_get_int(args[0]) : 880;
+    uint16_t ms   = (n_args >= 2) ? (uint16_t)mp_obj_get_int(args[1]) : 45;
+    uint8_t vol   = (n_args >= 3) ? (uint8_t)mp_obj_get_int(args[2])  : 40;
+    (void)hal_audio_beep(freq, ms, vol);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_beep_obj, 0, 3, hal_py_beep);
+
+/* --- ESP-IDF NVS String Helpers (compatible with Web Flasher NVS_TYPE_STR) --- */
+
+static mp_obj_t hal_py_nvs_get_str(mp_obj_t ns_obj, mp_obj_t key_obj) {
+    const char *ns = mp_obj_str_get_str(ns_obj);
+    const char *key = mp_obj_str_get_str(key_obj);
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(ns, NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_INITIALIZED) {
+        (void)nvs_flash_init();
+        err = nvs_open(ns, NVS_READONLY, &h);
+    }
+    if (err != ESP_OK) {
+        return mp_const_none;
+    }
+    size_t req = 0;
+    err = nvs_get_str(h, key, NULL, &req);
+    if (err != ESP_OK || req == 0) {
+        nvs_close(h);
+        return mp_const_none;
+    }
+    char *buf = m_new(char, req);
+    err = nvs_get_str(h, key, buf, &req);
+    nvs_close(h);
+    if (err != ESP_OK) {
+        m_del(char, buf, req);
+        return mp_const_none;
+    }
+    mp_obj_t res = mp_obj_new_str(buf, req - 1);
+    m_del(char, buf, req);
+    return res;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(hal_py_nvs_get_str_obj, hal_py_nvs_get_str);
+
+static mp_obj_t hal_py_nvs_set_str(mp_obj_t ns_obj, mp_obj_t key_obj, mp_obj_t val_obj) {
+    const char *ns = mp_obj_str_get_str(ns_obj);
+    const char *key = mp_obj_str_get_str(key_obj);
+    const char *val = mp_obj_str_get_str(val_obj);
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(ns, NVS_READWRITE, &h);
+    if (err == ESP_ERR_NVS_NOT_INITIALIZED) {
+        (void)nvs_flash_init();
+        err = nvs_open(ns, NVS_READWRITE, &h);
+    }
+    if (err != ESP_OK) {
+        return mp_const_false;
+    }
+    err = nvs_set_str(h, key, val);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return mp_obj_new_bool(err == ESP_OK);
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(hal_py_nvs_set_str_obj, hal_py_nvs_set_str);
+
+static mp_obj_t hal_py_nvs_erase(mp_obj_t ns_obj, mp_obj_t key_obj) {
+    const char *ns = mp_obj_str_get_str(ns_obj);
+    const char *key = mp_obj_str_get_str(key_obj);
+    nvs_handle_t h;
+    if (nvs_open(ns, NVS_READWRITE, &h) != ESP_OK) {
+        return mp_const_false;
+    }
+    esp_err_t err = nvs_erase_key(h, key);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return mp_obj_new_bool(err == ESP_OK);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(hal_py_nvs_erase_obj, hal_py_nvs_erase);
+
 static const mp_rom_map_elem_t hal_module_globals_table[] = {
-    { MP_ROM_QSTR(MP_QSTR___name__),   MP_ROM_QSTR(MP_QSTR_hal) },
-    { MP_ROM_QSTR(MP_QSTR_board_info), MP_ROM_PTR(&hal_py_board_info_obj) },
-    { MP_ROM_QSTR(MP_QSTR_has_cap),    MP_ROM_PTR(&hal_py_has_cap_obj) },
-    { MP_ROM_QSTR(MP_QSTR_describe),   MP_ROM_PTR(&hal_py_describe_obj) },
+    { MP_ROM_QSTR(MP_QSTR___name__),          MP_ROM_QSTR(MP_QSTR_hal) },
+    { MP_ROM_QSTR(MP_QSTR_board_info),        MP_ROM_PTR(&hal_py_board_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_has_cap),           MP_ROM_PTR(&hal_py_has_cap_obj) },
+    { MP_ROM_QSTR(MP_QSTR_describe),          MP_ROM_PTR(&hal_py_describe_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_info),      MP_ROM_PTR(&hal_py_display_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_backlight), MP_ROM_PTR(&hal_py_display_backlight_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_fill),      MP_ROM_PTR(&hal_py_display_fill_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_blit),      MP_ROM_PTR(&hal_py_display_blit_obj) },
+    { MP_ROM_QSTR(MP_QSTR_power_status),      MP_ROM_PTR(&hal_py_power_status_obj) },
+    { MP_ROM_QSTR(MP_QSTR_power_off),         MP_ROM_PTR(&hal_py_power_off_obj) },
+    { MP_ROM_QSTR(MP_QSTR_i2c_scan),          MP_ROM_PTR(&hal_py_i2c_scan_obj) },
+    { MP_ROM_QSTR(MP_QSTR_input_poll),        MP_ROM_PTR(&hal_py_input_poll_obj) },
+    { MP_ROM_QSTR(MP_QSTR_input_matrix),      MP_ROM_PTR(&hal_py_input_matrix_obj) },
+    { MP_ROM_QSTR(MP_QSTR_boot_btn_pressed),  MP_ROM_PTR(&hal_py_boot_btn_pressed_obj) },
+    { MP_ROM_QSTR(MP_QSTR_beep),              MP_ROM_PTR(&hal_py_beep_obj) },
+    { MP_ROM_QSTR(MP_QSTR_nvs_get_str),       MP_ROM_PTR(&hal_py_nvs_get_str_obj) },
+    { MP_ROM_QSTR(MP_QSTR_nvs_set_str),       MP_ROM_PTR(&hal_py_nvs_set_str_obj) },
+    { MP_ROM_QSTR(MP_QSTR_nvs_erase),         MP_ROM_PTR(&hal_py_nvs_erase_obj) },
 };
 static MP_DEFINE_CONST_DICT(hal_module_globals, hal_module_globals_table);
 
@@ -178,5 +394,4 @@ const mp_obj_module_t mp_module_hal = {
     .globals = (mp_obj_dict_t *)&hal_module_globals,
 };
 
-/* Register `hal` as a built-in MicroPython module. */
 MP_REGISTER_MODULE(MP_QSTR_hal, mp_module_hal);

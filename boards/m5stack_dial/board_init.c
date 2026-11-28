@@ -1,11 +1,17 @@
 /**
  * @file board_init.c
- * @brief M5Stack Dial board descriptor and early power-hold latch.
+ * @brief M5Stack Dial C HAL wiring: GPIO46 power-hold latch, `GC9A01` 240x240 circular LCD,
+ *        `FT3267` touch, quadrature rotary encoder, bezel button, and PWM buzzer.
  */
 
 #include "board_config.h"
 #include "driver/gpio.h"
+#include "hal_audio.h"
 #include "hal_board.h"
+#include "hal_bus.h"
+#include "hal_input.h"
+#include "hal_panel_cfg.h"
+#include "hal_power_cfg.h"
 
 extern void boardctrl_startup(void);
 
@@ -22,11 +28,63 @@ static hal_board_desc_t s_dial_desc = {
     .display = NULL,
 };
 
+static const hal_power_cfg_t s_pwr_cfg = {
+    .kind = HAL_PWR_GPIO_ADC,
+    .i2c_port = -1,
+    .power_hold_gpio = DIAL_POWER_HOLD_GPIO,
+    .backlight_gpio = DIAL_LCD_BL_GPIO,
+    .bat_adc_gpio = -1,
+};
+
+static const hal_panel_cfg_t s_panel_cfg = {
+    .kind = HAL_PANEL_GC9A01,
+    .spi_host = 1, /* SPI2_HOST */
+    .sclk_gpio = DIAL_LCD_SCK_GPIO,
+    .mosi_gpio = DIAL_LCD_MOSI_GPIO,
+    .miso_gpio = -1,
+    .cs_gpio = DIAL_LCD_CS_GPIO,
+    .dc_gpio = DIAL_LCD_DC_GPIO,
+    .rst_gpio = DIAL_LCD_RST_GPIO,
+    .pclk_hz = 40000000,
+    .width = DIAL_LCD_WIDTH,
+    .height = DIAL_LCD_HEIGHT,
+    .col_offset = 0,
+    .row_offset = 0,
+    .madctl = 0x08, /* BGR */
+    .invert_colors = true,
+};
+
+static const hal_input_cfg_t s_in_cfg = {
+    .kbd_kind = HAL_KBD_NONE,
+    .i2c_port = DIAL_I2C_PORT,
+    .touch_i2c_addr = DIAL_I2C_ADDR_TOUCH,
+    .touch_irq_gpio = DIAL_TOUCH_INT_GPIO,
+    .enc_a_gpio = DIAL_ENC_A_GPIO,
+    .enc_b_gpio = DIAL_ENC_B_GPIO,
+    .btn_gpios = { DIAL_BTN_GPIO, -1, -1 },
+};
+
+static const hal_audio_cfg_t s_audio_cfg = {
+    .kind = HAL_AUDIO_PWM_BUZZER,
+    .i2c_port = -1,
+    .i2s_bclk_gpio = -1,
+    .i2s_ws_gpio = -1,
+    .i2s_dout_gpio = -1,
+    .buzzer_gpio = DIAL_BUZZER_GPIO,
+};
+
 esp_err_t hal_board_init(void) {
-    /* Latch power-hold pin HIGH so the Dial stays powered after wake-on-button. */
+    /* Latch power-hold pin HIGH immediately so the Dial stays powered after wake-on-button. */
     gpio_reset_pin(DIAL_POWER_HOLD_GPIO);
     gpio_set_direction(DIAL_POWER_HOLD_GPIO, GPIO_MODE_OUTPUT);
     gpio_set_level(DIAL_POWER_HOLD_GPIO, 1);
+
+    (void)hal_i2c_bus_init(DIAL_I2C_PORT, DIAL_I2C_SDA_GPIO, DIAL_I2C_SCL_GPIO, DIAL_I2C_FREQ_HZ);
+    s_dial_desc.display = hal_panel_bind(&s_panel_cfg);
+    hal_boot_splash_render(s_dial_desc.display, "M5STACK DIAL", PYLOTOS_VERSION);
+    s_dial_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);
+    (void)hal_input_init(&s_in_cfg);
+    (void)hal_audio_init(&s_audio_cfg);
     return ESP_OK;
 }
 

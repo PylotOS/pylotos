@@ -1,16 +1,17 @@
 /**
  * @file board_init.c
- * @brief M5Stack StickC Plus2 board descriptor and early power-hold latch.
- *
- * CRITICAL HARDWARE DETAIL:
- * On StickC Plus2, releasing the power button cuts battery power immediately unless
- * firmware drives `STICKC_P2_POWER_HOLD_GPIO` (GPIO 4) HIGH during early startup.
- * We latch GPIO 4 right inside @ref hal_board_init before MicroPython even boots!
+ * @brief M5Stack StickC Plus2 C HAL wiring: early GPIO4 battery power-hold latch,
+ *        `ST7789V2` 135x240 LCD, `MPU6886` + `BM8563` I2C0, ADC battery, 3 buttons, buzzer.
  */
 
 #include "board_config.h"
 #include "driver/gpio.h"
+#include "hal_audio.h"
 #include "hal_board.h"
+#include "hal_bus.h"
+#include "hal_input.h"
+#include "hal_panel_cfg.h"
+#include "hal_power_cfg.h"
 
 extern void boardctrl_startup(void);
 
@@ -27,11 +28,64 @@ static hal_board_desc_t s_stickc_p2_desc = {
     .display = NULL,
 };
 
+static const hal_power_cfg_t s_pwr_cfg = {
+    .kind = HAL_PWR_GPIO_ADC,
+    .i2c_port = -1,
+    .power_hold_gpio = STICKC_P2_POWER_HOLD_GPIO,
+    .backlight_gpio = STICKC_P2_LCD_BL_GPIO,
+    .bat_adc_gpio = STICKC_P2_BAT_ADC_GPIO,
+    .bat_divider_num = 2,
+    .bat_divider_den = 1,
+};
+
+static const hal_panel_cfg_t s_panel_cfg = {
+    .kind = HAL_PANEL_ST7789V2,
+    .spi_host = 1, /* SPI2_HOST (HSPI) */
+    .sclk_gpio = STICKC_P2_LCD_SCK_GPIO,
+    .mosi_gpio = STICKC_P2_LCD_MOSI_GPIO,
+    .miso_gpio = -1,
+    .cs_gpio = STICKC_P2_LCD_CS_GPIO,
+    .dc_gpio = STICKC_P2_LCD_DC_GPIO,
+    .rst_gpio = STICKC_P2_LCD_RST_GPIO,
+    .pclk_hz = 40000000,
+    .width = STICKC_P2_LCD_WIDTH,
+    .height = STICKC_P2_LCD_HEIGHT,
+    .col_offset = 52,
+    .row_offset = 40,
+    .madctl = 0x00,
+    .invert_colors = true,
+};
+
+static const hal_input_cfg_t s_in_cfg = {
+    .kbd_kind = HAL_KBD_NONE,
+    .i2c_port = -1,
+    .enc_a_gpio = -1,
+    .enc_b_gpio = -1,
+    .btn_gpios = { STICKC_P2_BTN_A_GPIO, STICKC_P2_BTN_B_GPIO, STICKC_P2_BTN_C_GPIO },
+};
+
+static const hal_audio_cfg_t s_audio_cfg = {
+    .kind = HAL_AUDIO_PWM_BUZZER,
+    .i2c_port = -1,
+    .i2s_bclk_gpio = -1,
+    .i2s_ws_gpio = -1,
+    .i2s_dout_gpio = -1,
+    .buzzer_gpio = STICKC_P2_BUZZER_GPIO,
+};
+
 esp_err_t hal_board_init(void) {
-    /* Latch battery power-hold pin HIGH so the StickC Plus2 stays powered off-USB. */
+    /* Latch battery power-hold pin HIGH immediately so StickC Plus2 stays powered off-USB. */
     gpio_reset_pin(STICKC_P2_POWER_HOLD_GPIO);
     gpio_set_direction(STICKC_P2_POWER_HOLD_GPIO, GPIO_MODE_OUTPUT);
     gpio_set_level(STICKC_P2_POWER_HOLD_GPIO, 1);
+
+    (void)hal_i2c_bus_init(STICKC_P2_I2C_PORT, STICKC_P2_I2C_SDA_GPIO, STICKC_P2_I2C_SCL_GPIO,
+                           STICKC_P2_I2C_FREQ_HZ);
+    s_stickc_p2_desc.display = hal_panel_bind(&s_panel_cfg);
+    hal_boot_splash_render(s_stickc_p2_desc.display, "STICKC PLUS2", PYLOTOS_VERSION);
+    s_stickc_p2_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);
+    (void)hal_input_init(&s_in_cfg);
+    (void)hal_audio_init(&s_audio_cfg);
     return ESP_OK;
 }
 

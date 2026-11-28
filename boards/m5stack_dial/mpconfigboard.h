@@ -13,6 +13,9 @@
 
 #define PYLOTOS_BOARD_ID "m5stack_dial"
 
+#define MICROPY_HW_USB_MANUFACTURER_STRING "PylotOS"
+#define MICROPY_HW_USB_PRODUCT_FS_STRING   "PylotOS Dial"
+
 #define MICROPY_HW_I2C0_SDA (11)
 #define MICROPY_HW_I2C0_SCL (12)
 

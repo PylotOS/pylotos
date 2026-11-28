@@ -1,14 +1,19 @@
 /**
  * @file board_init.c
- * @brief M5Stack Fire board descriptor and early C startup hook.
+ * @brief M5Stack Fire C HAL wiring: `ILI9342C` 320x240 LCD, PSRAM, IMU, 3 buttons, speaker.
  */
 
 #include "board_config.h"
+#include "hal_audio.h"
 #include "hal_board.h"
+#include "hal_bus.h"
+#include "hal_input.h"
+#include "hal_panel_cfg.h"
+#include "hal_power_cfg.h"
 
 extern void boardctrl_startup(void);
 
-static hal_board_desc_t s_fire_desc = {
+static hal_board_desc_t s_desc = {
     .board_id = "m5stack_fire",
     .board_name = "M5Stack Fire",
     .chip_name = "esp32",
@@ -21,7 +26,54 @@ static hal_board_desc_t s_fire_desc = {
     .display = NULL,
 };
 
+static const hal_power_cfg_t s_pwr_cfg = {
+    .kind = HAL_PWR_GPIO_ADC,
+    .i2c_port = -1,
+    .power_hold_gpio = -1,
+    .backlight_gpio = FIRE_LCD_BL_GPIO,
+    .bat_adc_gpio = -1,
+};
+
+static const hal_panel_cfg_t s_panel_cfg = {
+    .kind = HAL_PANEL_ILI9342C,
+    .spi_host = 2,
+    .sclk_gpio = FIRE_SPI_SCK_GPIO,
+    .mosi_gpio = FIRE_SPI_MOSI_GPIO,
+    .miso_gpio = FIRE_SPI_MISO_GPIO,
+    .cs_gpio = FIRE_LCD_CS_GPIO,
+    .dc_gpio = FIRE_LCD_DC_GPIO,
+    .rst_gpio = FIRE_LCD_RST_GPIO,
+    .pclk_hz = 40000000,
+    .width = FIRE_LCD_WIDTH,
+    .height = FIRE_LCD_HEIGHT,
+    .madctl = 0x08,
+    .invert_colors = true,
+};
+
+static const hal_input_cfg_t s_in_cfg = {
+    .kbd_kind = HAL_KBD_NONE,
+    .i2c_port = -1,
+    .enc_a_gpio = -1,
+    .enc_b_gpio = -1,
+    .btn_gpios = { FIRE_BTN_B_GPIO, FIRE_BTN_C_GPIO, FIRE_BTN_A_GPIO },
+};
+
+static const hal_audio_cfg_t s_audio_cfg = {
+    .kind = HAL_AUDIO_PWM_BUZZER,
+    .i2c_port = -1,
+    .i2s_bclk_gpio = -1,
+    .i2s_ws_gpio = -1,
+    .i2s_dout_gpio = -1,
+    .buzzer_gpio = FIRE_SPEAKER_GPIO,
+};
+
 esp_err_t hal_board_init(void) {
+    (void)hal_i2c_bus_init(FIRE_I2C_PORT, FIRE_I2C_SDA_GPIO, FIRE_I2C_SCL_GPIO, FIRE_I2C_FREQ_HZ);
+    s_desc.display = hal_panel_bind(&s_panel_cfg);
+    hal_boot_splash_render(s_desc.display, "M5STACK FIRE", PYLOTOS_VERSION);
+    s_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);
+    (void)hal_input_init(&s_in_cfg);
+    (void)hal_audio_init(&s_audio_cfg);
     return ESP_OK;
 }
 
@@ -31,5 +83,5 @@ void pylotos_board_startup(void) {
 }
 
 const hal_board_desc_t *hal_board_get_desc(void) {
-    return &s_fire_desc;
+    return &s_desc;
 }

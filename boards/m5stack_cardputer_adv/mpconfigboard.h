@@ -13,6 +13,9 @@
 
 #define PYLOTOS_BOARD_ID "m5stack_cardputer_adv"
 
+#define MICROPY_HW_USB_MANUFACTURER_STRING "PylotOS"
+#define MICROPY_HW_USB_PRODUCT_FS_STRING   "PylotOS Cardputer ADV"
+
 /* Default internal I2C0 pins (TCA8418 keyboard, BMI270 IMU, ES8311 codec, Grove) */
 #define MICROPY_HW_I2C0_SDA (8)
 #define MICROPY_HW_I2C0_SCL (9)

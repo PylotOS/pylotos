@@ -1,0 +1,343 @@
+/**
+ * @file panel_mipi_spi.c
+ * @brief Self-contained SPI MIPI-DCS display driver (`ST7789V2`, `ILI9342C`, `GC9107`, `GC9A01`).
+ *
+ * Built directly on ESP-IDF's core `esp_lcd_new_panel_io_spi` transport so all 12
+ * boards build hermetically without external Component Registry downloads. Includes
+ * an internal DMA-capable RGB565 byte-swap bounce buffer so MicroPython's native
+ * little-endian `framebuf.RGB565` buffers stream cleanly even when allocated in PSRAM.
+ */
+
+#include "hal_panel_cfg.h"
+
+#include <string.h>
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#include "esp_lcd_panel_io.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hal_bus.h"
+
+#define BOUNCE_PIXELS 3840 /* 7,680 bytes in DMA-capable internal SRAM */
+
+static hal_panel_cfg_t s_panel_cfg;
+static esp_lcd_panel_io_handle_t s_io = NULL;
+static uint16_t *s_bounce_be = NULL;
+static bool s_ready = false;
+
+typedef struct {
+    uint8_t cmd;
+    uint8_t data[16];
+    uint8_t len;
+    uint16_t delay_ms;
+} lcd_init_cmd_t;
+
+/* GC9107 128x128 IPS initialization table (AtomS3 / AtomS3R) */
+static const lcd_init_cmd_t s_gc9107_init[] = {
+    { 0xFE, { 0 }, 0, 5 },
+    { 0xEF, { 0 }, 0, 5 },
+    { 0xB0, { 0xC0 }, 1, 0 },
+    { 0xB2, { 0x2F }, 1, 0 },
+    { 0xB3, { 0x03 }, 1, 0 },
+    { 0xB6, { 0x19 }, 1, 0 },
+    { 0xB7, { 0x01 }, 1, 0 },
+    { 0xAC, { 0xCB }, 1, 0 },
+    { 0xAB, { 0x0E }, 1, 0 },
+    { 0xB4, { 0x04 }, 1, 0 },
+    { 0xA8, { 0x19 }, 1, 0 },
+    { 0xB8, { 0x08 }, 1, 0 },
+    { 0xE8, { 0x24 }, 1, 0 },
+    { 0xE9, { 0x48 }, 1, 0 },
+    { 0xEA, { 0x22 }, 1, 0 },
+    { 0xC6, { 0x30 }, 1, 0 },
+    { 0xC7, { 0x18 }, 1, 0 },
+};
+
+/* GC9A01 240x240 circular IPS initialization table (M5Stack Dial) */
+static const lcd_init_cmd_t s_gc9a01_init[] = {
+    { 0xEF, { 0 }, 0, 0 },
+    { 0xEB, { 0x14 }, 1, 0 },
+    { 0xFE, { 0 }, 0, 0 },
+    { 0xEF, { 0 }, 0, 0 },
+    { 0xEB, { 0x14 }, 1, 0 },
+    { 0x84, { 0x40 }, 1, 0 },
+    { 0x85, { 0xFF }, 1, 0 },
+    { 0x86, { 0xFF }, 1, 0 },
+    { 0x87, { 0xFF }, 1, 0 },
+    { 0x88, { 0x0A }, 1, 0 },
+    { 0x89, { 0x21 }, 1, 0 },
+    { 0x8A, { 0x00 }, 1, 0 },
+    { 0x8B, { 0x80 }, 1, 0 },
+    { 0x8C, { 0x01 }, 1, 0 },
+    { 0x8D, { 0x01 }, 1, 0 },
+    { 0x8E, { 0xFF }, 1, 0 },
+    { 0x8F, { 0xFF }, 1, 0 },
+    { 0xB6, { 0x00, 0x20 }, 2, 0 },
+    { 0x90, { 0x08, 0x08, 0x08, 0x08 }, 4, 0 },
+    { 0xBD, { 0x06 }, 1, 0 },
+    { 0xBC, { 0x00 }, 1, 0 },
+    { 0xFF, { 0x60, 0x01, 0x04 }, 3, 0 },
+    { 0xC3, { 0x13 }, 1, 0 },
+    { 0xC4, { 0x13 }, 1, 0 },
+    { 0xC9, { 0x22 }, 1, 0 },
+    { 0xBE, { 0x11 }, 1, 0 },
+    { 0xE1, { 0x10, 0x0E }, 2, 0 },
+    { 0xDF, { 0x21, 0x0C, 0x02 }, 3, 0 },
+    { 0xF0, { 0x45, 0x09, 0x08, 0x08, 0x26, 0x2A }, 6, 0 },
+    { 0xF1, { 0x43, 0x70, 0x72, 0x36, 0x37, 0x6F }, 6, 0 },
+    { 0xF2, { 0x45, 0x09, 0x08, 0x08, 0x26, 0x2A }, 6, 0 },
+    { 0xF3, { 0x43, 0x70, 0x72, 0x36, 0x37, 0x6F }, 6, 0 },
+    { 0x66, { 0x3C, 0x00, 0xCD, 0x67, 0x45, 0x45, 0x10, 0x00, 0x00, 0x00 }, 10, 0 },
+    { 0x67, { 0x00, 0x3C, 0x00, 0x00, 0x00, 0x01, 0x54, 0x10, 0x32, 0x98 }, 10, 0 },
+    { 0x74, { 0x10, 0x85, 0x80, 0x00, 0x00, 0x4E, 0x00 }, 7, 0 },
+    { 0x98, { 0x3E, 0x07 }, 2, 0 },
+    { 0x35, { 0x00 }, 1, 0 },
+};
+
+/* ILI9342C 320x240 IPS initialization table (Core2, CoreS3, Core Basic, Fire) */
+static const lcd_init_cmd_t s_ili9342c_init[] = {
+    { 0xC8, { 0xFF, 0x93, 0x42 }, 3, 0 },
+    { 0xC0, { 0x12, 0x12 }, 2, 0 },
+    { 0xC1, { 0x03 }, 1, 0 },
+    { 0xC5, { 0xF2 }, 1, 0 },
+    { 0xB0, { 0xE0 }, 1, 0 },
+    { 0xF6, { 0x01, 0x00, 0x00 }, 3, 0 },
+    { 0xE0, { 0x00, 0x0C, 0x11, 0x04, 0x11, 0x08, 0x37, 0x89, 0x4C, 0x06, 0x0C, 0x0A, 0x2E, 0x34, 0x0F }, 15, 0 },
+    { 0xE1, { 0x00, 0x0B, 0x11, 0x05, 0x13, 0x09, 0x33, 0x67, 0x48, 0x07, 0x0E, 0x0B, 0x2E, 0x33, 0x0F }, 15, 0 },
+    { 0xB6, { 0x08, 0x82, 0x27 }, 3, 0 },
+};
+
+static void send_cmd_table(const lcd_init_cmd_t *cmds, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        (void)esp_lcd_panel_io_tx_param(
+            s_io, cmds[i].cmd, (cmds[i].len > 0) ? cmds[i].data : NULL, cmds[i].len);
+        if (cmds[i].delay_ms > 0) {
+            vTaskDelay(pdMS_TO_TICKS(cmds[i].delay_ms));
+        }
+    }
+}
+
+static esp_err_t set_window(int x1, int y1, int x2_incl, int y2_incl) {
+    uint16_t xs = (uint16_t)(x1 + s_panel_cfg.col_offset);
+    uint16_t xe = (uint16_t)(x2_incl + s_panel_cfg.col_offset);
+    uint16_t ys = (uint16_t)(y1 + s_panel_cfg.row_offset);
+    uint16_t ye = (uint16_t)(y2_incl + s_panel_cfg.row_offset);
+
+    uint8_t caset[4] = { (uint8_t)(xs >> 8), (uint8_t)(xs & 0xFF),
+                         (uint8_t)(xe >> 8), (uint8_t)(xe & 0xFF) };
+    uint8_t raset[4] = { (uint8_t)(ys >> 8), (uint8_t)(ys & 0xFF),
+                         (uint8_t)(ye >> 8), (uint8_t)(ye & 0xFF) };
+
+    esp_err_t err = esp_lcd_panel_io_tx_param(s_io, 0x2A, caset, 4);
+    if (err == ESP_OK) {
+        err = esp_lcd_panel_io_tx_param(s_io, 0x2B, raset, 4);
+    }
+    return err;
+}
+
+static esp_err_t panel_op_init(void) {
+    if (s_panel_cfg.kind == HAL_PANEL_NONE) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (s_ready) {
+        return ESP_OK;
+    }
+
+    esp_err_t err = hal_spi_bus_init(
+        s_panel_cfg.spi_host, s_panel_cfg.sclk_gpio, s_panel_cfg.mosi_gpio,
+        s_panel_cfg.miso_gpio, BOUNCE_PIXELS * 2);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    if (s_bounce_be == NULL) {
+        s_bounce_be = (uint16_t *)heap_caps_malloc(
+            BOUNCE_PIXELS * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        if (s_bounce_be == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    if (s_panel_cfg.rst_gpio >= 0) {
+        gpio_reset_pin((gpio_num_t)s_panel_cfg.rst_gpio);
+        gpio_set_direction((gpio_num_t)s_panel_cfg.rst_gpio, GPIO_MODE_OUTPUT);
+        gpio_set_level((gpio_num_t)s_panel_cfg.rst_gpio, 0);
+        vTaskDelay(pdMS_TO_TICKS(12));
+        gpio_set_level((gpio_num_t)s_panel_cfg.rst_gpio, 1);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
+    esp_lcd_panel_io_spi_config_t io_cfg = {
+        .dc_gpio_num = s_panel_cfg.dc_gpio,
+        .cs_gpio_num = s_panel_cfg.cs_gpio,
+        .pclk_hz = (s_panel_cfg.pclk_hz > 0) ? s_panel_cfg.pclk_hz : 40000000,
+        .lcd_cmd_bits = 8,
+        .lcd_param_bits = 8,
+        .spi_mode = 0,
+        .trans_queue_depth = 4,
+    };
+
+    err = esp_lcd_new_panel_io_spi(
+        (esp_lcd_spi_bus_handle_t)(uintptr_t)s_panel_cfg.spi_host, &io_cfg, &s_io);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    hal_spi_bus_lock(s_panel_cfg.spi_host);
+
+    /* Software reset & sleep out */
+    (void)esp_lcd_panel_io_tx_param(s_io, 0x01, NULL, 0);
+    vTaskDelay(pdMS_TO_TICKS(25));
+    (void)esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0);
+    vTaskDelay(pdMS_TO_TICKS(60));
+
+    if (s_panel_cfg.kind == HAL_PANEL_ILI9342C) {
+        send_cmd_table(s_ili9342c_init, sizeof(s_ili9342c_init) / sizeof(s_ili9342c_init[0]));
+    } else if (s_panel_cfg.kind == HAL_PANEL_GC9107) {
+        send_cmd_table(s_gc9107_init, sizeof(s_gc9107_init) / sizeof(s_gc9107_init[0]));
+    } else if (s_panel_cfg.kind == HAL_PANEL_GC9A01) {
+        send_cmd_table(s_gc9a01_init, sizeof(s_gc9a01_init) / sizeof(s_gc9a01_init[0]));
+    } else if (s_panel_cfg.kind == HAL_PANEL_ST7789V2) {
+        uint8_t porch[5] = { 0x0C, 0x0C, 0x00, 0x33, 0x33 };
+        uint8_t gctrl = 0x35;
+        uint8_t vcoms = 0x1F;
+        (void)esp_lcd_panel_io_tx_param(s_io, 0xB2, porch, 5);
+        (void)esp_lcd_panel_io_tx_param(s_io, 0xB7, &gctrl, 1);
+        (void)esp_lcd_panel_io_tx_param(s_io, 0xBB, &vcoms, 1);
+    }
+
+    /* 16-bit RGB565 pixel format (`0x55`), orientation (`0x36`), inversion (`0x21`/`0x20`) */
+    uint8_t colmod = 0x55;
+    uint8_t madctl = s_panel_cfg.madctl;
+    (void)esp_lcd_panel_io_tx_param(s_io, 0x3A, &colmod, 1);
+    (void)esp_lcd_panel_io_tx_param(s_io, 0x36, &madctl, 1);
+    (void)esp_lcd_panel_io_tx_param(s_io, s_panel_cfg.invert_colors ? 0x21 : 0x20, NULL, 0);
+    (void)esp_lcd_panel_io_tx_param(s_io, 0x29, NULL, 0); /* DISPON */
+    vTaskDelay(pdMS_TO_TICKS(15));
+
+    hal_spi_bus_unlock(s_panel_cfg.spi_host);
+    s_ready = true;
+    return ESP_OK;
+}
+
+esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *pixels_le) {
+    if (!s_ready || pixels_le == NULL || w <= 0 || h <= 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (x < 0 || y < 0 || (x + w) > s_panel_cfg.width || (y + h) > s_panel_cfg.height) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    hal_spi_bus_lock(s_panel_cfg.spi_host);
+    esp_err_t err = set_window(x, y, x + w - 1, y + h - 1);
+    if (err == ESP_OK) {
+        size_t total = (size_t)w * (size_t)h;
+        size_t offset = 0;
+        bool first = true;
+        while (offset < total) {
+            size_t chunk = total - offset;
+            if (chunk > BOUNCE_PIXELS) {
+                chunk = BOUNCE_PIXELS;
+            }
+            for (size_t i = 0; i < chunk; ++i) {
+                s_bounce_be[i] = __builtin_bswap16(pixels_le[offset + i]);
+            }
+            err = esp_lcd_panel_io_tx_color(
+                s_io, first ? 0x2C : -1, s_bounce_be, chunk * sizeof(uint16_t));
+            if (err != ESP_OK) {
+                break;
+            }
+            first = false;
+            offset += chunk;
+        }
+    }
+    hal_spi_bus_unlock(s_panel_cfg.spi_host);
+    return err;
+}
+
+static esp_err_t panel_op_fill(uint16_t rgb565) {
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint16_t swapped = __builtin_bswap16(rgb565);
+    for (size_t i = 0; i < BOUNCE_PIXELS; ++i) {
+        s_bounce_be[i] = swapped;
+    }
+
+    hal_spi_bus_lock(s_panel_cfg.spi_host);
+    esp_err_t err = set_window(0, 0, s_panel_cfg.width - 1, s_panel_cfg.height - 1);
+    if (err == ESP_OK) {
+        size_t total = (size_t)s_panel_cfg.width * (size_t)s_panel_cfg.height;
+        size_t sent = 0;
+        bool first = true;
+        while (sent < total) {
+            size_t chunk = total - sent;
+            if (chunk > BOUNCE_PIXELS) {
+                chunk = BOUNCE_PIXELS;
+            }
+            err = esp_lcd_panel_io_tx_color(
+                s_io, first ? 0x2C : -1, s_bounce_be, chunk * sizeof(uint16_t));
+            if (err != ESP_OK) {
+                break;
+            }
+            first = false;
+            sent += chunk;
+        }
+    }
+    hal_spi_bus_unlock(s_panel_cfg.spi_host);
+    return err;
+}
+
+static esp_err_t panel_op_draw_bitmap(int x1, int y1, int x2, int y2, const uint16_t *pixels) {
+    return hal_panel_blit_rgb565_le(x1, y1, x2 - x1, y2 - y1, pixels);
+}
+
+static esp_err_t panel_op_flush(void) {
+    return ESP_OK;
+}
+
+static esp_err_t panel_op_sleep(bool enable) {
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    hal_spi_bus_lock(s_panel_cfg.spi_host);
+    esp_err_t err = esp_lcd_panel_io_tx_param(s_io, enable ? 0x10 : 0x11, NULL, 0);
+    hal_spi_bus_unlock(s_panel_cfg.spi_host);
+    return err;
+}
+
+static hal_display_ops_t s_disp_ops = {
+    .name = "NONE",
+    .width = 0,
+    .height = 0,
+    .init = panel_op_init,
+    .fill = panel_op_fill,
+    .draw_bitmap = panel_op_draw_bitmap,
+    .flush = panel_op_flush,
+    .sleep = panel_op_sleep,
+};
+
+const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg) {
+    if (cfg == NULL || cfg->kind == HAL_PANEL_NONE) {
+        return NULL;
+    }
+    s_panel_cfg = *cfg;
+    s_ready = false;
+
+    switch (cfg->kind) {
+        case HAL_PANEL_ST7789V2: s_disp_ops.name = "ST7789V2"; break;
+        case HAL_PANEL_ILI9342C: s_disp_ops.name = "ILI9342C"; break;
+        case HAL_PANEL_GC9107:   s_disp_ops.name = "GC9107";   break;
+        case HAL_PANEL_GC9A01:   s_disp_ops.name = "GC9A01";   break;
+        default:                 s_disp_ops.name = "SPI_LCD";  break;
+    }
+    s_disp_ops.width = cfg->width;
+    s_disp_ops.height = cfg->height;
+
+    if (panel_op_init() != ESP_OK) {
+        return NULL;
+    }
+    return &s_disp_ops;
+}

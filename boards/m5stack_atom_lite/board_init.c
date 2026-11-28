@@ -1,10 +1,12 @@
 /**
  * @file board_init.c
- * @brief M5Stack Atom Lite board descriptor and early C startup hook.
+ * @brief M5Stack Atom Lite C HAL wiring: Grove Port.A I2C0 and top button (`GPIO39`).
  */
 
 #include "board_config.h"
 #include "hal_board.h"
+#include "hal_bus.h"
+#include "hal_input.h"
 
 extern void boardctrl_startup(void);
 
@@ -20,7 +22,18 @@ static hal_board_desc_t s_atom_lite_desc = {
     .display = NULL,
 };
 
+static const hal_input_cfg_t s_in_cfg = {
+    .kbd_kind = HAL_KBD_NONE,
+    .i2c_port = -1,
+    .enc_a_gpio = -1,
+    .enc_b_gpio = -1,
+    .btn_gpios = { ATOM_LITE_BTN_GPIO, -1, -1 },
+    .single_btn_nav = true,
+};
+
 esp_err_t hal_board_init(void) {
+    (void)hal_i2c_bus_init(0, ATOM_LITE_GROVE_SDA_GPIO, ATOM_LITE_GROVE_SCL_GPIO, 400000);
+    (void)hal_input_init(&s_in_cfg);
     return ESP_OK;
 }
 

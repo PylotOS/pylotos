@@ -1,20 +1,20 @@
 /**
  * @file board_init.c
- * @brief M5Stack Cardputer ADV board descriptor and early C startup integration.
- *
- * Connects the Cardputer ADV profile to MicroPython via `MICROPY_BOARD_STARTUP`
- * without modifying upstream MicroPython. Because the Cardputer ADV uses an
- * ESP32-S3FN8 without external PSRAM, `HAL_CAP_PSRAM` is intentionally omitted
- * so display drivers automatically fall back to low-RAM partial stripe buffers.
+ * @brief M5Stack Cardputer ADV C HAL wiring: I2C0 (`TCA8418` + `BMI270` + `ES8311`),
+ *        `ST7789V2` 240x135 SPI2 display, ADC battery gauge, and instant 2B-2 Boot Logo.
  */
 
 #include "board_config.h"
+#include "hal_audio.h"
 #include "hal_board.h"
+#include "hal_bus.h"
+#include "hal_input.h"
+#include "hal_panel_cfg.h"
+#include "hal_power_cfg.h"
 
-/** Upstream MicroPython default board startup (defined in ports/esp32/main.c). */
 extern void boardctrl_startup(void);
 
-static hal_board_desc_t s_cardputer_adv_desc = {
+static hal_board_desc_t s_desc = {
     .board_id = "m5stack_cardputer_adv",
     .board_name = "M5Stack Cardputer ADV",
     .chip_name = "esp32s3",
@@ -27,20 +27,72 @@ static hal_board_desc_t s_cardputer_adv_desc = {
     .display = NULL,
 };
 
+static const hal_power_cfg_t s_pwr_cfg = {
+    .kind = HAL_PWR_GPIO_ADC,
+    .i2c_port = -1,
+    .power_hold_gpio = -1,
+    .backlight_gpio = CARDPUTER_ADV_LCD_BL_GPIO,
+    .backlight_active_low = false,
+    .bat_adc_gpio = CARDPUTER_ADV_BAT_ADC_GPIO,
+    .bat_divider_num = 2,
+    .bat_divider_den = 1,
+};
+
+static const hal_panel_cfg_t s_panel_cfg = {
+    .kind = HAL_PANEL_ST7789V2,
+    .spi_host = CARDPUTER_ADV_LCD_HOST,
+    .sclk_gpio = CARDPUTER_ADV_LCD_SCLK_GPIO,
+    .mosi_gpio = CARDPUTER_ADV_LCD_MOSI_GPIO,
+    .miso_gpio = -1,
+    .cs_gpio = CARDPUTER_ADV_LCD_CS_GPIO,
+    .dc_gpio = CARDPUTER_ADV_LCD_DC_GPIO,
+    .rst_gpio = CARDPUTER_ADV_LCD_RST_GPIO,
+    .pclk_hz = 40000000,
+    .width = CARDPUTER_ADV_LCD_WIDTH,
+    .height = CARDPUTER_ADV_LCD_HEIGHT,
+    .col_offset = 40,
+    .row_offset = 53,
+    .madctl = 0x60, /* Landscape 240x135 (MX | MV, RGB) */
+    .invert_colors = true,
+};
+
+static const hal_input_cfg_t s_in_cfg = {
+    .kbd_kind = HAL_KBD_TCA8418,
+    .i2c_port = CARDPUTER_ADV_I2C_PORT,
+    .kbd_i2c_addr = CARDPUTER_ADV_I2C_ADDR_KBD,
+    .kbd_irq_gpio = CARDPUTER_ADV_KBD_INT_GPIO,
+    .enc_a_gpio = -1,
+    .enc_b_gpio = -1,
+    .btn_gpios = { CARDPUTER_ADV_BTN_G0_GPIO, -1, -1 },
+    .single_btn_nav = false,
+};
+
+static const hal_audio_cfg_t s_audio_cfg = {
+    .kind = HAL_AUDIO_I2S_ES8311,
+    .i2c_port = CARDPUTER_ADV_I2C_PORT,
+    .codec_i2c_addr = CARDPUTER_ADV_I2C_ADDR_AUDIO,
+    .i2s_bclk_gpio = CARDPUTER_ADV_I2S_BCLK_GPIO,
+    .i2s_ws_gpio = CARDPUTER_ADV_I2S_WS_GPIO,
+    .i2s_dout_gpio = CARDPUTER_ADV_I2S_DOUT_GPIO,
+    .buzzer_gpio = -1,
+};
+
 esp_err_t hal_board_init(void) {
-    /* Future phases will bind shared I2C0 (TCA8418 + BMI270 + ES8311),
-     * ST7789V2 display on SPI2_HOST, microSD on SPI3_HOST, and ADC battery sense. */
+    (void)hal_i2c_bus_init(CARDPUTER_ADV_I2C_PORT, CARDPUTER_ADV_I2C_SDA_GPIO,
+                           CARDPUTER_ADV_I2C_SCL_GPIO, CARDPUTER_ADV_I2C_FREQ_HZ);
+    s_desc.display = hal_panel_bind(&s_panel_cfg);
+    hal_boot_splash_render(s_desc.display, "CARDPUTER ADV", PYLOTOS_VERSION);
+    s_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);
+    (void)hal_input_init(&s_in_cfg);
+    (void)hal_audio_init(&s_audio_cfg);
     return ESP_OK;
 }
 
-/**
- * @brief Early ESP-IDF boot hook invoked by MicroPython before `mp_task` starts.
- */
 void pylotos_board_startup(void) {
     boardctrl_startup();
     (void)hal_board_init();
 }
 
 const hal_board_desc_t *hal_board_get_desc(void) {
-    return &s_cardputer_adv_desc;
+    return &s_desc;
 }

@@ -6,11 +6,14 @@ if(NOT PYLOTOS_VERSION)
     set(PYLOTOS_VERSION "0.1.0-dev")
 endif()
 
-# Register additional ESP-IDF components required by PylotOS C modules
+# Register additional ESP-IDF components required by PylotOS C drivers & modules
 # during ESP-IDF's early component-discovery phase.
 list(APPEND IDF_COMPONENTS
     esp_https_ota
     esp_http_client
+    esp_lcd
+    esp_adc
+    nvs_flash
 )
 
 # Apply common PylotOS sdkconfig defaults (Dual-OTA rollback, TLS CRT bundle, HTTPS)
@@ -25,4 +28,14 @@ list(APPEND MICROPY_DEF_BOARD
 
 list(APPEND MICROPY_INC_CORE
     ${PYLOTOS_ROOT}/drivers/include
+)
+
+# Compile reusable pure-C PylotOS hardware drivers once into the main firmware target
+list(APPEND MICROPY_SOURCE_BOARD
+    ${PYLOTOS_ROOT}/drivers/bus/hal_bus.c
+    ${PYLOTOS_ROOT}/drivers/pmic/hal_power.c
+    ${PYLOTOS_ROOT}/drivers/display/panel_mipi_spi.c
+    ${PYLOTOS_ROOT}/drivers/display/boot_splash.c
+    ${PYLOTOS_ROOT}/drivers/input/hal_input.c
+    ${PYLOTOS_ROOT}/drivers/audio/hal_tone.c
 )
