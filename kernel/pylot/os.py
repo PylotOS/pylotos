@@ -58,7 +58,62 @@ class PylotOSShell:
         run_boot_post(self.cv, redraw_logo=True)
         self._dirty = True
 
+    def set_usb_stream(self, enable):
+        """Enable or disable real-time USB display mirroring and push an initial frame."""
+        if not self.cv.present or not hasattr(hal, "display_stream"):
+            return False
+        active = bool(hal.display_stream(bool(enable)))
+        if active:
+            self.push_current_frame()
+        return active
+
+    def push_current_frame(self):
+        """Emit the current UI screen over USB immediately (without flicker when cached)."""
+        if not self.cv.present:
+            return False
+        scr = self._screens[self.active_name]
+        if (
+            not self._dirty
+            and self.cv.buf is not None
+            and self.cv._band_h == self.cv.height
+            and hasattr(hal, "display_emit_frame")
+        ):
+            hal.display_emit_frame(self.cv.buf, 0, 0, self.cv.width, self.cv.height)
+            return True
+        prev = hal.display_stream() if hasattr(hal, "display_stream") else False
+        if not prev and hasattr(hal, "display_stream"):
+            hal.display_stream(True)
+        try:
+            self._dirty = False
+            scr.draw(self.cv)
+        finally:
+            if not prev and hasattr(hal, "display_stream"):
+                hal.display_stream(False)
+        return True
+
+    def capture_screenshot(self):
+        """Transmit a complete display snapshot over USB followed by a `@@PYFB:S` marker."""
+        if not self.push_current_frame():
+            return False
+        if hasattr(hal, "display_emit_snap"):
+            hal.display_emit_snap()
+        return True
+
+    def inject_key(self, key_code):
+        """Inject a synthetic navigation key event into the active UI screen."""
+        if not self.cv.present:
+            return False
+        if key_code == theme.KEY_HOME:
+            self.open_screen("launcher")
+        else:
+            evt = (theme.EVT_KEY_DOWN, key_code, "", 0, 0, 0)
+            self._screens[self.active_name].handle_event(evt, self.cv)
+            self._dirty = True
+        return True
+
     def exit_to_repl(self):
+        if hasattr(hal, "display_stream"):
+            hal.display_stream(False)
         self.exit_reason = "repl"
         self.running = False
         if self.cv.present:
@@ -74,6 +129,7 @@ class PylotOSShell:
         self.running = True
         self._dirty = True
         last_status_ms = _ticks_ms()
+        last_live_ms = last_status_ms
         self.tty.print_prompt()
 
         while self.running:
@@ -93,7 +149,9 @@ class PylotOSShell:
             now = _ticks_ms()
             scr = self._screens[self.active_name]
             if getattr(scr, "needs_live_refresh", False):
-                self._dirty = True
+                if _ticks_diff(now, last_live_ms) >= 200:
+                    last_live_ms = now
+                    self._dirty = True
             elif _ticks_diff(now, last_status_ms) >= 1000:
                 last_status_ms = now
                 wifi.poll()
@@ -107,6 +165,8 @@ class PylotOSShell:
             # 4. Poll USB Serial `pylot>` CLI without blocking
             tty_act = self.tty.poll_once()
             if tty_act in ("repl", "raw_repl"):
+                if hasattr(hal, "display_stream"):
+                    hal.display_stream(False)
                 self.exit_reason = tty_act
                 if tty_act == "repl":
                     self.exit_to_repl()

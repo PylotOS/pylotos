@@ -1152,6 +1152,128 @@ esp-web-install-button {
   border-color: var(--pylot-cyan);
 }
 
+/* Live USB Display Mirror & Screenshot Panel */
+.tty-workspace {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.lcd-mirror-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: rgba(7, 12, 23, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+
+.lcd-mirror-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lcd-mirror-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--pylot-white);
+}
+
+.lcd-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--pylot-muted);
+  border: 1px solid var(--pylot-border);
+}
+
+.lcd-badge.live {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.48);
+}
+
+.lcd-badge.snap {
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--pylot-cyan);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.lcd-bezel {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  border-radius: 10px;
+  background: #03060c;
+  border: 2px solid #1e293b;
+  min-height: 168px;
+  overflow: hidden;
+}
+
+.lcd-bezel.flash {
+  border-color: var(--pylot-cyan);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
+}
+
+#lcd-canvas {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  height: auto;
+  border-radius: 4px;
+  background: #0b1120;
+  image-rendering: -moz-crisp-edges;
+  image-rendering: pixelated;
+}
+
+.lcd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.lcd-scale-select {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--pylot-border);
+  background: #0b1120;
+  color: var(--pylot-white);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+}
+
+.lcd-remotekeys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(51, 65, 85, 0.6);
+}
+
+.lcd-remotekeys .filter-btn {
+  padding: 4px 9px;
+  font-size: 0.76rem;
+}
+
+.btn-live-on {
+  background: linear-gradient(135deg, #10b981, #059669) !important;
+  color: #03150e !important;
+  border-color: transparent !important;
+}
+
 .footer-inner {
   display: flex;
   flex-wrap: wrap;
@@ -1170,6 +1292,7 @@ esp-web-install-button {
   .hero-inner,
   .flasher-panel,
   .flasher-layout,
+  .tty-workspace,
   .docs-shell {
     grid-template-columns: 1fr;
   }

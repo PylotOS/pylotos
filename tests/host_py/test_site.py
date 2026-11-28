@@ -75,6 +75,10 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     flash_html = (out_dir / "flash" / "index.html").read_text(encoding="utf-8")
     assert "pylotos_flash_prov_v1" in flash_html
     assert "prov-remember" in flash_html
+    assert "lcd-canvas" in flash_html
+    assert "lcd-stream-btn" in flash_html
+    assert "lcd-shot-btn" in flash_html
+    assert (out_dir / "flash" / "fb_stream.js").is_file()
 
     manifest = json.loads((out_dir / "site.webmanifest").read_text(encoding="utf-8"))
     assert manifest["name"] == "PylotOS"

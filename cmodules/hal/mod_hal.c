@@ -30,6 +30,7 @@
 #include "hal_bus.h"
 #include "hal_input.h"
 #include "hal_panel_cfg.h"
+#include "py/mphal.h"
 #include "py/obj.h"
 #include "py/runtime.h"
 
@@ -201,6 +202,56 @@ static mp_obj_t hal_py_display_blit(size_t n_args, const mp_obj_t *args) {
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_blit_obj, 5, 5, hal_py_display_blit);
+
+static void hal_usb_stream_tx(const char *data, size_t len) {
+    if (data != NULL && len > 0) {
+        mp_hal_stdout_tx_strn(data, len);
+    }
+}
+
+static mp_obj_t hal_py_display_stream(size_t n_args, const mp_obj_t *args) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    if (desc->display == NULL) {
+        hal_panel_set_stream_sink(NULL);
+        return mp_const_false;
+    }
+    if (n_args >= 1) {
+        hal_panel_set_stream_sink(mp_obj_is_true(args[0]) ? hal_usb_stream_tx : NULL);
+    }
+    return mp_obj_new_bool(hal_panel_stream_enabled());
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_stream_obj, 0, 1, hal_py_display_stream);
+
+static mp_obj_t hal_py_display_emit_frame(size_t n_args, const mp_obj_t *args) {
+    /* args: (buf, x, y, w, h) */
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    if (desc->display == NULL) {
+        return mp_const_false;
+    }
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[0], &bufinfo, MP_BUFFER_READ);
+    int x = mp_obj_get_int(args[1]);
+    int y = mp_obj_get_int(args[2]);
+    int w = mp_obj_get_int(args[3]);
+    int h = mp_obj_get_int(args[4]);
+    if (w <= 0 || h <= 0 || bufinfo.len < (size_t)w * (size_t)h * 2) {
+        mp_raise_ValueError(MP_ERROR_TEXT("buffer smaller than w*h*2"));
+    }
+    hal_panel_stream_emit_rect_to(hal_usb_stream_tx, x, y, w, h, (const uint16_t *)bufinfo.buf);
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_emit_frame_obj, 5, 5,
+                                           hal_py_display_emit_frame);
+
+static mp_obj_t hal_py_display_emit_snap(void) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    if (desc->display == NULL) {
+        return mp_const_false;
+    }
+    hal_panel_stream_emit_snap_to(hal_usb_stream_tx);
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_display_emit_snap_obj, hal_py_display_emit_snap);
 
 static mp_obj_t hal_py_boot_splash(void) {
     const hal_board_desc_t *desc = hal_board_get_desc();
@@ -397,6 +448,9 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_display_backlight), MP_ROM_PTR(&hal_py_display_backlight_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_fill),      MP_ROM_PTR(&hal_py_display_fill_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_blit),      MP_ROM_PTR(&hal_py_display_blit_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_stream),    MP_ROM_PTR(&hal_py_display_stream_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_emit_frame), MP_ROM_PTR(&hal_py_display_emit_frame_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_emit_snap), MP_ROM_PTR(&hal_py_display_emit_snap_obj) },
     { MP_ROM_QSTR(MP_QSTR_boot_splash),       MP_ROM_PTR(&hal_py_boot_splash_obj) },
     { MP_ROM_QSTR(MP_QSTR_boot_splash_progress), MP_ROM_PTR(&hal_py_boot_splash_progress_obj) },
     { MP_ROM_QSTR(MP_QSTR_power_status),      MP_ROM_PTR(&hal_py_power_status_obj) },
