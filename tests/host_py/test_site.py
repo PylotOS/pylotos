@@ -77,15 +77,56 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert len(manifest["icons"]) == 2
 
     # Verify every relative href/src in generated HTML pages resolves to a real file
-    for html_file in [out_dir / "index.html", *(out_dir / "docs").glob("*.html")]:
+    for html_file in [
+        out_dir / "index.html",
+        out_dir / "flash" / "index.html",
+        *(out_dir / "docs").glob("*.html"),
+    ]:
         content = html_file.read_text(encoding="utf-8")
         for attr_val in re.findall(r'(?:href|src)="([^"]+)"', content):
             if attr_val.startswith(("http://", "https://", "mailto:", "#")):
                 continue
-            target_path = attr_val.split("#", 1)[0]
+            target_path = attr_val.split("#", 1)[0].split("?", 1)[0]
             if not target_path:
                 continue
             resolved = (html_file.parent / target_path).resolve()
             assert resolved.is_file(), (
                 f"Broken relative asset/page link {attr_val!r} in {html_file} -> {resolved}"
             )
+
+
+def test_web_flasher_manifests_and_offsets(tmp_path: Path) -> None:
+    """Verify Web Flasher stages *-full.bin images and writes valid ESP Web Tools manifests."""
+    fw_dir = tmp_path / "firmware_bundle"
+    samples = [
+        ("m5stack_cardputer_adv", "ESP32-S3", 0),
+        ("m5stack_core2", "ESP32", 4096),
+        ("m5stack_nanoc6", "ESP32-C6", 0),
+    ]
+    for board_id, _, _ in samples:
+        art_dir = fw_dir / f"pylotos-{board_id}-firmware"
+        art_dir.mkdir(parents=True)
+        (art_dir / f"pylotos-{board_id}-0.1.0-test-full.bin").write_bytes(b"\xe9\x00\x00\x00" * 64)
+
+    out_dir = tmp_path / "_site"
+    summary = build_site(out_dir, firmware_dir=fw_dir)
+    assert summary["flasher_manifests"] == len(samples)
+
+    for board_id, expected_family, expected_offset in samples:
+        manifest_path = out_dir / "flash" / "manifests" / f"{board_id}.json"
+        assert manifest_path.is_file(), f"Missing ESP Web Tools manifest for {board_id}"
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert data["version"] == "0.1.0-test"
+        assert data["new_install_prompt_erase"] is True
+        assert len(data["builds"]) == 1
+        build = data["builds"][0]
+        assert build["chipFamily"] == expected_family
+        assert len(build["parts"]) == 1
+        part = build["parts"][0]
+        assert part["offset"] == expected_offset
+        bin_target = (manifest_path.parent / part["path"]).resolve()
+        assert bin_target.is_file(), f"Manifest binary target missing: {bin_target}"
+
+    catalog = json.loads((out_dir / "flash" / "catalog.json").read_text(encoding="utf-8"))
+    assert catalog["staged_boards"] == len(samples)
+    assert catalog["release_version"] == "0.1.0-test"

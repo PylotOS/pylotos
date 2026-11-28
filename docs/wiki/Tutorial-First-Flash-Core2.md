@@ -17,7 +17,17 @@ PylotOS uses a **single unified `m5stack_core2` firmware** designed to auto-dete
 
 ---
 
-## Step 2: Obtain the Full Flash Image (`*-full.bin`)
+## Option A: 1-Click Browser Web Flasher (Recommended)
+
+1. Connect your M5Stack Core2 via **USB-C** to your computer.
+2. Open **[https://pylotos.org/flash/?board=m5stack_core2](https://pylotos.org/flash/?board=m5stack_core2)** in desktop **Chrome** or **Edge**.
+3. Click **Connect & Flash PylotOS**, select your Core2 serial port (CP2104 / CH9102), tick **Erase device** on first install, and open **Logs & Console** once complete.
+
+---
+
+## Option B: Manual CLI Flash (`esptool`)
+
+### Step 2: Obtain the Full Flash Image (`*-full.bin`)
 
 1. Download the `pylotos-m5stack_core2-firmware` artifact from the latest green **CI** run under [Actions](https://github.com/PylotOS/pylotos/actions) (or from a GitHub Release once published).
 2. Extract **`pylotos-m5stack_core2-<version>-full.bin`**.

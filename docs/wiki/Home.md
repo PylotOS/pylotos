@@ -15,7 +15,8 @@
 - **[Tutorial: C HAL & MicroPython Architecture](Tutorial-Architecture-C-and-Python)** — Understand how ESP-IDF, C vtables, `USER_C_MODULES`, and frozen Python packages fit together.
 - **[Tutorial: Industry-Standard GitHub PR Workflow](Tutorial-GitHub-PR-Workflow)** — Learn how PylotOS uses feature branches, Conventional Commits, automated CI, and Squash & Merge PRs.
 - **[Porting a New Board](Porting-a-New-Board)** — Add a new M5Stack or generic ESP32 board with zero driver duplication.
-- **[PylotOS Website & Docs](https://pylotos.github.io/pylotos/)** — Interactive board catalog and searchable documentation deployed via GitHub Pages.
+- **[1-Click Browser Web Flasher](https://pylotos.org/flash/)** — Install PylotOS over USB-C directly from Chrome or Edge onto all 12 M5Stack boards.
+- **[PylotOS Website & Docs](https://pylotos.org/)** — Interactive board catalog and searchable documentation.
 
 ---
 

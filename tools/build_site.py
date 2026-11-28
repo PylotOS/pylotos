@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Static site generator for the PylotOS GitHub Pages website (pylotos.org).
+"""Static site and Web Flasher generator for PylotOS (pylotos.org).
 
 Builds the complete static website from single-source-of-truth repository files
 with zero third-party Python dependencies:
 
 1. Reads all ``boards/*/board.json`` profiles to populate the interactive
-   multi-board compatibility matrix on the landing page.
+   multi-board compatibility matrix on the landing page and Web Flasher.
 2. Converts all ``docs/wiki/*.md`` tutorials into styled, sidebar-navigated,
    searchable HTML documentation pages.
-3. Copies only the required runtime web icons, logo lockup, OpenGraph card,
+3. Generates a zero-CORS browser Web Flasher at ``flash/index.html`` powered by
+   ESP Web Tools (WebSerial) with per-board ``flash/manifests/<board>.json``
+   files and same-origin ``*-full.bin`` firmware images when ``--firmware-dir``
+   is supplied.
+4. Copies only the required runtime web icons, logo lockup, OpenGraph card,
    boot-splash previews, and ``site.webmanifest`` into the output directory
    using relative paths so the site works identically on both
    ``pylotos.github.io/pylotos/`` and ``pylotos.org``.
@@ -17,6 +21,7 @@ with zero third-party Python dependencies:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import re
@@ -32,6 +37,50 @@ WEBSITE_DIR = REPO_ROOT / "website"
 
 REFERENCE_BOARDS = {"m5stack_cardputer_adv", "m5stack_core2"}
 
+CHIP_FAMILY_MAP: dict[str, str] = {
+    "esp32": "ESP32",
+    "esp32s2": "ESP32-S2",
+    "esp32s3": "ESP32-S3",
+    "esp32c3": "ESP32-C3",
+    "esp32c6": "ESP32-C6",
+}
+
+BOARD_BOOT_HINTS: dict[str, str] = {
+    "m5stack_cardputer_adv": (
+        "Slide the power switch OFF, hold the G0 (Boot) button, connect USB-C "
+        "(or turn power ON), wait 1 second, then release G0."
+    ),
+    "m5stack_cardputer": (
+        "Slide the power switch OFF, hold the G0 (Boot) button, connect USB-C "
+        "(or turn power ON), wait 1 second, then release G0."
+    ),
+    "m5stack_cores3": (
+        "Connect USB-C and hold the Reset button for ~2 seconds until the green "
+        "LED turns on to enter ESP32-S3 ROM download mode."
+    ),
+    "m5stack_atoms3": (
+        "Connect USB-C and hold the side Reset button for ~2 seconds until the "
+        "green LED lights to enter ESP32-S3 download mode."
+    ),
+    "m5stack_atoms3r": (
+        "Connect USB-C and hold the side Reset button for ~2 seconds until the "
+        "green LED lights to enter ESP32-S3 download mode."
+    ),
+    "m5stack_dial": (
+        "Connect USB-C and hold the rear Reset/Boot button for ~2 seconds to "
+        "enter ESP32-S3 ROM download mode."
+    ),
+    "m5stack_nanoc6": (
+        "Hold down the front button while plugging the USB-C cable into your "
+        "computer to enter ESP32-C6 ROM download mode."
+    ),
+}
+
+DEFAULT_ESP32_BOOT_HINT = (
+    "Connect via USB-C. Classic ESP32 boards enter download mode automatically "
+    "over the USB-UART bridge (install CP210x / CH9102 drivers if no serial port appears)."
+)
+
 
 @dataclass(frozen=True)
 class BoardRecord:
@@ -46,6 +95,33 @@ class BoardRecord:
     flash_offset: str
     is_reference: bool
 
+    @property
+    def chip_family(self) -> str:
+        """Return the ESP Web Tools ``chipFamily`` identifier for this board."""
+        return CHIP_FAMILY_MAP.get(self.chip.lower(), self.chip.upper())
+
+    @property
+    def flash_offset_int(self) -> int:
+        """Return the integer flash start offset (e.g. ``0`` or ``4096``)."""
+        return int(self.flash_offset, 16)
+
+    @property
+    def boot_hint(self) -> str:
+        """Return hardware-specific USB download mode instructions."""
+        return BOARD_BOOT_HINTS.get(self.board_id, DEFAULT_ESP32_BOOT_HINT)
+
+
+@dataclass(frozen=True)
+class FirmwareAsset:
+    """Staged ``*-full.bin`` firmware image discovered for the Web Flasher."""
+
+    board_id: str
+    version: str
+    filename: str
+    source_path: Path
+    size_bytes: int
+    sha256: str
+
 
 @dataclass(frozen=True)
 class SidebarItem:
@@ -55,6 +131,15 @@ class SidebarItem:
     href: str
     slug: str | None
     external: bool
+
+
+def sha256_file(path: Path) -> str:
+    """Compute the lowercase hex SHA-256 checksum of a file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def load_boards(boards_dir: Path = BOARDS_DIR) -> list[BoardRecord]:
@@ -92,6 +177,68 @@ def load_boards(boards_dir: Path = BOARDS_DIR) -> list[BoardRecord]:
     return records
 
 
+def discover_firmware_bundles(
+    firmware_dir: Path | None,
+    boards: list[BoardRecord],
+) -> tuple[dict[str, FirmwareAsset], str, list[Path]]:
+    """Discover staged ``*-full.bin`` images from a Release or CI artifact folder.
+
+    Supports both flat GitHub Release downloads and nested CI artifact
+    subdirectories (``pylotos-<board>-firmware/*.bin``).
+
+    Args:
+        firmware_dir: Optional directory containing downloaded firmware files.
+        boards: Known board profiles used to match filenames reliably.
+
+    Returns:
+        Tuple of ``(board_id -> FirmwareAsset, release_version, extra_files)``.
+    """
+    if firmware_dir is None or not firmware_dir.is_dir():
+        return {}, "unreleased", []
+
+    release_version = "dev"
+    extra_files: list[Path] = []
+    for meta_name in ("manifest.json", "SHA256SUMS.txt"):
+        matches = sorted(firmware_dir.rglob(meta_name))
+        if matches:
+            extra_files.append(matches[0])
+            if meta_name == "manifest.json":
+                try:
+                    manifest_data = json.loads(matches[0].read_text(encoding="utf-8"))
+                    release_version = str(manifest_data.get("release_version", release_version))
+                except (OSError, json.JSONDecodeError):
+                    pass
+
+    # Match longest board_id first so `m5stack_cardputer_adv` beats `m5stack_cardputer`.
+    sorted_ids = sorted((b.board_id for b in boards), key=len, reverse=True)
+    discovered: dict[str, FirmwareAsset] = {}
+
+    for bin_path in sorted(firmware_dir.rglob("*-full.bin")):
+        fname = bin_path.name
+        matched_id: str | None = None
+        for board_id in sorted_ids:
+            if fname.startswith(f"pylotos-{board_id}-"):
+                matched_id = board_id
+                break
+        if matched_id is None or matched_id in discovered:
+            continue
+
+        version = fname.removeprefix(f"pylotos-{matched_id}-").removesuffix("-full.bin")
+        if release_version == "dev" and version:
+            release_version = version
+
+        discovered[matched_id] = FirmwareAsset(
+            board_id=matched_id,
+            version=version or release_version,
+            filename=fname,
+            source_path=bin_path,
+            size_bytes=bin_path.stat().st_size,
+            sha256=sha256_file(bin_path),
+        )
+
+    return discovered, release_version, extra_files
+
+
 def slugify_heading(text: str) -> str:
     """Create a URL-safe anchor ID from a Markdown heading string."""
     plain = re.sub(r"`([^`]+)`", r"\1", text)
@@ -100,19 +247,10 @@ def slugify_heading(text: str) -> str:
 
 
 def rewrite_doc_href(raw_href: str, known_wiki_slugs: set[str]) -> str:
-    """Rewrite GitHub Wiki and repository-relative links for rendered HTML docs.
-
-    Args:
-        raw_href: Target URL from a Markdown link.
-        known_wiki_slugs: Set of available Wiki page stems (e.g. ``Home``).
-
-    Returns:
-        Resolved URL suitable for a page served from ``docs/<slug>.html``.
-    """
+    """Rewrite GitHub Wiki and repository-relative links for rendered HTML docs."""
     if raw_href.startswith(("http://", "https://", "mailto:", "#")):
         return raw_href
 
-    # Strip optional anchor fragment so we can inspect the base target
     base, _, frag = raw_href.partition("#")
     suffix = f"#{frag}" if frag else ""
 
@@ -127,7 +265,6 @@ def rewrite_doc_href(raw_href: str, known_wiki_slugs: set[str]) -> str:
 
 def render_inline_markdown(text: str, known_wiki_slugs: set[str]) -> str:
     """Render inline Markdown formatting (code, links, bold, italic) to safe HTML."""
-    # Protect inline code spans first so characters inside backticks stay untouched
     code_tokens: list[str] = []
 
     def _stash_code(match: re.Match[str]) -> str:
@@ -138,7 +275,6 @@ def render_inline_markdown(text: str, known_wiki_slugs: set[str]) -> str:
     escaped = re.sub(r"`([^`]+)`", _stash_code, text)
     escaped = html.escape(escaped, quote=False)
 
-    # Links: [label](url)
     def _replace_link(match: re.Match[str]) -> str:
         label = match.group(1)
         href = rewrite_doc_href(match.group(2).strip(), known_wiki_slugs)
@@ -155,19 +291,7 @@ def render_inline_markdown(text: str, known_wiki_slugs: set[str]) -> str:
 
 
 def markdown_to_html(md_text: str, known_wiki_slugs: set[str]) -> str:
-    """Convert GitHub-Flavored Markdown documentation into clean semantic HTML.
-
-    Supports headings, fenced code blocks, tables, blockquotes (including
-    GitHub ``[!NOTE]`` / ``[!TIP]`` / ``[!WARNING]`` alerts), bullet/ordered
-    lists, horizontal rules, and inline formatting.
-
-    Args:
-        md_text: Raw Markdown text.
-        known_wiki_slugs: Set of Wiki page stems for internal link rewriting.
-
-    Returns:
-        Rendered HTML fragment.
-    """
+    """Convert GitHub-Flavored Markdown documentation into clean semantic HTML."""
     lines = md_text.splitlines()
     out: list[str] = []
     i = 0
@@ -181,7 +305,6 @@ def markdown_to_html(md_text: str, known_wiki_slugs: set[str]) -> str:
             i += 1
             continue
 
-        # Fenced code block
         if stripped.startswith("```"):
             lang = stripped[3:].strip()
             code_lines: list[str] = []
@@ -189,18 +312,16 @@ def markdown_to_html(md_text: str, known_wiki_slugs: set[str]) -> str:
             while i < total and not lines[i].strip().startswith("```"):
                 code_lines.append(lines[i])
                 i += 1
-            i += 1  # consume closing fence
+            i += 1
             cls = f' class="language-{html.escape(lang, quote=True)}"' if lang else ""
             out.append(f"<pre><code{cls}>{html.escape(chr(10).join(code_lines))}</code></pre>")
             continue
 
-        # Horizontal rule
         if re.fullmatch(r"[-*_]{3,}", stripped):
             out.append("<hr>")
             i += 1
             continue
 
-        # Heading
         heading_match = re.match(r"^(#{1,4})\s+(.*)$", stripped)
         if heading_match:
             level = len(heading_match.group(1))
@@ -211,7 +332,6 @@ def markdown_to_html(md_text: str, known_wiki_slugs: set[str]) -> str:
             i += 1
             continue
 
-        # Blockquote / GitHub Alert
         if stripped.startswith(">"):
             quote_lines: list[str] = []
             while i < total and lines[i].strip().startswith(">"):
@@ -229,10 +349,9 @@ def markdown_to_html(md_text: str, known_wiki_slugs: set[str]) -> str:
             out.append(f"<blockquote{alert_cls}><p>{body}</p></blockquote>")
             continue
 
-        # Markdown Table
         if "|" in stripped and i + 1 < total and re.match(r"^\|?[\s:-]+\|", lines[i + 1].strip()):
             header_cells = [c.strip() for c in stripped.strip("|").split("|")]
-            i += 2  # skip header + separator line
+            i += 2
             rows: list[list[str]] = []
             while i < total and "|" in lines[i].strip() and lines[i].strip():
                 rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
@@ -253,7 +372,6 @@ def markdown_to_html(md_text: str, known_wiki_slugs: set[str]) -> str:
             )
             continue
 
-        # Unordered list
         if re.match(r"^[-*]\s+", stripped):
             items: list[str] = []
             while i < total and re.match(r"^[-*]\s+", lines[i].strip()):
@@ -263,7 +381,6 @@ def markdown_to_html(md_text: str, known_wiki_slugs: set[str]) -> str:
             out.append(f"<ul>{''.join(items)}</ul>")
             continue
 
-        # Ordered list
         if re.match(r"^\d+\.\s+", stripped):
             items = []
             while i < total and re.match(r"^\d+\.\s+", lines[i].strip()):
@@ -273,7 +390,6 @@ def markdown_to_html(md_text: str, known_wiki_slugs: set[str]) -> str:
             out.append(f"<ol>{''.join(items)}</ol>")
             continue
 
-        # Paragraph (collect consecutive plain lines)
         para_lines: list[str] = []
         while i < total:
             cur = lines[i].strip()
@@ -309,7 +425,10 @@ def parse_sidebar(sidebar_path: Path, known_wiki_slugs: set[str]) -> list[tuple[
         link_match = re.match(r"^[-*]\s+\[([^\]]+)\]\(([^)]+)\)", line)
         if link_match:
             label, target = link_match.group(1), link_match.group(2).strip()
-            if "pylotos.github.io/pylotos" in target or target.endswith("BRAND.md"):
+            if any(
+                skip in target
+                for skip in ("pylotos.github.io/pylotos", "pylotos.org", "BRAND.md")
+            ):
                 continue
             external = target.startswith(("http://", "https://"))
             href = target if external else rewrite_doc_href(target, known_wiki_slugs)
@@ -321,7 +440,7 @@ def parse_sidebar(sidebar_path: Path, known_wiki_slugs: set[str]) -> list[tuple[
     return groups
 
 
-def render_head(title: str, description: str, root_prefix: str) -> str:
+def render_head(title: str, description: str, root_prefix: str, extra_head: str = "") -> str:
     """Render shared HTML ``<head>`` tags with favicons, OpenGraph metadata, and styles."""
     return f"""<!doctype html>
 <html lang="en">
@@ -340,13 +459,14 @@ def render_head(title: str, description: str, root_prefix: str) -> str:
   <link rel="icon" href="{root_prefix}favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="{root_prefix}apple-touch-icon.png">
   <link rel="manifest" href="{root_prefix}site.webmanifest">
-  <link rel="stylesheet" href="{root_prefix}style.css">
+  <link rel="stylesheet" href="{root_prefix}style.css">{extra_head}
 </head>"""
 
 
 def render_navbar(root_prefix: str, active_nav: str) -> str:
     """Render the shared top navigation bar."""
     docs_cls = ' class="active"' if active_nav == "docs" else ""
+    flash_cls = ' class="active"' if active_nav == "flash" else ""
     return f"""<header class="site-header">
   <div class="nav-inner">
     <a class="brand-link" href="{root_prefix}index.html" aria-label="PylotOS Home">
@@ -355,6 +475,7 @@ def render_navbar(root_prefix: str, active_nav: str) -> str:
     <nav class="nav-links" aria-label="Primary Navigation">
       <a href="{root_prefix}index.html#features">Architecture</a>
       <a href="{root_prefix}index.html#boards">Boards</a>
+      <a href="{root_prefix}flash/index.html"{flash_cls}>Web Flasher</a>
       <a href="{root_prefix}docs/Home.html"{docs_cls}>Docs &amp; Tutorials</a>
       <a class="btn btn-secondary btn-sm" href="https://github.com/PylotOS/pylotos" target="_blank" rel="noopener noreferrer">GitHub</a>
     </nav>
@@ -371,6 +492,7 @@ def render_footer(root_prefix: str) -> str:
         <strong>PylotOS</strong> &mdash; Open-source ESP32 MicroPython OS &amp; Dual-OTA Kernel (MIT License).
       </div>
       <div class="nav-links">
+        <a href="{root_prefix}flash/index.html">Web Flasher</a>
         <a href="{root_prefix}docs/Getting-Started.html">Getting Started</a>
         <a href="{root_prefix}docs/Supported-Boards.html">Supported Boards</a>
         <a href="{root_prefix}docs/Porting-a-New-Board.html">Port a Board</a>
@@ -392,11 +514,11 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
         psram_str = f"{board.psram_mib} MiB" if board.psram_mib else "—"
         ref_html = '<span class="ref-badge">Reference</span>' if board.is_reference else ""
         guide_link = (
-            '<a href="./docs/Tutorial-First-Flash-Cardputer-ADV.html">Flash Guide &rarr;</a>'
+            "./docs/Tutorial-First-Flash-Cardputer-ADV.html"
             if board.board_id == "m5stack_cardputer_adv"
-            else '<a href="./docs/Tutorial-First-Flash-Core2.html">Flash Guide &rarr;</a>'
+            else "./docs/Tutorial-First-Flash-Core2.html"
             if board.board_id == "m5stack_core2"
-            else '<a href="./docs/Supported-Boards.html">Board Spec &rarr;</a>'
+            else "./docs/Supported-Boards.html"
         )
         rows_html.append(
             f'<tr data-chip="{html.escape(board.chip)}">'
@@ -405,7 +527,8 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
             f'<td><span class="chip-tag {chip_cls}">{html.escape(board.chip.upper())}</span></td>'
             f"<td>{board.flash_mib} MiB / {psram_str}</td>"
             f"<td><code>{html.escape(board.flash_offset)}</code></td>"
-            f"<td>{guide_link}</td>"
+            f'<td><a href="./flash/index.html?board={html.escape(board.board_id)}">Flash &rarr;</a>'
+            f' &middot; <a href="{guide_link}">Guide</a></td>'
             "</tr>"
         )
 
@@ -415,7 +538,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
 
     head = render_head(
         "PylotOS — Modular ESP32 MicroPython OS & Dual-OTA Kernel",
-        "Open-source multi-board ESP32 MicroPython OS featuring a pure-C modular HAL, GitHub Releases Dual-OTA with rollback, and a cloud-free LAN dev bridge.",
+        "Open-source multi-board ESP32 MicroPython OS featuring a pure-C modular HAL, 1-click WebSerial Flasher, GitHub Releases Dual-OTA with rollback, and a cloud-free LAN dev bridge.",
         "./",
     )
     navbar = render_navbar("./", "home")
@@ -436,14 +559,14 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
           <strong>PylotOS</strong> separates time-critical hardware drivers and anti-brick Dual-OTA firmware updates into a reusable pure-C HAL while giving you an effortless Python runtime across <strong>{len(boards)} M5Stack &amp; ESP32 boards</strong>.
         </p>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="./docs/Getting-Started.html">Get Started &rarr;</a>
+          <a class="btn btn-primary" href="./flash/index.html">&#9889; Web Flasher &rarr;</a>
           <a class="btn btn-gold" href="./docs/Tutorial-First-Flash-Cardputer-ADV.html">Cardputer ADV Guide</a>
-          <a class="btn btn-secondary" href="./docs/Tutorial-First-Flash-Core2.html">Core2 Guide</a>
+          <a class="btn btn-secondary" href="./docs/Getting-Started.html">Get Started</a>
         </div>
         <div class="hero-stats">
           <span class="stat-pill"><strong>{len(boards)}</strong> CI-Verified Boards</span>
           <span class="stat-pill"><strong>ESP32 / S3 / C6</strong> Architectures</span>
-          <span class="stat-pill"><strong>Zero</strong> Cloud Lock-In</span>
+          <span class="stat-pill"><strong>1-Click</strong> Browser WebSerial</span>
         </div>
       </div>
 
@@ -461,7 +584,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
           <pre><span class="t-comment"># Clone &amp; build for Cardputer ADV or Core2</span>
 <span class="t-prompt">$</span> <span class="t-cmd">git clone --recursive</span> https://github.com/PylotOS/pylotos.git
 <span class="t-prompt">$</span> <span class="t-cmd">python3 tools/build.py</span> --board m5stack_cardputer_adv
-<span class="t-comment"># Outputs: *-full.bin (USB 0x0) + *-ota.bin (Dual-OTA)</span></pre>
+<span class="t-comment"># Or install in 1 click at https://pylotos.org/flash/</span></pre>
         </div>
       </div>
     </div>
@@ -495,7 +618,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
         <article class="card">
           <span class="card-badge gold">Open Source First</span>
           <h3>Docs-as-Code &amp; CI Matrix</h3>
-          <p>Every Pull Request builds all {len(boards)} board targets in parallel on ESP-IDF v5.5.2, runs host pytest suites, and automatically syncs tutorials to Wiki and Pages.</p>
+          <p>Every Pull Request builds all {len(boards)} board targets in parallel on ESP-IDF v5.5.2, runs host pytest suites, and automatically deploys the Web Flasher and docs.</p>
         </article>
       </div>
     </div>
@@ -507,7 +630,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
         <span class="eyebrow">Hardware Portfolio</span>
         <h2 class="section-title">Supported Boards ({len(boards)} CI-Verified Profiles)</h2>
         <p class="section-lead">
-          Generated automatically from <code>boards/*/board.json</code>. Filter by Espressif SoC family:
+          Generated automatically from <code>boards/*/board.json</code>. Filter by Espressif SoC family or jump straight to the Web Flasher:
         </p>
       </div>
 
@@ -527,7 +650,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
               <th>SoC</th>
               <th>Flash / PSRAM</th>
               <th>USB Offset</th>
-              <th>Documentation</th>
+              <th>Install / Docs</th>
             </tr>
           </thead>
           <tbody>
@@ -542,13 +665,13 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
     <div class="container">
       <div class="flasher-panel">
         <div>
-          <span class="eyebrow">Roadmap · Phase 5</span>
-          <h2 class="section-title" style="margin-top: 12px;">Zero-Touch Web Flasher &amp; Embedded Boot Splashes</h2>
+          <span class="eyebrow">Live · WebSerial Installer</span>
+          <h2 class="section-title" style="margin-top: 12px;">1-Click Browser Web Flasher for All {len(boards)} Boards</h2>
           <p class="section-lead" style="margin-bottom: 22px;">
-            Soon you will be able to flash any supported M5Stack board directly from Chrome/Edge via WebSerial at <code>flash.pylotos.org</code> with client-side NVS Wi-Fi provisioning. Today you can already flash our CI binaries over USB-C in 60 seconds.
+            Flash PylotOS directly from Chrome or Edge over USB-C — no Python, no <code>esptool</code>, and no toolchain setup required. Includes a built-in browser Serial Console to verify the MicroPython REPL immediately after boot.
           </p>
           <div class="hero-actions" style="margin-bottom: 0;">
-            <a class="btn btn-primary" href="./docs/Home.html">Browse Full Tutorials</a>
+            <a class="btn btn-primary" href="./flash/index.html">&#9889; Open Web Flasher &rarr;</a>
             <a class="btn btn-secondary" href="./docs/Porting-a-New-Board.html">Port a New Board</a>
           </div>
         </div>
@@ -588,6 +711,375 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
 </body>
 </html>
 """
+
+
+def write_web_flasher(
+    output_dir: Path,
+    boards: list[BoardRecord],
+    firmware_assets: dict[str, FirmwareAsset],
+    release_version: str,
+    extra_files: list[Path],
+) -> int:
+    """Generate the browser Web Flasher (``flash/index.html``) and ESP Web Tools manifests.
+
+    Copies each discovered ``*-full.bin`` image into ``flash/firmware/`` for
+    zero-CORS same-origin WebSerial flashing and writes one ESP Web Tools
+    manifest per available board under ``flash/manifests/<board_id>.json``.
+
+    Args:
+        output_dir: Root site output directory.
+        boards: All board profiles loaded from ``boards/*/board.json``.
+        firmware_assets: Mapping of ``board_id`` to staged ``FirmwareAsset``.
+        release_version: Version string shown in the Web Flasher UI.
+        extra_files: Optional ``manifest.json`` / ``SHA256SUMS.txt`` files to copy.
+
+    Returns:
+        Count of generated ESP Web Tools board manifests.
+    """
+    flash_dir = output_dir / "flash"
+    manifests_dir = flash_dir / "manifests"
+    firmware_out = flash_dir / "firmware"
+    manifests_dir.mkdir(parents=True, exist_ok=True)
+    firmware_out.mkdir(parents=True, exist_ok=True)
+
+    for extra in extra_files:
+        shutil.copy2(extra, firmware_out / extra.name)
+
+    manifest_count = 0
+    catalog_entries: list[dict[str, object]] = []
+    board_cards_html: list[str] = []
+
+    for idx, board in enumerate(boards):
+        fw = firmware_assets.get(board.board_id)
+        manifest_rel: str | None = None
+        bin_rel: str | None = None
+
+        if fw is not None:
+            shutil.copy2(fw.source_path, firmware_out / fw.filename)
+            esp_manifest = {
+                "name": f"PylotOS ({board.name})",
+                "version": fw.version,
+                "new_install_prompt_erase": True,
+                "builds": [
+                    {
+                        "chipFamily": board.chip_family,
+                        "parts": [
+                            {
+                                "path": f"../firmware/{fw.filename}",
+                                "offset": board.flash_offset_int,
+                            }
+                        ],
+                    }
+                ],
+            }
+            (manifests_dir / f"{board.board_id}.json").write_text(
+                json.dumps(esp_manifest, indent=2) + "\n", encoding="utf-8"
+            )
+            manifest_rel = f"./manifests/{board.board_id}.json"
+            bin_rel = f"./firmware/{fw.filename}"
+            manifest_count += 1
+
+        guide_rel = (
+            "../docs/Tutorial-First-Flash-Cardputer-ADV.html"
+            if board.board_id == "m5stack_cardputer_adv"
+            else "../docs/Tutorial-First-Flash-Core2.html"
+            if board.board_id == "m5stack_core2"
+            else "../docs/Supported-Boards.html"
+        )
+
+        entry = {
+            "board_id": board.board_id,
+            "name": board.name,
+            "chip": board.chip,
+            "chip_family": board.chip_family,
+            "flash_mib": board.flash_mib,
+            "psram_mib": board.psram_mib,
+            "flash_offset": board.flash_offset,
+            "boot_hint": board.boot_hint,
+            "guide_href": guide_rel,
+            "ready": fw is not None,
+            "version": fw.version if fw is not None else release_version,
+            "filename": fw.filename if fw is not None else f"pylotos-{board.board_id}-full.bin",
+            "size_bytes": fw.size_bytes if fw is not None else 0,
+            "sha256": fw.sha256 if fw is not None else "",
+            "manifest": manifest_rel,
+            "download": bin_rel,
+        }
+        catalog_entries.append(entry)
+
+        selected_cls = " selected" if idx == 0 else ""
+        chip_cls = f"chip-{board.chip}"
+        psram_lbl = f"{board.psram_mib}M PSRAM" if board.psram_mib else "No PSRAM"
+        status_cls = "status-dot" if fw is not None else "status-dot offline"
+        status_txt = "Ready" if fw is not None else "CI Only"
+        ref_badge = '<span class="ref-badge">Ref</span>' if board.is_reference else ""
+
+        board_cards_html.append(
+            f'<button type="button" class="board-card{selected_cls}" '
+            f'data-board="{html.escape(board.board_id)}" data-chip="{html.escape(board.chip)}">'
+            f'<div class="board-card-top">'
+            f'<span class="chip-tag {chip_cls}">{html.escape(board.chip_family)}</span>'
+            f'<span class="{status_cls}">{status_txt}</span>'
+            f"</div>"
+            f'<div class="board-card-title">{html.escape(board.name)}{ref_badge}</div>'
+            f'<div class="board-card-meta">{board.flash_mib} MiB Flash &middot; {psram_lbl} &middot; {html.escape(board.flash_offset)}</div>'
+            f"</button>"
+        )
+
+    (flash_dir / "catalog.json").write_text(
+        json.dumps(
+            {
+                "release_version": release_version,
+                "staged_boards": manifest_count,
+                "boards": catalog_entries,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    s3_count = sum(1 for b in boards if b.chip == "esp32s3")
+    esp32_count = sum(1 for b in boards if b.chip == "esp32")
+    c6_count = sum(1 for b in boards if b.chip == "esp32c6")
+
+    default_entry = catalog_entries[0]
+    default_manifest_attr = (
+        f' manifest="{html.escape(str(default_entry["manifest"]), quote=True)}"'
+        if default_entry["manifest"]
+        else ""
+    )
+
+    esp_script = (
+        '\n  <script type="module" '
+        'src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>'
+    )
+    head = render_head(
+        "PylotOS Web Flasher — 1-Click USB Installer for ESP32 & M5Stack",
+        "Flash PylotOS directly from Chrome or Edge over USB-C onto 12 M5Stack ESP32, ESP32-S3, and ESP32-C6 boards with built-in MicroPython REPL console.",
+        "../",
+        extra_head=esp_script,
+    )
+    navbar = render_navbar("../", "flash")
+    footer = render_footer("../")
+
+    catalog_json_safe = json.dumps(catalog_entries).replace("</", "<\\/")
+    version_pill = (
+        f"Firmware Build: {html.escape(release_version)} ({manifest_count}/{len(boards)} ready)"
+        if manifest_count
+        else "Local Preview Mode (stage binaries via --firmware-dir)"
+    )
+
+    flash_html = f"""{head}
+<body>
+{navbar}
+
+<main>
+  <section class="flasher-hero">
+    <div class="container">
+      <span class="eyebrow">&#9889; WebSerial Installer &middot; {version_pill}</span>
+      <h1>PylotOS Web Flasher</h1>
+      <p class="section-lead">
+        Install PylotOS on your M5Stack or ESP32 board directly from <strong>Chrome</strong> or <strong>Edge</strong> over USB-C — zero Python or <code>esptool</code> setup required.
+      </p>
+      <div class="browser-warning" id="browser-warning">
+        <strong>WebSerial not detected in this browser.</strong> Please open <code>https://pylotos.org/flash/</code> in desktop <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Opera</strong> — or download the <code>*-full.bin</code> file below and flash with <code>esptool</code>.
+      </div>
+    </div>
+  </section>
+
+  <section class="container">
+    <div class="flasher-layout">
+      <div>
+        <div class="filter-bar" role="group" aria-label="Filter flasher boards by SoC">
+          <button class="filter-btn active" type="button" data-filter="all">All ({len(boards)})</button>
+          <button class="filter-btn" type="button" data-filter="esp32s3">ESP32-S3 ({s3_count})</button>
+          <button class="filter-btn" type="button" data-filter="esp32">ESP32 ({esp32_count})</button>
+          <button class="filter-btn" type="button" data-filter="esp32c6">ESP32-C6 ({c6_count})</button>
+        </div>
+
+        <div class="board-picker-grid" id="board-picker">
+          {"".join(board_cards_html)}
+        </div>
+      </div>
+
+      <aside class="flash-station" aria-live="polite">
+        <span class="eyebrow" id="sel-chip-badge">{html.escape(str(default_entry["chip_family"]))}</span>
+        <h2 id="sel-name">{html.escape(str(default_entry["name"]))}</h2>
+        <div class="board-card-meta" id="sel-board-id"><code>{html.escape(str(default_entry["board_id"]))}</code></div>
+
+        <div class="spec-grid">
+          <div class="spec-box">
+            <span>Version</span>
+            <strong id="sel-version">{html.escape(str(default_entry["version"]))}</strong>
+          </div>
+          <div class="spec-box">
+            <span>Flash Offset</span>
+            <strong id="sel-offset">{html.escape(str(default_entry["flash_offset"]))}</strong>
+          </div>
+          <div class="spec-box">
+            <span>Memory</span>
+            <strong id="sel-memory">{default_entry["flash_mib"]} MiB / {f'{default_entry["psram_mib"]} MiB PSRAM' if default_entry["psram_mib"] else 'No PSRAM'}</strong>
+          </div>
+          <div class="spec-box">
+            <span>Image Size</span>
+            <strong id="sel-size">{f'{int(default_entry["size_bytes"]) / 1048576:.2f} MiB' if default_entry["size_bytes"] else 'Not staged'}</strong>
+          </div>
+        </div>
+
+        <div class="boot-hint">
+          <strong>Download Mode Tip:</strong>
+          <span id="sel-boot-hint">{html.escape(str(default_entry["boot_hint"]))}</span>
+        </div>
+
+        <div class="flash-cta-wrap">
+          <esp-web-install-button id="install-btn"{default_manifest_attr}>
+            <button slot="activate" class="btn btn-primary btn-flash-lg" id="activate-btn" type="button">
+              &#9889; Connect &amp; Flash PylotOS
+            </button>
+            <span slot="unsupported" class="btn btn-secondary btn-flash-lg">
+              Open in Chrome or Edge for 1-Click USB Flash
+            </span>
+            <span slot="not-allowed" class="btn btn-secondary btn-flash-lg">
+              WebSerial requires HTTPS (https://pylotos.org/flash/)
+            </span>
+          </esp-web-install-button>
+
+          <div id="not-staged-msg" style="display:none;font-size:0.86rem;color:#fbbf24;">
+            This preview was built without staged binaries. Download from <a href="https://github.com/PylotOS/pylotos/actions" target="_blank" rel="noopener noreferrer">GitHub Actions</a>.
+          </div>
+
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <a id="sel-download" class="btn btn-secondary btn-sm" style="flex:1;" href="{html.escape(str(default_entry["download"] or 'https://github.com/PylotOS/pylotos/actions'))}">
+              Download *-full.bin
+            </a>
+            <a id="sel-guide" class="btn btn-gold btn-sm" style="flex:1;" href="{html.escape(str(default_entry["guide_href"]))}">
+              Board Tutorial &rarr;
+            </a>
+          </div>
+        </div>
+
+        <div style="font-size:0.78rem;color:var(--pylot-muted);">
+          <div>SHA-256: <code id="sel-sha">{html.escape(str(default_entry["sha256"])[:24] + '…' if default_entry["sha256"] else 'available in CI / Release')}</code></div>
+          <pre class="cli-box" id="sel-cli">esptool --chip {html.escape(str(default_entry["chip"]))} erase_flash
+esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escape(str(default_entry["flash_offset"]))} {html.escape(str(default_entry["filename"]))}</pre>
+        </div>
+      </aside>
+    </div>
+
+    <section style="padding-bottom: 64px;">
+      <h2 class="section-title" style="font-size: 1.55rem;">After Flashing: Verify in MicroPython REPL</h2>
+      <div class="step-list">
+        <div class="step-card">
+          <span class="step-num">1</span>
+          <h3 style="margin:0 0 6px;color:var(--pylot-white);font-size:1.05rem;">Erase &amp; Install</h3>
+          <p style="margin:0;font-size:0.9rem;color:var(--pylot-muted);">When switching from UIFlow or Arduino, tick <strong>Erase device</strong> in the installer dialog so the Dual-OTA partition table starts cleanly.</p>
+        </div>
+        <div class="step-card">
+          <span class="step-num">2</span>
+          <h3 style="margin:0 0 6px;color:var(--pylot-white);font-size:1.05rem;">Reboot into PylotOS</h3>
+          <p style="margin:0;font-size:0.9rem;color:var(--pylot-muted);">Toggle power or press Reset. On ESP32-S3 (Cardputer ADV), USB switches from ROM bootloader to native MicroPython USB-CDC.</p>
+        </div>
+        <div class="step-card">
+          <span class="step-num">3</span>
+          <h3 style="margin:0 0 6px;color:var(--pylot-white);font-size:1.05rem;">Inspect Hardware &amp; OTA</h3>
+          <p style="margin:0;font-size:0.9rem;color:var(--pylot-muted);">Open <strong>Logs &amp; Console</strong> (or <code>mpremote repl</code>) and run <code>import pylot; print(pylot.describe())</code>.</p>
+        </div>
+      </div>
+    </section>
+  </section>
+</main>
+
+{footer}
+
+<script>
+(() => {{
+  const catalog = {catalog_json_safe};
+  const byId = Object.fromEntries(catalog.map((b) => [b.board_id, b]));
+  const cards = document.querySelectorAll('.board-card');
+  const filterBtns = document.querySelectorAll('.filter-btn');
+  const installBtn = document.getElementById('install-btn');
+  const notStaged = document.getElementById('not-staged-msg');
+
+  if (!('serial' in navigator)) {{
+    const warn = document.getElementById('browser-warning');
+    if (warn) warn.style.display = 'block';
+  }}
+
+  function selectBoard(boardId, pushUrl) {{
+    const entry = byId[boardId] || catalog[0];
+    if (!entry) return;
+
+    cards.forEach((card) => {{
+      card.classList.toggle('selected', card.dataset.board === entry.board_id);
+    }});
+
+    document.getElementById('sel-chip-badge').textContent = entry.chip_family;
+    document.getElementById('sel-name').textContent = entry.name;
+    document.getElementById('sel-board-id').innerHTML = '<code>' + entry.board_id + '</code>';
+    document.getElementById('sel-version').textContent = entry.version;
+    document.getElementById('sel-offset').textContent = entry.flash_offset;
+    document.getElementById('sel-memory').textContent =
+      entry.flash_mib + ' MiB / ' + (entry.psram_mib ? entry.psram_mib + ' MiB PSRAM' : 'No PSRAM');
+    document.getElementById('sel-size').textContent =
+      entry.size_bytes ? (entry.size_bytes / 1048576).toFixed(2) + ' MiB' : 'Not staged';
+    document.getElementById('sel-boot-hint').textContent = entry.boot_hint;
+    document.getElementById('sel-guide').href = entry.guide_href;
+    document.getElementById('sel-sha').textContent =
+      entry.sha256 ? entry.sha256.slice(0, 24) + '…' : 'available in CI / Release';
+    document.getElementById('sel-cli').textContent =
+      'esptool --chip ' + entry.chip + ' erase_flash\\n' +
+      'esptool --chip ' + entry.chip + ' write_flash ' + entry.flash_offset + ' ' + entry.filename;
+
+    const dl = document.getElementById('sel-download');
+    if (entry.ready && entry.manifest) {{
+      installBtn.setAttribute('manifest', entry.manifest);
+      installBtn.style.display = 'block';
+      notStaged.style.display = 'none';
+      dl.href = entry.download;
+      dl.setAttribute('download', entry.filename);
+      dl.setAttribute('title', entry.filename);
+      dl.textContent = 'Download *-full.bin';
+    }} else {{
+      installBtn.removeAttribute('manifest');
+      installBtn.style.display = 'none';
+      notStaged.style.display = 'block';
+      dl.href = 'https://github.com/PylotOS/pylotos/actions';
+      dl.removeAttribute('download');
+      dl.textContent = 'Download from Actions';
+    }}
+
+    if (pushUrl) {{
+      const url = new URL(window.location.href);
+      url.searchParams.set('board', entry.board_id);
+      window.history.replaceState(null, '', url.toString());
+    }}
+  }}
+
+  cards.forEach((card) => {{
+    card.addEventListener('click', () => selectBoard(card.dataset.board, true));
+  }});
+
+  filterBtns.forEach((btn) => {{
+    btn.addEventListener('click', () => {{
+      filterBtns.forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      const chip = btn.dataset.filter;
+      cards.forEach((card) => {{
+        card.style.display = (chip === 'all' || card.dataset.chip === chip) ? '' : 'none';
+      }});
+    }});
+  }});
+
+  const initial = new URLSearchParams(window.location.search).get('board');
+  selectBoard(initial && byId[initial] ? initial : catalog[0].board_id, false);
+}})();
+</script>
+</body>
+</html>
+"""
+    (flash_dir / "index.html").write_text(flash_html, encoding="utf-8")
+    return manifest_count
 
 
 def build_doc_page(
@@ -662,14 +1154,16 @@ def extract_markdown_title(md_text: str, fallback: str) -> str:
     return fallback.replace("-", " ")
 
 
-def build_site(output_dir: Path) -> dict[str, int]:
-    """Build the complete static PylotOS website into ``output_dir``.
+def build_site(output_dir: Path, firmware_dir: Path | None = None) -> dict[str, int]:
+    """Build the complete static PylotOS website and Web Flasher into ``output_dir``.
 
     Args:
         output_dir: Destination directory for the static site artifacts.
+        firmware_dir: Optional folder of downloaded ``*-full.bin`` images for
+            the zero-CORS Web Flasher under ``flash/``.
 
     Returns:
-        Summary dictionary with counts of rendered boards and documentation pages.
+        Summary dictionary with counts of rendered boards, docs, and flasher manifests.
     """
     if output_dir.exists():
         shutil.rmtree(output_dir)
@@ -678,7 +1172,6 @@ def build_site(output_dir: Path) -> dict[str, int]:
     docs_out.mkdir(parents=True, exist_ok=True)
     brand_out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy only runtime website assets (keep full Brand Kit private to repo docs/)
     web_brand_assets = (
         "pylotos-mark.svg",
         "pylotos-lockup-dark.svg",
@@ -717,11 +1210,14 @@ def build_site(output_dir: Path) -> dict[str, int]:
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
 
-    # 2. Build Landing Page from boards/*/board.json
     boards = load_boards(BOARDS_DIR)
     (output_dir / "index.html").write_text(build_landing_page(boards), encoding="utf-8")
 
-    # 3. Build Documentation Pages from docs/wiki/*.md
+    firmware_assets, release_version, extra_files = discover_firmware_bundles(firmware_dir, boards)
+    flasher_count = write_web_flasher(
+        output_dir, boards, firmware_assets, release_version, extra_files
+    )
+
     wiki_files = sorted(p for p in WIKI_DIR.glob("*.md") if not p.name.startswith("_"))
     known_slugs = {p.stem for p in wiki_files}
     sidebar_groups = parse_sidebar(WIKI_DIR / "_Sidebar.md", known_slugs)
@@ -735,7 +1231,6 @@ def build_site(output_dir: Path) -> dict[str, int]:
         (docs_out / f"{md_path.stem}.html").write_text(page_html, encoding="utf-8")
         doc_count += 1
 
-    # Convenience /docs/index.html redirecting to Home.html
     (docs_out / "index.html").write_text(
         '<!doctype html><meta charset="utf-8">'
         '<meta http-equiv="refresh" content="0; url=./Home.html">'
@@ -743,23 +1238,35 @@ def build_site(output_dir: Path) -> dict[str, int]:
         encoding="utf-8",
     )
 
-    return {"boards": len(boards), "docs": doc_count}
+    return {"boards": len(boards), "docs": doc_count, "flasher_manifests": flasher_count}
 
 
 def main() -> int:
-    """CLI entrypoint for building the PylotOS static site."""
-    parser = argparse.ArgumentParser(description="Build the PylotOS GitHub Pages static site.")
+    """CLI entrypoint for building the PylotOS static site and Web Flasher."""
+    parser = argparse.ArgumentParser(
+        description="Build the PylotOS GitHub Pages static site and Web Flasher."
+    )
     parser.add_argument(
         "--out",
         type=Path,
         default=REPO_ROOT / "_site",
         help="Destination directory for generated HTML/CSS/asset files (default: _site).",
     )
+    parser.add_argument(
+        "--firmware-dir",
+        type=Path,
+        default=None,
+        help="Optional directory of downloaded *-full.bin images for the Web Flasher.",
+    )
     args = parser.parse_args()
-    summary = build_site(args.out.resolve())
+    summary = build_site(
+        args.out.resolve(),
+        firmware_dir=args.firmware_dir.resolve() if args.firmware_dir else None,
+    )
     print(
         f"Built PylotOS site in {args.out}: "
-        f"{summary['boards']} boards, {summary['docs']} documentation pages."
+        f"{summary['boards']} boards, {summary['docs']} docs, "
+        f"{summary['flasher_manifests']} Web Flasher manifests."
     )
     return 0
 

@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (e.g. v0.1.0-alpha.1)"
+        required: true
+        type: string
+      channel:
+        description: "OTA release channel (stable, beta, dev)"
+        required: true
+        default: "beta"
+        type: choice
+        options:
+          - stable
+          - beta
+          - dev
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.version }}"
+            CHANNEL="${{ inputs.channel }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "$TAG" == *-* ]]; then
+              CHANNEL="beta"
+            else
+              CHANNEL="stable"
+            fi
+          fi
+          VER="${TAG#v}"
+          PRERELEASE="false"
+          if [[ "$VER" == *-* ]] || [ "$CHANNEL" != "stable" ]; then
+            PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+  build-firmware:
+    name: Build Release (${{ matrix.board }})
+    runs-on: ubuntu-latest
+    needs: prepare
+    container:
+      image: espressif/idf:v5.5.2
+    strategy:
+      fail-fast: false
+      matrix:
+        board:
+          - m5stack_core2
+          - m5stack_cardputer_adv
+          - m5stack_cardputer
+          - m5stack_cores3
+          - m5stack_core_basic
+          - m5stack_fire
+          - m5stack_stickc_plus2
+          - m5stack_atoms3
+          - m5stack_atoms3r
+          - m5stack_atom_lite
+          - m5stack_dial
+          - m5stack_nanoc6
+    steps:
+      - name: Configure git safe directories
+        run: git config --global --add safe.directory "*"
+
+      - name: Checkout repository with MicroPython submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Initialize required MicroPython ESP32 submodules
+        run: |
+          cd micropython
+          git submodule update --init --depth 1 lib/berkeley-db-1.xx lib/micropython-lib
+
+      - name: Build PylotOS release firmware for ${{ matrix.board }}
+        run: |
+          . /opt/esp/idf/export.sh
+          python3 tools/build.py --board ${{ matrix.board }} --version "${{ needs.prepare.outputs.version }}"
+
+      - name: Upload board release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.board }}
+          path: |
+            dist/${{ matrix.board }}/*.bin
+            dist/${{ matrix.board }}/artifact.json
+          retention-days: 7
+
+  publish:
+    name: Publish Multi-Board GitHub Release
+    runs-on: ubuntu-latest
+    needs: [prepare, build-firmware]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all board release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: false
+
+      - name: Generate unified manifest.json and SHA256SUMS.txt
+        run: |
+          python3 tools/gen_manifest.py \
+            --dist-dir dist \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --channel "${{ needs.prepare.outputs.channel }}"
+          mkdir -p release_assets
+          find dist -type f -name '*.bin' -exec cp {} release_assets/ \;
+          cp dist/manifest.json dist/SHA256SUMS.txt release_assets/
+          ls -lh release_assets/
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          PRERELEASE_FLAG=""
+          if [ "${{ needs.prepare.outputs.prerelease }}" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          NOTES="Multi-board **PylotOS ${TAG}** release built with ESP-IDF v5.5.2 and MicroPython v1.29.0.
+
+          - **1-Click Browser Web Flasher:** https://pylotos.org/flash/
+          - **Full USB images (`*-full.bin`):** Flash at \`0x0\` (ESP32-S3 / ESP32-C6) or \`0x1000\` (ESP32).
+          - **OTA app images (`*-ota.bin`):** Indexed in \`manifest.json\` with SHA-256 checksums in \`SHA256SUMS.txt\`."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" release_assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "PylotOS ${TAG}" \
+              --notes "$NOTES" \
+              $PRERELEASE_FLAG
+          fi
