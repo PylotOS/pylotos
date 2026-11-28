@@ -1349,11 +1349,14 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     try {{
       ttyPort = await navigator.serial.requestPort();
       await ttyPort.open({{ baudRate: 115200 }});
+      try {{
+        await ttyPort.setSignals({{ dataTerminalReady: true, requestToSend: false }});
+      }} catch (_sigErr) {{}}
       ttyWriter = ttyPort.writable.getWriter();
       ttyConnectBtn.disabled = true;
       ttyDisconnectBtn.disabled = false;
-      ttyScreen.textContent = '[Connected at 115200 baud — press Enter or click a quick command]\\n';
-      await sendTtyRaw('\\r\\n');
+      ttyScreen.textContent = '[Connected at 115200 baud — requesting PylotOS status...]\\n';
+      await sendTtyRaw('\\r\\nstatus\\r\\n');
       const decoder = new TextDecoder();
       while (ttyPort && ttyPort.readable) {{
         ttyReader = ttyPort.readable.getReader();

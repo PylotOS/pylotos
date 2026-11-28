@@ -63,7 +63,8 @@ static void setup_backlight_pwm(int gpio) {
         .speed_mode = PYLOT_BL_LEDC_MODE,
         .duty_resolution = LEDC_TIMER_8_BIT,
         .timer_num = PYLOT_BL_LEDC_TIMER,
-        .freq_hz = 12000,
+        /* 256 Hz matches M5Stack Cardputer ADV / StickC Plus2 / Dial LED driver spec */
+        .freq_hz = 256,
         .clk_cfg = LEDC_AUTO_CLK,
     };
     (void)ledc_timer_config(&tcfg);
@@ -192,7 +193,10 @@ static esp_err_t pwr_op_set_backlight(uint8_t pct) {
         if (!s_bl_pwm_ready) {
             setup_backlight_pwm(s_cfg.backlight_gpio);
         }
-        uint32_t duty = ((uint32_t)pct * 255) / 100;
+        uint32_t duty = (pct == 0) ? 0 : (16 + ((uint32_t)pct * 239) / 100);
+        if (duty > 255) {
+            duty = 255;
+        }
         if (s_cfg.backlight_active_low) {
             duty = 255 - duty;
         }

@@ -5,6 +5,7 @@
  */
 
 #include "board_config.h"
+#include "esp_log.h"
 #include "hal_audio.h"
 #include "hal_board.h"
 #include "hal_bus.h"
@@ -78,13 +79,18 @@ static const hal_audio_cfg_t s_audio_cfg = {
 };
 
 esp_err_t hal_board_init(void) {
-    (void)hal_i2c_bus_init(CARDPUTER_ADV_I2C_PORT, CARDPUTER_ADV_I2C_SDA_GPIO,
-                           CARDPUTER_ADV_I2C_SCL_GPIO, CARDPUTER_ADV_I2C_FREQ_HZ);
+    ESP_LOGW("pylotos", "Booting %s (%s)...", s_desc.board_name, PYLOTOS_VERSION);
+    esp_err_t i2c_err = hal_i2c_bus_init(
+        CARDPUTER_ADV_I2C_PORT, CARDPUTER_ADV_I2C_SDA_GPIO,
+        CARDPUTER_ADV_I2C_SCL_GPIO, CARDPUTER_ADV_I2C_FREQ_HZ);
     s_desc.display = hal_panel_bind(&s_panel_cfg);
     hal_boot_splash_render(s_desc.display, "CARDPUTER ADV", PYLOTOS_VERSION);
     s_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);
     (void)hal_input_init(&s_in_cfg);
     (void)hal_audio_init(&s_audio_cfg);
+    ESP_LOGW("pylotos", "Early HAL init done (i2c=%d, disp=%s, bl_gpio=%d)",
+             (int)i2c_err, s_desc.display ? s_desc.display->name : "NULL",
+             (int)CARDPUTER_ADV_LCD_BL_GPIO);
     return ESP_OK;
 }
 
