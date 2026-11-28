@@ -10,6 +10,7 @@
 
 #include "hal_panel_cfg.h"
 
+#include <stdio.h>
 #include <string.h>
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
@@ -31,6 +32,136 @@ static esp_lcd_panel_io_handle_t s_io = NULL;
 static uint16_t *s_bounce_be = NULL;
 static SemaphoreHandle_t s_tx_done = NULL;
 static bool s_ready = false;
+static hal_panel_stream_tx_fn_t s_stream_tx = NULL;
+
+/* --- Zero-Heap RLE-565 + Base64 USB Display Mirror Encoder --- */
+
+static const char s_b64_lut[64] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+typedef struct {
+    hal_panel_stream_tx_fn_t tx;
+    uint8_t carry[3];
+    uint8_t carry_len;
+    char out[256];
+    size_t out_len;
+} b64_stream_t;
+
+static void b64_flush(b64_stream_t *s) {
+    if (s->out_len > 0 && s->tx != NULL) {
+        s->tx(s->out, s->out_len);
+        s->out_len = 0;
+    }
+}
+
+static void b64_put_byte(b64_stream_t *s, uint8_t b) {
+    s->carry[s->carry_len++] = b;
+    if (s->carry_len == 3) {
+        if (s->out_len + 4 > sizeof(s->out)) {
+            b64_flush(s);
+        }
+        uint8_t b0 = s->carry[0];
+        uint8_t b1 = s->carry[1];
+        uint8_t b2 = s->carry[2];
+        s->out[s->out_len++] = s_b64_lut[(b0 >> 2) & 0x3Fu];
+        s->out[s->out_len++] = s_b64_lut[((b0 & 0x03u) << 4) | ((b1 >> 4) & 0x0Fu)];
+        s->out[s->out_len++] = s_b64_lut[((b1 & 0x0Fu) << 2) | ((b2 >> 6) & 0x03u)];
+        s->out[s->out_len++] = s_b64_lut[b2 & 0x3Fu];
+        s->carry_len = 0;
+    }
+}
+
+static void b64_finish_line(b64_stream_t *s) {
+    if (s->carry_len > 0) {
+        if (s->out_len + 4 > sizeof(s->out)) {
+            b64_flush(s);
+        }
+        uint8_t b0 = s->carry[0];
+        uint8_t b1 = (s->carry_len == 2) ? s->carry[1] : 0u;
+        s->out[s->out_len++] = s_b64_lut[(b0 >> 2) & 0x3Fu];
+        s->out[s->out_len++] = s_b64_lut[((b0 & 0x03u) << 4) | ((b1 >> 4) & 0x0Fu)];
+        s->out[s->out_len++] = (s->carry_len == 2) ? s_b64_lut[(b1 & 0x0Fu) << 2] : '=';
+        s->out[s->out_len++] = '=';
+        s->carry_len = 0;
+    }
+    if (s->out_len + 2 > sizeof(s->out)) {
+        b64_flush(s);
+    }
+    s->out[s->out_len++] = '\r';
+    s->out[s->out_len++] = '\n';
+    b64_flush(s);
+}
+
+void hal_panel_set_stream_sink(hal_panel_stream_tx_fn_t tx_fn) {
+    s_stream_tx = tx_fn;
+}
+
+bool hal_panel_stream_enabled(void) {
+    return s_stream_tx != NULL;
+}
+
+void hal_panel_stream_emit_rect_to(hal_panel_stream_tx_fn_t tx_fn, int x, int y, int w, int h,
+                                   const uint16_t *pixels_le) {
+    if (!s_ready || tx_fn == NULL || pixels_le == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+    char hdr[64];
+    int hlen = snprintf(hdr, sizeof(hdr), "@@PYFB:R,%u,%u,%d,%d,%d,%d,",
+                        (unsigned)s_panel_cfg.width, (unsigned)s_panel_cfg.height, x, y, w, h);
+    if (hlen <= 0) {
+        return;
+    }
+    tx_fn(hdr, (size_t)hlen);
+
+    b64_stream_t b64;
+    b64.tx = tx_fn;
+    b64.carry_len = 0;
+    b64.out_len = 0;
+
+    size_t total = (size_t)w * (size_t)h;
+    size_t i = 0;
+    while (i < total) {
+        uint16_t px = pixels_le[i];
+        size_t run = 1;
+        while (run < 128 && (i + run) < total && pixels_le[i + run] == px) {
+            ++run;
+        }
+        if (run >= 2) {
+            b64_put_byte(&b64, (uint8_t)(0x80u | (run - 1u)));
+            b64_put_byte(&b64, (uint8_t)(px & 0xFFu));
+            b64_put_byte(&b64, (uint8_t)(px >> 8));
+            i += run;
+        } else {
+            size_t lit = 1;
+            while (lit < 128 && (i + lit) < total) {
+                if ((i + lit + 1) < total && pixels_le[i + lit] == pixels_le[i + lit + 1]) {
+                    break;
+                }
+                ++lit;
+            }
+            b64_put_byte(&b64, (uint8_t)(lit - 1u));
+            for (size_t k = 0; k < lit; ++k) {
+                uint16_t lp = pixels_le[i + k];
+                b64_put_byte(&b64, (uint8_t)(lp & 0xFFu));
+                b64_put_byte(&b64, (uint8_t)(lp >> 8));
+            }
+            i += lit;
+        }
+    }
+    b64_finish_line(&b64);
+}
+
+void hal_panel_stream_emit_snap_to(hal_panel_stream_tx_fn_t tx_fn) {
+    if (!s_ready || tx_fn == NULL) {
+        return;
+    }
+    char msg[40];
+    int n = snprintf(msg, sizeof(msg), "@@PYFB:S,%u,%u\r\n",
+                     (unsigned)s_panel_cfg.width, (unsigned)s_panel_cfg.height);
+    if (n > 0) {
+        tx_fn(msg, (size_t)n);
+    }
+}
 
 static bool IRAM_ATTR on_color_trans_done(esp_lcd_panel_io_handle_t io,
                                           esp_lcd_panel_io_event_data_t *edata,
@@ -303,6 +434,9 @@ esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *p
         }
     }
     hal_spi_bus_unlock(s_panel_cfg.spi_host);
+    if (err == ESP_OK && s_stream_tx != NULL) {
+        hal_panel_stream_emit_rect_to(s_stream_tx, x, y, w, h, pixels_le);
+    }
     return err;
 }
 
@@ -342,6 +476,15 @@ static esp_err_t panel_op_fill(uint16_t rgb565) {
         }
     }
     hal_spi_bus_unlock(s_panel_cfg.spi_host);
+    if (err == ESP_OK && s_stream_tx != NULL) {
+        char msg[48];
+        int n = snprintf(msg, sizeof(msg), "@@PYFB:F,%u,%u,%04X\r\n",
+                         (unsigned)s_panel_cfg.width, (unsigned)s_panel_cfg.height,
+                         (unsigned)rgb565);
+        if (n > 0) {
+            s_stream_tx(msg, (size_t)n);
+        }
+    }
     return err;
 }
 

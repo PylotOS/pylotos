@@ -748,6 +748,9 @@ def write_web_flasher(
     nvs_js_src = WEBSITE_DIR / "nvs_gen.js"
     if nvs_js_src.is_file():
         shutil.copy2(nvs_js_src, flash_dir / "nvs_gen.js")
+    fb_js_src = WEBSITE_DIR / "fb_stream.js"
+    if fb_js_src.is_file():
+        shutil.copy2(fb_js_src, flash_dir / "fb_stream.js")
 
     manifest_count = 0
     catalog_entries: list[dict[str, object]] = []
@@ -857,6 +860,7 @@ def write_web_flasher(
 
     esp_script = (
         '\n  <script src="./nvs_gen.js"></script>'
+        '\n  <script src="./fb_stream.js"></script>'
         '\n  <script type="module" '
         'src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>'
     )
@@ -1065,10 +1069,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       <div class="tty-card">
         <div class="tty-header">
           <div>
-            <span class="eyebrow">WebSerial USB Console &middot; 115200 8N1</span>
-            <h2 class="section-title" style="font-size:1.4rem;margin:8px 0 4px;">Live <code>pylot&gt;</code> TTY &amp; MicroPython REPL</h2>
+            <span class="eyebrow">WebSerial USB Console &middot; Live Display Stream &middot; 115200 8N1</span>
+            <h2 class="section-title" style="font-size:1.4rem;margin:8px 0 4px;">Live LCD Mirror, Screenshots &amp; <code>pylot&gt;</code> TTY</h2>
             <p style="margin:0;font-size:0.88rem;color:var(--pylot-muted);">
-              Connect after rebooting your board to inspect POST results, configure Wi-Fi, run hardware self-tests, or enter the interactive Python REPL.
+              Connect after rebooting your board to mirror the LCD live over USB, capture crisp PNG screenshots, inspect POST &amp; Wi-Fi, or enter the MicroPython REPL.
             </p>
           </div>
           <div class="tty-controls">
@@ -1077,26 +1081,60 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           </div>
         </div>
 
-        <div class="tty-quickbar" role="group" aria-label="Quick TTY Commands">
-          <button type="button" class="filter-btn tty-qbtn" data-cmd="help">help</button>
-          <button type="button" class="filter-btn tty-qbtn" data-cmd="status">status</button>
-          <button type="button" class="filter-btn tty-qbtn" data-cmd="selftest">selftest</button>
-          <button type="button" class="filter-btn tty-qbtn" data-cmd="i2c">i2c</button>
-          <button type="button" class="filter-btn tty-qbtn" data-cmd="wifi scan">wifi scan</button>
-          <button type="button" class="filter-btn tty-qbtn" data-cmd="config">config</button>
-          <button type="button" class="filter-btn tty-qbtn" data-cmd="repl">repl (&gt;&gt;&gt;)</button>
-          <button type="button" class="filter-btn" id="tty-ctrlc-btn">Ctrl+C</button>
-          <button type="button" class="filter-btn" id="tty-clear-btn">Clear</button>
-        </div>
+        <div class="tty-workspace">
+          <div class="lcd-mirror-card">
+            <div class="lcd-mirror-head">
+              <span class="lcd-mirror-title">Live USB Display</span>
+              <span class="lcd-badge" id="lcd-badge">OFFLINE</span>
+            </div>
+            <div class="lcd-bezel" id="lcd-bezel">
+              <canvas id="lcd-canvas" width="240" height="135"></canvas>
+            </div>
+            <div class="lcd-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="lcd-stream-btn" disabled style="flex:1;">Live Stream</button>
+              <button type="button" class="btn btn-gold btn-sm" id="lcd-shot-btn" disabled style="flex:1;">Screenshot (PNG)</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="lcd-save-btn" disabled title="Save current mirrored frame as PNG">Save</button>
+              <select id="lcd-scale" class="lcd-scale-select" title="PNG export scale">
+                <option value="1">1x</option>
+                <option value="2" selected>2x</option>
+                <option value="3">3x</option>
+              </select>
+            </div>
+            <div class="lcd-remotekeys" role="group" aria-label="Remote UI Navigation">
+              <button type="button" class="filter-btn lcd-key-btn" data-key="up" disabled title="Up">&#8593;</button>
+              <button type="button" class="filter-btn lcd-key-btn" data-key="down" disabled title="Down">&#8595;</button>
+              <button type="button" class="filter-btn lcd-key-btn" data-key="left" disabled title="Left">&#8592;</button>
+              <button type="button" class="filter-btn lcd-key-btn" data-key="right" disabled title="Right">&#8594;</button>
+              <button type="button" class="filter-btn lcd-key-btn" data-key="enter" disabled>Enter</button>
+              <button type="button" class="filter-btn lcd-key-btn" data-key="esc" disabled>Esc</button>
+              <button type="button" class="filter-btn lcd-key-btn" data-key="home" disabled>Home</button>
+            </div>
+          </div>
 
-        <pre class="tty-screen" id="tty-screen">Disconnected. Click "Connect USB TTY" above after flashing &amp; rebooting your PylotOS board.
+          <div>
+            <div class="tty-quickbar" role="group" aria-label="Quick TTY Commands">
+              <button type="button" class="filter-btn tty-qbtn" data-cmd="help">help</button>
+              <button type="button" class="filter-btn tty-qbtn" data-cmd="status">status</button>
+              <button type="button" class="filter-btn tty-qbtn" data-cmd="selftest">selftest</button>
+              <button type="button" class="filter-btn tty-qbtn" data-cmd="splash">splash</button>
+              <button type="button" class="filter-btn tty-qbtn" data-cmd="i2c">i2c</button>
+              <button type="button" class="filter-btn tty-qbtn" data-cmd="wifi scan">wifi scan</button>
+              <button type="button" class="filter-btn tty-qbtn" data-cmd="config">config</button>
+              <button type="button" class="filter-btn tty-qbtn" data-cmd="repl">repl (&gt;&gt;&gt;)</button>
+              <button type="button" class="filter-btn" id="tty-ctrlc-btn">Ctrl+C</button>
+              <button type="button" class="filter-btn" id="tty-clear-btn">Clear</button>
+            </div>
+
+            <pre class="tty-screen" id="tty-screen">Disconnected. Click "Connect USB TTY" above after flashing &amp; rebooting your PylotOS board.
 </pre>
 
-        <form class="tty-input-row" id="tty-form">
-          <span class="tty-prompt-lbl">USB &gt;</span>
-          <input id="tty-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type a pylot> command (e.g. status, selftest, wifi set MySSID MyPass, repl) and press Enter...">
-          <button type="submit" class="btn btn-gold btn-sm">Send</button>
-        </form>
+            <form class="tty-input-row" id="tty-form">
+              <span class="tty-prompt-lbl">USB &gt;</span>
+              <input id="tty-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type a pylot> command (e.g. screenshot, stream on, status, wifi scan, repl) and press Enter...">
+              <button type="submit" class="btn btn-gold btn-sm">Send</button>
+            </form>
+          </div>
+        </div>
       </div>
     </section>
   </section>
@@ -1380,14 +1418,143 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     }});
   }});
 
-  // --- Built-In WebSerial USB TTY Console ---
+  // --- Built-In WebSerial USB TTY Console & Live LCD Mirror ---
   let ttyPort = null;
   let ttyReader = null;
   let ttyWriter = null;
+  let lcdStreamActive = false;
+  let lcdHasFrame = false;
+  let pendingAutoShot = false;
+  let frameTimestamps = [];
+
   const ttyScreen = document.getElementById('tty-screen');
   const ttyConnectBtn = document.getElementById('tty-connect-btn');
   const ttyDisconnectBtn = document.getElementById('tty-disconnect-btn');
   const ttyInput = document.getElementById('tty-input');
+  const lcdCanvas = document.getElementById('lcd-canvas');
+  const lcdCtx = lcdCanvas ? lcdCanvas.getContext('2d') : null;
+  const lcdBezel = document.getElementById('lcd-bezel');
+  const lcdBadge = document.getElementById('lcd-badge');
+  const lcdStreamBtn = document.getElementById('lcd-stream-btn');
+  const lcdShotBtn = document.getElementById('lcd-shot-btn');
+  const lcdSaveBtn = document.getElementById('lcd-save-btn');
+  const lcdScaleSel = document.getElementById('lcd-scale');
+  const lcdKeyBtns = document.querySelectorAll('.lcd-key-btn');
+
+  function drawLcdPlaceholder() {{
+    if (!lcdCanvas || !lcdCtx) return;
+    lcdCtx.fillStyle = '#0B1120';
+    lcdCtx.fillRect(0, 0, lcdCanvas.width, lcdCanvas.height);
+    lcdCtx.strokeStyle = '#1E293B';
+    lcdCtx.strokeRect(4.5, 4.5, lcdCanvas.width - 9, lcdCanvas.height - 9);
+    lcdCtx.fillStyle = '#38BDF8';
+    lcdCtx.font = 'bold 12px monospace';
+    lcdCtx.textAlign = 'center';
+    lcdCtx.fillText('PylotOS USB LCD Mirror', lcdCanvas.width / 2, lcdCanvas.height / 2 - 8);
+    lcdCtx.fillStyle = '#94A3B8';
+    lcdCtx.font = '10px monospace';
+    lcdCtx.fillText('Connect USB -> Live Stream / Screenshot', lcdCanvas.width / 2, lcdCanvas.height / 2 + 12);
+  }}
+  drawLcdPlaceholder();
+
+  function setLcdControlsConnected(connected) {{
+    if (lcdStreamBtn) lcdStreamBtn.disabled = !connected;
+    if (lcdShotBtn) lcdShotBtn.disabled = !connected;
+    lcdKeyBtns.forEach((b) => {{ b.disabled = !connected; }});
+    if (!connected) {{
+      lcdStreamActive = false;
+      pendingAutoShot = false;
+      if (lcdStreamBtn) {{
+        lcdStreamBtn.textContent = 'Live Stream';
+        lcdStreamBtn.classList.remove('btn-live-on');
+      }}
+      if (lcdBadge) {{
+        lcdBadge.textContent = lcdHasFrame ? 'SAVED FRAME' : 'OFFLINE';
+        lcdBadge.className = lcdHasFrame ? 'lcd-badge snap' : 'lcd-badge';
+      }}
+    }} else if (lcdBadge) {{
+      lcdBadge.textContent = 'READY';
+      lcdBadge.className = 'lcd-badge snap';
+    }}
+  }}
+
+  function downloadCanvasPng() {{
+    if (!lcdCanvas || !lcdHasFrame) return;
+    const scale = parseInt((lcdScaleSel && lcdScaleSel.value) || '2', 10) || 2;
+    const out = document.createElement('canvas');
+    out.width = lcdCanvas.width * scale;
+    out.height = lcdCanvas.height * scale;
+    const octx = out.getContext('2d');
+    octx.imageSmoothingEnabled = false;
+    octx.drawImage(lcdCanvas, 0, 0, out.width, out.height);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp =
+      now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' +
+      pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+    const bid = (activeEntry && activeEntry.board_id) ? activeEntry.board_id.replace('m5stack_', '') : 'device';
+    const a = document.createElement('a');
+    a.download = 'pylotos-' + bid + '-' + stamp + '.png';
+    a.href = out.toDataURL('image/png');
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }}
+
+  function ensureCanvasSize(w, h) {{
+    if (!lcdCanvas || !w || !h) return;
+    if (lcdCanvas.width !== w || lcdCanvas.height !== h) {{
+      lcdCanvas.width = w;
+      lcdCanvas.height = h;
+    }}
+  }}
+
+  function handleFramePacket(pkt) {{
+    if (!pkt || !lcdCanvas || !lcdCtx) return;
+    if (pkt.type === 'R') {{
+      ensureCanvasSize(pkt.scrW, pkt.scrH);
+      const img = new ImageData(pkt.rgba, pkt.w, pkt.h);
+      lcdCtx.putImageData(img, pkt.x, pkt.y);
+      lcdHasFrame = true;
+      if (lcdSaveBtn) lcdSaveBtn.disabled = false;
+      if (pkt.y + pkt.h >= pkt.scrH) {{
+        const now = performance.now();
+        frameTimestamps.push(now);
+        while (frameTimestamps.length > 0 && now - frameTimestamps[0] > 2000) {{
+          frameTimestamps.shift();
+        }}
+        if (lcdBadge) {{
+          if (lcdStreamActive) {{
+            const fps = (frameTimestamps.length / 2).toFixed(1);
+            lcdBadge.textContent = 'LIVE · ' + pkt.scrW + 'x' + pkt.scrH + ' · ' + fps + ' fps';
+            lcdBadge.className = 'lcd-badge live';
+          }} else {{
+            lcdBadge.textContent = 'FRAME · ' + pkt.scrW + 'x' + pkt.scrH;
+            lcdBadge.className = 'lcd-badge snap';
+          }}
+        }}
+      }}
+    }} else if (pkt.type === 'F') {{
+      ensureCanvasSize(pkt.scrW, pkt.scrH);
+      lcdCtx.fillStyle = 'rgb(' + pkt.rgba[0] + ',' + pkt.rgba[1] + ',' + pkt.rgba[2] + ')';
+      lcdCtx.fillRect(0, 0, pkt.scrW, pkt.scrH);
+      lcdHasFrame = true;
+      if (lcdSaveBtn) lcdSaveBtn.disabled = false;
+    }} else if (pkt.type === 'S') {{
+      if (lcdBezel) {{
+        lcdBezel.classList.add('flash');
+        setTimeout(() => lcdBezel.classList.remove('flash'), 240);
+      }}
+      if (lcdBadge && !lcdStreamActive) {{
+        lcdBadge.textContent = 'SNAPSHOT · ' + pkt.scrW + 'x' + pkt.scrH;
+        lcdBadge.className = 'lcd-badge snap';
+      }}
+      if (pendingAutoShot) {{
+        pendingAutoShot = false;
+        downloadCanvasPng();
+      }}
+    }}
+  }}
 
   function appendTty(text) {{
     ttyScreen.textContent += text;
@@ -1396,6 +1563,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     }}
     ttyScreen.scrollTop = ttyScreen.scrollHeight;
   }}
+
+  const streamSplitter = window.PylotFB
+    ? window.PylotFB.createStreamSplitter(appendTty, handleFramePacket)
+    : {{ push: appendTty, reset: () => {{}} }};
 
   async function sendTtyRaw(str) {{
     if (!ttyWriter) {{
@@ -1417,8 +1588,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         await ttyPort.setSignals({{ dataTerminalReady: true, requestToSend: false }});
       }} catch (_sigErr) {{}}
       ttyWriter = ttyPort.writable.getWriter();
+      streamSplitter.reset();
       ttyConnectBtn.disabled = true;
       ttyDisconnectBtn.disabled = false;
+      setLcdControlsConnected(true);
       ttyScreen.textContent = '[Connected at 115200 baud — requesting PylotOS status...]\\n';
       await sendTtyRaw('\\r\\nstatus\\r\\n');
       const decoder = new TextDecoder();
@@ -1428,7 +1601,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           while (true) {{
             const {{ value, done }} = await ttyReader.read();
             if (done) break;
-            if (value) appendTty(decoder.decode(value, {{ stream: true }}));
+            if (value) streamSplitter.push(decoder.decode(value, {{ stream: true }}));
           }}
         }} finally {{
           ttyReader.releaseLock();
@@ -1439,18 +1612,62 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       appendTty('\\n[Serial status: ' + err.message + ']\\n');
       ttyConnectBtn.disabled = false;
       ttyDisconnectBtn.disabled = true;
+      setLcdControlsConnected(false);
     }}
   }});
 
   ttyDisconnectBtn.addEventListener('click', async () => {{
     try {{
+      if (lcdStreamActive && ttyWriter) {{
+        await sendTtyRaw('stream off\\r\\n');
+      }}
       if (ttyReader) await ttyReader.cancel();
       if (ttyWriter) {{ ttyWriter.releaseLock(); ttyWriter = null; }}
       if (ttyPort) {{ await ttyPort.close(); ttyPort = null; }}
     }} catch (_e) {{}}
     ttyConnectBtn.disabled = false;
     ttyDisconnectBtn.disabled = true;
+    setLcdControlsConnected(false);
     appendTty('\\n[Disconnected]\\n');
+  }});
+
+  if (lcdStreamBtn) {{
+    lcdStreamBtn.addEventListener('click', async () => {{
+      lcdStreamActive = !lcdStreamActive;
+      frameTimestamps = [];
+      if (lcdStreamActive) {{
+        lcdStreamBtn.textContent = 'Stop Stream';
+        lcdStreamBtn.classList.add('btn-live-on');
+        if (lcdBadge) {{
+          lcdBadge.textContent = 'LIVE · CONNECTING';
+          lcdBadge.className = 'lcd-badge live';
+        }}
+        await sendTtyRaw('stream on\\r\\n');
+      }} else {{
+        lcdStreamBtn.textContent = 'Live Stream';
+        lcdStreamBtn.classList.remove('btn-live-on');
+        if (lcdBadge) {{
+          lcdBadge.textContent = lcdHasFrame ? 'PAUSED' : 'READY';
+          lcdBadge.className = 'lcd-badge snap';
+        }}
+        await sendTtyRaw('stream off\\r\\n');
+      }}
+    }});
+  }}
+
+  if (lcdShotBtn) {{
+    lcdShotBtn.addEventListener('click', async () => {{
+      pendingAutoShot = true;
+      await sendTtyRaw('screenshot\\r\\n');
+    }});
+  }}
+
+  if (lcdSaveBtn) {{
+    lcdSaveBtn.addEventListener('click', downloadCanvasPng);
+  }}
+
+  lcdKeyBtns.forEach((btn) => {{
+    btn.addEventListener('click', () => sendTtyRaw('key ' + btn.dataset.key + '\\r\\n'));
   }});
 
   document.getElementById('tty-form').addEventListener('submit', async (ev) => {{

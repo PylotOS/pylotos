@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "hal_display.h"
@@ -52,6 +53,30 @@ const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg);
  *        directly to the active display using DMA byte-swapping.
  */
 esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *pixels_le);
+
+/**
+ * @brief Callback sink receiving ASCII-framed RLE-565 USB display stream packets (`@@PYFB:...`).
+ */
+typedef void (*hal_panel_stream_tx_fn_t)(const char *data, size_t len);
+
+/**
+ * @brief Register or clear the live USB display stream sink (`NULL` disables streaming).
+ */
+void hal_panel_set_stream_sink(hal_panel_stream_tx_fn_t tx_fn);
+
+/** Return true if live USB display streaming is currently enabled. */
+bool hal_panel_stream_enabled(void);
+
+/**
+ * @brief Encode and transmit a little-endian RGB565 rectangle as a `@@PYFB:R,...` RLE-565 packet.
+ */
+void hal_panel_stream_emit_rect_to(hal_panel_stream_tx_fn_t tx_fn, int x, int y, int w, int h,
+                                   const uint16_t *pixels_le);
+
+/**
+ * @brief Transmit a `@@PYFB:S,<w>,<h>` snapshot-complete marker.
+ */
+void hal_panel_stream_emit_snap_to(hal_panel_stream_tx_fn_t tx_fn);
 
 /**
  * @brief Render the instant C-level PylotOS 2B-2 Winged Microchip Aviator boot splash.

@@ -23,7 +23,21 @@ import hal
 import pylot
 from pylot.config import cfg
 from pylot.post import format_tty_report, run_checks
+from pylot.ui import theme
 from pylot.wifi import wifi
+
+_REMOTE_KEYS = {
+    "up": theme.KEY_UP,
+    "down": theme.KEY_DOWN,
+    "left": theme.KEY_LEFT,
+    "right": theme.KEY_RIGHT,
+    "enter": theme.KEY_ENTER,
+    "ok": theme.KEY_ENTER,
+    "esc": theme.KEY_ESC,
+    "back": theme.KEY_ESC,
+    "home": theme.KEY_HOME,
+    "tab": theme.KEY_TAB,
+}
 
 HELP_TEXT = """\
 PylotOS USB TTY Commands:
@@ -31,7 +45,11 @@ PylotOS USB TTY Commands:
   status                     Board, memory, battery, Wi-Fi, and OTA summary
   info                       Machine-readable JSON `pylot.describe()`
   selftest                   Run full 7-stage hardware POST self-test
+  splash                     Replay the C boot logo & live POST on LCD
   i2c                        Scan internal I2C0 bus and identify chips
+  screenshot                 Capture current LCD frame over USB (RLE-565)
+  stream [on | off | status] Toggle live real-time USB display mirroring
+  key <up|down|left|right|enter|esc|home>  Send remote navigation key to UI
   wifi status                Show current Wi-Fi SSID, IPv4, and RSSI
   wifi scan                  Scan nearby 2.4 GHz Wi-Fi networks
   wifi set <ssid> [password] Save primary Wi-Fi credentials to NVS & connect
@@ -95,6 +113,12 @@ def execute_command(line, shell=None):
         rep = run_checks(trigger_wifi=False)
         return (format_tty_report(rep), None)
 
+    if cmd == "splash":
+        if shell is None or not shell.cv.present:
+            return ("No display present on this board.", None)
+        shell.rerun_post()
+        return ("Replayed boot logo & live POST.", None)
+
     if cmd == "i2c":
         rep = run_checks(trigger_wifi=False)
         devs = rep["i2c_devices"]
@@ -151,6 +175,41 @@ def execute_command(line, shell=None):
         except Exception:
             files = []
         return ("/apps: " + (", ".join(files) if files else "(empty)"), None)
+
+    if cmd in ("screenshot", "snap", "shot"):
+        if shell is None or not shell.cv.present:
+            return ("No display present on this board.", None)
+        ok = shell.capture_screenshot()
+        if not ok:
+            return ("Screenshot unavailable.", None)
+        return ("Screenshot captured ({}x{}).".format(shell.cv.width, shell.cv.height), None)
+
+    if cmd == "stream":
+        if shell is None or not shell.cv.present:
+            return ("No display present on this board.", None)
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub in ("on", "1", "true", "start"):
+            active = shell.set_usb_stream(True)
+            return (
+                "USB display stream: {} ({}x{}).".format(
+                    "ON" if active else "UNAVAILABLE", shell.cv.width, shell.cv.height
+                ),
+                None,
+            )
+        if sub in ("off", "0", "false", "stop"):
+            shell.set_usb_stream(False)
+            return ("USB display stream: OFF.", None)
+        cur = hal.display_stream() if hasattr(hal, "display_stream") else False
+        return ("USB display stream: {}.".format("ON" if cur else "OFF"), None)
+
+    if cmd == "key" and len(parts) >= 2:
+        kname = parts[1].lower()
+        kcode = _REMOTE_KEYS.get(kname)
+        if kcode is None:
+            return ("Usage: key <up|down|left|right|enter|esc|home>", None)
+        if shell is None or not shell.inject_key(kcode):
+            return ("No active display UI.", None)
+        return ("", None)
 
     if cmd == "beep":
         hz = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 880

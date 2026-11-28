@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import base64
 import importlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 import types
+from pathlib import Path
+
+import pytest
 
 
 def _install_mock_firmware_modules(
@@ -21,6 +27,7 @@ def _install_mock_firmware_modules(
     splash_updates: list[tuple[str, str, int, bool]] = []
     beeps: list[tuple[int, int, int]] = []
     backlight_history: list[int] = []
+    stream_state = {"enabled": False, "frames": [], "snaps": 0}
 
     hal_mod = types.ModuleType("hal")
     caps = ["display", "keyboard", "sdcard", "battery", "imu", "audio", "wifi", "ble"]
@@ -55,7 +62,24 @@ def _install_mock_firmware_modules(
     }
     hal_mod.display_backlight = lambda pct: backlight_history.append(int(pct))
     hal_mod.display_fill = lambda _c: None
-    hal_mod.display_blit = lambda _b, x, y, w, h: blits.append((x, y, w, h))
+    def _display_stream(enable=None):
+        if enable is not None:
+            stream_state["enabled"] = bool(enable) and width > 0 and height > 0
+        return stream_state["enabled"]
+
+    def _display_blit(_b, x, y, w, h):
+        blits.append((x, y, w, h))
+        if stream_state["enabled"]:
+            stream_state["frames"].append((x, y, w, h))
+
+    hal_mod.display_blit = _display_blit
+    hal_mod.display_stream = _display_stream
+    hal_mod.display_emit_frame = lambda _b, x, y, w, h: (
+        stream_state["frames"].append((x, y, w, h)) is None
+    )
+    hal_mod.display_emit_snap = lambda: (
+        stream_state.__setitem__("snaps", stream_state["snaps"] + 1) is None
+    )
     hal_mod.boot_splash = lambda: splash_updates.append(("SPLASH", "", 0, True))
     hal_mod.boot_splash_progress = lambda s, d, p, ok=True: splash_updates.append((s, d, p, ok))
     hal_mod.power_status = lambda: {
@@ -128,6 +152,7 @@ def _install_mock_firmware_modules(
         "splash_updates": splash_updates,
         "beeps": beeps,
         "backlight": backlight_history,
+        "stream": stream_state,
     }
 
 
@@ -235,5 +260,104 @@ def test_shell_screens_and_usb_tty_commands() -> None:
     out_set, _ = tty_mod.execute_command("set brightness 60", shell)
     assert "60" in out_set and cfg.get("brightness") == 60
 
+    # Exercise USB display streaming, screenshot, and remote key injection
+    out_shot, _ = tty_mod.execute_command("screenshot", shell)
+    assert "240x135" in out_shot
+
+    out_son, _ = tty_mod.execute_command("stream on", shell)
+    assert "ON" in out_son
+
+    out_soff, _ = tty_mod.execute_command("stream off", shell)
+    assert "OFF" in out_soff
+
+    out_key, _ = tty_mod.execute_command("key home", shell)
+    assert out_key == "" and shell.active_name == "launcher"
+
+    out_splash, _ = tty_mod.execute_command("splash", shell)
+    assert "Replayed" in out_splash
+
     _out_repl, act_repl = tty_mod.execute_command("repl", shell)
     assert act_repl == "repl"
+
+
+def _encode_rle565_ref(pixels: list[int]) -> bytes:
+    """Reference RLE-565 encoder matching `drivers/display/panel_mipi_spi.c`."""
+    out = bytearray()
+    total = len(pixels)
+    i = 0
+    while i < total:
+        px = pixels[i]
+        run = 1
+        while run < 128 and (i + run) < total and pixels[i + run] == px:
+            run += 1
+        if run >= 2:
+            out.append(0x80 | (run - 1))
+            out.append(px & 0xFF)
+            out.append((px >> 8) & 0xFF)
+            i += run
+        else:
+            lit = 1
+            while lit < 128 and (i + lit) < total:
+                if (i + lit + 1) < total and pixels[i + lit] == pixels[i + lit + 1]:
+                    break
+                lit += 1
+            out.append(lit - 1)
+            for k in range(lit):
+                lp = pixels[i + k]
+                out.append(lp & 0xFF)
+                out.append((lp >> 8) & 0xFF)
+            i += lit
+    return bytes(out)
+
+
+def test_js_rle565_decoder_and_stream_splitter() -> None:
+    """Verify `website/fb_stream.js` decodes C RLE-565 packets and isolates TTY text."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js not installed")
+
+    # 16x10 test image: 130 midnight pixels (>128 run!), 3 distinct literals, 27 cyan pixels
+    pixels = [0x0884] * 130 + [0xF4E1, 0x166A, 0xFFDF] + [0x3DFF] * 27
+    assert len(pixels) == 16 * 10
+    b64 = base64.b64encode(_encode_rle565_ref(pixels)).decode("ascii")
+    packet = f"@@PYFB:R,240,135,10,20,16,10,{b64}\r\n"
+
+    fb_js = (Path(__file__).resolve().parent.parent.parent / "website" / "fb_stream.js").as_posix()
+    script = f"""
+const fb = require({json.dumps(fb_js)});
+const texts = [];
+const pkts = [];
+const splitter = fb.createStreamSplitter((t) => texts.push(t), (p) => pkts.push(p));
+
+// Feed prompt + arbitrarily fragmented frame packet + fill + snap + trailing status
+const stream = "pylot> " + {json.dumps(packet)} + "@@PYFB:F,240,135,F4E1\\r\\n@@PYFB:S,240,135\\r\\nOK\\r\\n";
+for (let i = 0; i < stream.length; i += 5) {{
+  splitter.push(stream.slice(i, i + 5));
+}}
+
+if (pkts.length !== 3) throw new Error("Expected 3 packets, got " + pkts.length);
+const r = pkts[0];
+if (r.type !== "R" || r.x !== 10 || r.y !== 20 || r.w !== 16 || r.h !== 10) {{
+  throw new Error("Bad R header");
+}}
+// Pixel 130 is COL_GOLD (0xF4E1 -> R=247, G=158, B=8)
+const gOff = 130 * 4;
+if (r.rgba[gOff] !== 247 || r.rgba[gOff + 1] !== 158 || r.rgba[gOff + 2] !== 8) {{
+  throw new Error("Bad GOLD decode: " + Array.from(r.rgba.slice(gOff, gOff + 4)));
+}}
+// Pixel 159 is COL_CYAN (0x3DFF -> R=57, G=190, B=255)
+const cOff = 159 * 4;
+if (r.rgba[cOff] !== 57 || r.rgba[cOff + 1] !== 190 || r.rgba[cOff + 2] !== 255) {{
+  throw new Error("Bad CYAN decode: " + Array.from(r.rgba.slice(cOff, cOff + 4)));
+}}
+if (pkts[1].type !== "F" || pkts[1].rgb565 !== 0xF4E1) throw new Error("Bad F packet");
+if (pkts[2].type !== "S" || pkts[2].scrW !== 240) throw new Error("Bad S packet");
+const joined = texts.join("");
+if (joined.includes("@@PYFB")) throw new Error("Frame leaked into TTY: " + joined);
+if (!joined.includes("pylot> ") || !joined.includes("OK")) {{
+  throw new Error("Missing TTY text: " + JSON.stringify(joined));
+}}
+console.log("FB_STREAM_OK");
+"""
+    res = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    assert "FB_STREAM_OK" in res.stdout
