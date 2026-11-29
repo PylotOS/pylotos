@@ -232,6 +232,69 @@
     throw new Error("Enter a /24 subnet prefix like 192.168.1");
   }
 
+  function isPrivateIpv4(ip) {
+    const p = String(ip || "").split(".").map(Number);
+    if (p.length !== 4 || p.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
+    if (p[0] === 10) return true;
+    if (p[0] === 192 && p[1] === 168) return true;
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
+    return false;
+  }
+
+  function extractPrivateSubnetFromSdp(text) {
+    const matches = String(text || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g);
+    if (!matches) return "";
+    for (const ip of matches) {
+      if (isPrivateIpv4(ip)) {
+        return ip.split(".").slice(0, 3).join(".");
+      }
+    }
+    return "";
+  }
+
+  function detectLocalSubnetViaWebRtc(timeoutMs) {
+    const RTCPC = global.RTCPeerConnection || global.webkitRTCPeerConnection;
+    if (typeof RTCPC !== "function") return Promise.resolve("");
+    return new Promise((resolve) => {
+      let done = false;
+      let pc = null;
+      const finish = (val) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (pc) {
+          try { pc.close(); } catch (_e) {}
+        }
+        resolve(val || "");
+      };
+      const timer = setTimeout(() => finish(""), timeoutMs || 1200);
+      try {
+        pc = new RTCPC({ iceServers: [] });
+        pc.createDataChannel("pylot");
+        pc.onicecandidate = (ev) => {
+          if (!ev || !ev.candidate) {
+            finish("");
+            return;
+          }
+          const sub = extractPrivateSubnetFromSdp(ev.candidate.candidate || "");
+          if (sub) finish(sub);
+        };
+        pc.createOffer()
+          .then((offer) => {
+            const sub = extractPrivateSubnetFromSdp(offer && offer.sdp);
+            if (sub) {
+              finish(sub);
+              return;
+            }
+            return pc.setLocalDescription(offer);
+          })
+          .catch(() => finish(""));
+      } catch (_e) {
+        finish("");
+      }
+    });
+  }
+
   async function scanSubnet(prefix, opts) {
     const options = opts || {};
     const cleanPrefix = normalizeSubnetPrefix(prefix);
@@ -479,6 +542,8 @@
     defaultMdnsHosts,
     cleanHostInput,
     normalizeSubnetPrefix,
+    extractPrivateSubnetFromSdp,
+    detectLocalSubnetViaWebRtc,
     probeDevice,
     scanSubnet,
     identifyDevice,

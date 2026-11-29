@@ -31,23 +31,18 @@ static void ensure_es8311_init(void) {
     if (hal_i2c_probe(p, a) != ESP_OK) {
         return;
     }
-    /* Reset & power up ES8311 analog + DAC blocks clocked from I2S BCLK */
+    /* Match M5Unified _speaker_enabled_cb_cardputer_adv sequence (MCLK derived from BCLK) */
     (void)hal_i2c_write_reg8(p, a, 0x00, 0x1F);
     vTaskDelay(pdMS_TO_TICKS(5));
-    (void)hal_i2c_write_reg8(p, a, 0x00, 0x80);
-    (void)hal_i2c_write_reg8(p, a, 0x01, 0x3F); /* MCLK from BCLK */
-    (void)hal_i2c_write_reg8(p, a, 0x02, 0x00);
-    (void)hal_i2c_write_reg8(p, a, 0x03, 0x10);
-    (void)hal_i2c_write_reg8(p, a, 0x04, 0x10);
-    (void)hal_i2c_write_reg8(p, a, 0x05, 0x00);
-    (void)hal_i2c_write_reg8(p, a, 0x06, 0x03);
-    (void)hal_i2c_write_reg8(p, a, 0x09, 0x0C); /* 16-bit I2S */
+    (void)hal_i2c_write_reg8(p, a, 0x00, 0x80); /* CSM power on */
+    (void)hal_i2c_write_reg8(p, a, 0x01, 0xB5); /* MCLK = BCLK, enable DAC clocks */
+    (void)hal_i2c_write_reg8(p, a, 0x02, 0x18); /* MULT_PRE = 3 (32fs BCLK multiplier) */
+    (void)hal_i2c_write_reg8(p, a, 0x09, 0x0C); /* 16-bit Philips I2S */
     (void)hal_i2c_write_reg8(p, a, 0x0D, 0x01); /* Analog power up */
-    (void)hal_i2c_write_reg8(p, a, 0x0E, 0x02);
     (void)hal_i2c_write_reg8(p, a, 0x12, 0x00); /* Enable DAC */
     (void)hal_i2c_write_reg8(p, a, 0x13, 0x10); /* Enable HP/SPK drive */
-    (void)hal_i2c_write_reg8(p, a, 0x32, 0xBF); /* DAC digital volume */
-    (void)hal_i2c_write_reg8(p, a, 0x37, 0x08);
+    (void)hal_i2c_write_reg8(p, a, 0x32, 0xBF); /* DAC digital volume 0 dB */
+    (void)hal_i2c_write_reg8(p, a, 0x37, 0x08); /* Bypass DAC equalizer */
     s_es8311_ready = true;
 }
 #endif
@@ -100,10 +95,6 @@ esp_err_t hal_audio_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume_
 #if SOC_I2S_SUPPORTED
     if ((s_acfg.kind == HAL_AUDIO_I2S_ES8311 || s_acfg.kind == HAL_AUDIO_I2S_SIMPLE) &&
         s_acfg.i2s_bclk_gpio >= 0 && s_acfg.i2s_ws_gpio >= 0 && s_acfg.i2s_dout_gpio >= 0) {
-        if (s_acfg.kind == HAL_AUDIO_I2S_ES8311) {
-            ensure_es8311_init();
-        }
-
         i2s_chan_handle_t tx_chan = NULL;
         i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
         if (i2s_new_channel(&chan_cfg, &tx_chan, NULL) != ESP_OK) {
@@ -127,12 +118,21 @@ esp_err_t hal_audio_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume_
         if (i2s_channel_init_std_mode(tx_chan, &std_cfg) == ESP_OK &&
             i2s_channel_enable(tx_chan) == ESP_OK) {
             int16_t buf[128 * 2];
+            size_t written = 0;
+
+            /* Clock out 128 silent frames (~8 ms) so BCLK is active before arming ES8311 */
+            memset(buf, 0, sizeof(buf));
+            (void)i2s_channel_write(tx_chan, buf, sizeof(buf), &written, 50);
+            if (s_acfg.kind == HAL_AUDIO_I2S_ES8311) {
+                ensure_es8311_init();
+            }
+
             uint32_t total_frames = (sample_rate * duration_ms) / 1000;
             uint32_t half_period = sample_rate / (uint32_t)(freq_hz * 2);
             if (half_period == 0) {
                 half_period = 1;
             }
-            int16_t amp = (int16_t)((int32_t)9000 * volume_pct / 100);
+            int16_t amp = (int16_t)((int32_t)16000 * volume_pct / 100);
             uint32_t frame = 0;
             while (frame < total_frames) {
                 uint32_t n = total_frames - frame;
@@ -148,10 +148,14 @@ esp_err_t hal_audio_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume_
                     buf[i * 2] = s;
                     buf[i * 2 + 1] = s;
                 }
-                size_t written = 0;
                 (void)i2s_channel_write(tx_chan, buf, n * 4, &written, 50);
                 frame += n;
             }
+
+            /* Flush 256 silent frames (~16 ms) so DMA finishes draining the tone */
+            memset(buf, 0, sizeof(buf));
+            (void)i2s_channel_write(tx_chan, buf, sizeof(buf), &written, 50);
+            (void)i2s_channel_write(tx_chan, buf, sizeof(buf), &written, 50);
             (void)i2s_channel_disable(tx_chan);
         }
         (void)i2s_del_channel(tx_chan);

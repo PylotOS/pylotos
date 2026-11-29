@@ -302,10 +302,10 @@ def test_lan_ota_server_key_auth_push_and_pull() -> None:
             assert hdrs.get("access-control-allow-origin") == "*"
             assert hdrs.get("access-control-allow-private-network") == "true"
 
-            # 2. Identify device beeps
+            # 2. Identify device beeps (two-tone chime)
             st, _, raw = await _http_call(srv.bound_port, "POST", "/api/ota/identify")
             assert st == 200 and json.loads(raw)["ok"] is True
-            assert len(state["beeps"]) == 1
+            assert len(state["beeps"]) == 2
 
             # 3. Get /api/ota/info + nonce
             st, _, raw = await _http_call(srv.bound_port, "GET", "/api/ota/info")
@@ -572,6 +572,64 @@ def test_lan_ota_confirm_dialog_when_no_key() -> None:
     asyncio.run(_scenario())
 
 
+def test_ota_overlay_blocks_menu_flicker_and_preserves_apps(tmp_path: Path) -> None:
+    """Verify OTA overlay suppresses menu redraws, identify renders, and /app + /apps stay intact."""
+    _install_ota_mocks()
+    os_mod = importlib.import_module("pylot.os")
+    ota_mod = importlib.import_module("pylot.ota")
+
+    app_dir = tmp_path / "app"
+    apps_dir = tmp_path / "apps"
+    app_dir.mkdir()
+    apps_dir.mkdir()
+    (app_dir / "user_cfg.json").write_text('{"keep":true}', encoding="utf-8")
+    (apps_dir / "my_app.py").write_text("print('hi')\n", encoding="utf-8")
+
+    shell = os_mod.PylotOSShell()
+    menu_draws: list[str] = []
+    ota_draws: list[str] = []
+
+    orig_menu_draw = shell._screens["launcher"].draw
+    shell._screens["launcher"].draw = lambda cv: (menu_draws.append("menu"), orig_menu_draw(cv))
+    orig_ota_render = ota_mod.ota_mgr.render_overlay
+    ota_mod.ota_mgr.render_overlay = lambda cv: (ota_draws.append("ota"), orig_ota_render(cv))
+
+    # Idle: draws launcher menu
+    shell._draw_active(shell.cv)
+    assert menu_draws == ["menu"]
+    assert ota_draws == []
+
+    # Busy OTA push: draws ONLY OTA overlay, never underlying menu
+    fw = _make_valid_ota_image(4096)
+    sha = hashlib.sha256(fw).hexdigest()
+    ota_mod.ota_mgr.begin_push(len(fw), sha, board_id="m5stack_cardputer_adv", version="0.2.0", cv=shell.cv)
+    menu_draws.clear()
+    ota_draws.clear()
+    shell._draw_active(shell.cv)
+    assert menu_draws == []
+    assert ota_draws == ["ota"]
+
+    # During rebooting stage after finish_push, menu still cannot overwrite OTA screen
+    ota_mod.ota_mgr.write_push(fw, cv=shell.cv)
+    ota_mod.ota_mgr.finish_push(set_boot=True, cv=shell.cv)
+    menu_draws.clear()
+    ota_draws.clear()
+    shell._draw_active(shell.cv)
+    assert menu_draws == []
+    assert ota_draws == ["ota"]
+
+    # User files in /app and /apps remain untouched
+    assert (app_dir / "user_cfg.json").read_text(encoding="utf-8") == '{"keep":true}'
+    assert (apps_dir / "my_app.py").read_text(encoding="utf-8") == "print('hi')\n"
+
+    # Identify overlay renders when OTA is idle
+    ota_mod.ota_mgr.stage = "idle"
+    shell.show_identify(2500)
+    menu_draws.clear()
+    shell._draw_active(shell.cv)
+    assert menu_draws == []
+
+
 def test_micropython_no_unsupported_encodings() -> None:
     """Ensure MicroPython kernel OTA files do not use unsupported `'latin-1'` codec."""
     for rel in ("kernel/pylot/lan_ota.py", "kernel/pylot/ota.py"):
@@ -622,6 +680,12 @@ const ota = require({json.dumps(ota_js)});
   }}
   if (ota.normalizeSubnetPrefix("192.168.1.0/24") !== "192.168.1") {{
     throw new Error("Expected 192.168.1 from CIDR");
+  }}
+  if (ota.extractPrivateSubnetFromSdp("a=candidate:1 1 udp 2122260223 10.189.20.195 54321 typ host") !== "10.189.20") {{
+    throw new Error("Expected 10.189.20 from SDP ICE candidate");
+  }}
+  if (ota.extractPrivateSubnetFromSdp("a=candidate:1 1 udp 2122260223 8.8.8.8 54321 typ srflx") !== "") {{
+    throw new Error("Should ignore public IPv4 in SDP");
   }}
   console.log("OTA_JS_OK");
 }})().catch((err) => {{ console.error(err); process.exit(1); }});

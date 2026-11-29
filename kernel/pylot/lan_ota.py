@@ -456,16 +456,15 @@ class LanOtaServer:
                 return
 
             if method == "POST" and path == "/api/ota/identify":
+                if self.shell is not None and hasattr(self.shell, "show_identify"):
+                    self.shell.show_identify(2500)
                 if hasattr(hal, "beep"):
                     try:
-                        hal.beep(1046, 65, 45)
+                        hal.beep(1046, 100, 80)
+                        await _sleep_ms(30)
+                        hal.beep(1568, 120, 80)
                     except Exception:
                         pass
-                if self.shell is not None:
-                    scr = self.shell._screens.get(self.shell.active_name)
-                    if scr is not None and hasattr(scr, "_show_toast"):
-                        scr._show_toast("LAN OTA Locate!")
-                    self.shell.mark_dirty()
                 await self._send_json(writer, 200, {"ok": True})
                 return
 
