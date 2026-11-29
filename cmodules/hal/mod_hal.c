@@ -114,7 +114,7 @@ static void hal_oom_failed_hook(size_t requested_size, uint32_t caps, const char
 static void hal_ensure_oom_hook(void) {
     if (!s_oom_hook_registered) {
         s_oom_hook_registered = true;
-        (void)esp_heap_caps_register_failed_alloc_callback(hal_oom_failed_hook);
+        (void)heap_caps_register_failed_alloc_callback(hal_oom_failed_hook);
     }
 }
 
