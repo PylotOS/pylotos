@@ -1336,7 +1336,7 @@ esp-web-install-button {
 
 .ota-toolbar {
   display: grid;
-  grid-template-columns: minmax(175px, 0.8fr) minmax(240px, 1.1fr) minmax(240px, 1.1fr);
+  grid-template-columns: minmax(220px, 0.95fr) minmax(250px, 1.15fr) minmax(220px, 0.95fr);
   gap: 14px;
   align-items: end;
   margin-bottom: 14px;
