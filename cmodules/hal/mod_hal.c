@@ -16,6 +16,7 @@
 
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "nvs.h"
@@ -98,6 +99,88 @@ static mp_obj_t hal_py_has_cap(mp_obj_t cap_obj) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_has_cap_obj, hal_py_has_cap);
 
+static volatile uint32_t s_oom_count = 0;
+static volatile uint32_t s_oom_last_size = 0;
+static volatile uint32_t s_oom_last_caps = 0;
+static bool s_oom_hook_registered = false;
+
+static void hal_oom_failed_hook(size_t requested_size, uint32_t caps, const char *function_name) {
+    (void)function_name;
+    s_oom_count++;
+    s_oom_last_size = (uint32_t)requested_size;
+    s_oom_last_caps = caps;
+}
+
+static void hal_ensure_oom_hook(void) {
+    if (!s_oom_hook_registered) {
+        s_oom_hook_registered = true;
+        (void)esp_heap_caps_register_failed_alloc_callback(hal_oom_failed_hook);
+    }
+}
+
+static mp_obj_t hal_build_mem_dict(void) {
+    hal_ensure_oom_hook();
+    size_t psram_bytes = 0;
+#if CONFIG_SPIRAM
+    if (esp_psram_is_initialized()) {
+        psram_bytes = esp_psram_get_size();
+    }
+#endif
+    mp_obj_t mem = mp_obj_new_dict(9);
+    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_heap_free_bytes),
+        mp_obj_new_int_from_uint(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_heap_min_free_bytes),
+        mp_obj_new_int_from_uint(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_heap_largest_block_bytes),
+        mp_obj_new_int_from_uint(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_dma_free_bytes),
+        mp_obj_new_int_from_uint(heap_caps_get_free_size(MALLOC_CAP_DMA)));
+    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_dma_largest_block_bytes),
+        mp_obj_new_int_from_uint(heap_caps_get_largest_free_block(MALLOC_CAP_DMA)));
+    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_psram_bytes),
+        mp_obj_new_int_from_uint((mp_uint_t)psram_bytes));
+    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_oom_count),
+        mp_obj_new_int_from_uint(s_oom_count));
+    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_oom_last_size),
+        mp_obj_new_int_from_uint(s_oom_last_size));
+    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_oom_last_caps),
+        mp_obj_new_int_from_uint(s_oom_last_caps));
+    return mem;
+}
+
+static mp_obj_t hal_py_mem_info(void) {
+    return hal_build_mem_dict();
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_mem_info_obj, hal_py_mem_info);
+
+static mp_obj_t hal_py_buf_hash(size_t n_args, const mp_obj_t *args) {
+    /* args: (buf[, offset[, length]]) -> 32-bit FNV-1a hash */
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[0], &bufinfo, MP_BUFFER_READ);
+    mp_int_t off_arg = (n_args >= 2) ? mp_obj_get_int(args[1]) : 0;
+    if (off_arg < 0 || (size_t)off_arg > bufinfo.len) {
+        mp_raise_ValueError(MP_ERROR_TEXT("offset out of range"));
+    }
+    size_t off = (size_t)off_arg;
+    size_t max_len = bufinfo.len - off;
+    size_t len = max_len;
+    if (n_args >= 3) {
+        mp_int_t len_arg = mp_obj_get_int(args[2]);
+        if (len_arg < 0 || (size_t)len_arg > max_len) {
+            mp_raise_ValueError(MP_ERROR_TEXT("length out of range"));
+        }
+        len = (size_t)len_arg;
+    }
+    const uint8_t *p = ((const uint8_t *)bufinfo.buf) + off;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return mp_obj_new_int_from_uint(h);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_buf_hash_obj, 1, 3, hal_py_buf_hash);
+
 static mp_obj_t hal_py_describe(void) {
     const hal_board_desc_t *desc = hal_board_get_desc();
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -122,18 +205,7 @@ static mp_obj_t hal_py_describe(void) {
         mp_obj_new_str(desc->chip_name, strlen(desc->chip_name)));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_caps), caps_to_py_list(desc->capabilities));
 
-    mp_obj_t mem = mp_obj_new_dict(2);
-    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_heap_free_bytes),
-        mp_obj_new_int_from_uint(esp_get_free_heap_size()));
-    size_t psram_bytes = 0;
-#if CONFIG_SPIRAM
-    if (esp_psram_is_initialized()) {
-        psram_bytes = esp_psram_get_size();
-    }
-#endif
-    mp_obj_dict_store(mem, MP_OBJ_NEW_QSTR(MP_QSTR_psram_bytes),
-        mp_obj_new_int_from_uint((mp_uint_t)psram_bytes));
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_memory), mem);
+    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_memory), hal_build_mem_dict());
 
     mp_obj_t ota = mp_obj_new_dict(2);
     const char *slot = (running != NULL) ? running->label : "unknown";
@@ -444,6 +516,8 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_board_info),        MP_ROM_PTR(&hal_py_board_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_has_cap),           MP_ROM_PTR(&hal_py_has_cap_obj) },
     { MP_ROM_QSTR(MP_QSTR_describe),          MP_ROM_PTR(&hal_py_describe_obj) },
+    { MP_ROM_QSTR(MP_QSTR_mem_info),          MP_ROM_PTR(&hal_py_mem_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_buf_hash),          MP_ROM_PTR(&hal_py_buf_hash_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_info),      MP_ROM_PTR(&hal_py_display_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_backlight), MP_ROM_PTR(&hal_py_display_backlight_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_fill),      MP_ROM_PTR(&hal_py_display_fill_obj) },

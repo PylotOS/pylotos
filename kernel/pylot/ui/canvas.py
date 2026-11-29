@@ -1,6 +1,7 @@
-"""Adaptive `framebuf.RGB565` display canvas with automatic low-RAM band fallback."""
+"""Adaptive `framebuf.RGB565` display canvas with dirty-band strip composition."""
 
 import gc
+import time
 
 import hal
 
@@ -11,14 +12,31 @@ try:
 except ImportError:
     framebuf = None
 
+_ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
+_ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
+
+STRIP_HEIGHT = 16
+
+
+def _hash_slice(buf, off, length):
+    """Return a 32-bit FNV-1a hash of `buf[off : off + length]`."""
+    fn = getattr(hal, "buf_hash", None)
+    if fn is not None:
+        return int(fn(buf, off, length))
+    h = 2166136261
+    mv = memoryview(buf)[off : off + length]
+    for b in mv:
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    return h
+
 
 class Canvas:
     """Resolution-adaptive RGB565 drawing surface backed by C DMA `hal.display_blit`.
 
-    Automatically uses a single full-frame buffer on boards with PSRAM or compact
-    panels (`<= 64.8 KB`, including Cardputer ADV `240x135`, StickC Plus2 `135x240`,
-    and AtomS3 `128x128`), and transparently falls back to 60-row tiled band
-    rendering on large displays without PSRAM (such as Core Basic `320x240`).
+    Uses a compact 16-row strip buffer on boards without PSRAM (e.g. 7.68 KB on
+    240x135 panels, 10.24 KB on 320x240 panels) and a full-frame buffer when PSRAM
+    is available. In both modes, every 16-row band is hashed before blitting so
+    unchanged bands are skipped cleanly without flicker.
     """
 
     def __init__(self):
@@ -29,39 +47,107 @@ class Canvas:
         self.controller = str(info.get("controller", "NONE"))
         self.compact = self.width < 180 or self.height < 160
         self._y_off = 0
+        self._strip_h = min(STRIP_HEIGHT, self.height) if self.height > 0 else STRIP_HEIGHT
         self._band_h = self.height
         self.buf = None
+        self._mv = None
         self.fb = None
+        self._band_hashes = []
+        self.stats = {
+            "frames": 0,
+            "pushed": 0,
+            "skipped": 0,
+            "last_ms": 0,
+            "band_h": 0,
+            "strip_h": self._strip_h,
+            "buf_bytes": 0,
+        }
 
         if self.present and self.width > 0 and self.height > 0:
             gc.collect()
             full_bytes = self.width * self.height * 2
             has_psram = bool(hal.has_cap("psram")) if hasattr(hal, "has_cap") else False
-            if has_psram or full_bytes <= 65536:
+            if has_psram:
                 try:
                     self.buf = bytearray(full_bytes)
                     self._band_h = self.height
                 except MemoryError:
                     self.buf = None
             if self.buf is None:
-                self._band_h = min(60, self.height)
+                self._band_h = self._strip_h
                 self.buf = bytearray(self.width * self._band_h * 2)
+            self._mv = memoryview(self.buf)
             self.fb = framebuf.FrameBuffer(
                 self.buf, self.width, self._band_h, framebuf.RGB565
             )
+            num_bands = (self.height + self._strip_h - 1) // self._strip_h
+            self._band_hashes = [None] * num_bands
+            self.stats["band_h"] = self._band_h
+            self.stats["buf_bytes"] = len(self.buf)
 
-    def render(self, draw_fn):
-        """Invoke `draw_fn(canvas)` and DMA-flush all scanlines to the panel."""
+    @property
+    def is_first_band(self):
+        """Return True on the top band of a render pass (once per frame)."""
+        return self._y_off == 0
+
+    def invalidate(self):
+        """Forget cached band hashes so the next render pushes every band."""
+        for i in range(len(self._band_hashes)):
+            self._band_hashes[i] = None
+
+    def render(self, draw_fn, force=False):
+        """Invoke `draw_fn(canvas)` and DMA-flush only changed 16-row bands."""
         if not self.present or self.fb is None:
             return
-        y0 = 0
-        while y0 < self.height:
-            sh = min(self._band_h, self.height - y0)
-            self._y_off = y0
+        t0 = _ticks_ms()
+        row_bytes = self.width * 2
+        strip_h = self._strip_h
+        pushed = 0
+        skipped = 0
+
+        if self._band_h == self.height:
+            # Full-frame buffer (PSRAM): draw once, then diff and blit per 16-row band.
+            self._y_off = 0
             draw_fn(self)
-            hal.display_blit(self.buf, 0, y0, self.width, sh)
-            y0 += self._band_h
-        self._y_off = 0
+            bi = 0
+            y0 = 0
+            while y0 < self.height:
+                sh = min(strip_h, self.height - y0)
+                off = y0 * row_bytes
+                nbytes = sh * row_bytes
+                h = _hash_slice(self.buf, off, nbytes)
+                if force or self._band_hashes[bi] != h:
+                    hal.display_blit(self._mv[off : off + nbytes], 0, y0, self.width, sh)
+                    self._band_hashes[bi] = h
+                    pushed += 1
+                else:
+                    skipped += 1
+                y0 += strip_h
+                bi += 1
+        else:
+            # Compact strip buffer (PSRAM-less): compose and diff one band at a time.
+            bi = 0
+            y0 = 0
+            while y0 < self.height:
+                sh = min(self._band_h, self.height - y0)
+                self._y_off = y0
+                draw_fn(self)
+                nbytes = sh * row_bytes
+                h = _hash_slice(self.buf, 0, nbytes)
+                if force or self._band_hashes[bi] != h:
+                    hal.display_blit(self.buf, 0, y0, self.width, sh)
+                    self._band_hashes[bi] = h
+                    pushed += 1
+                else:
+                    skipped += 1
+                y0 += self._band_h
+                bi += 1
+            self._y_off = 0
+
+        self.stats["frames"] += 1
+        self.stats["pushed"] += pushed
+        self.stats["skipped"] += skipped
+        self.stats["last_ms"] = max(0, _ticks_diff(_ticks_ms(), t0))
 
     def fill(self, col=theme.BG_MIDNIGHT):
         """Fill the active frame/band with `col`."""
@@ -71,7 +157,10 @@ class Canvas:
     def rect(self, x, y, w, h, col):
         """Draw a 1-pixel outline rectangle."""
         if self.fb is not None and w > 0 and h > 0:
-            self.fb.rect(int(x), int(y) - self._y_off, int(w), int(h), col)
+            ry = int(y) - self._y_off
+            if ry + h <= 0 or ry >= self._band_h:
+                return
+            self.fb.rect(int(x), ry, int(w), int(h), col)
 
     def fill_rect(self, x, y, w, h, col):
         """Draw a solid filled rectangle."""
@@ -91,7 +180,10 @@ class Canvas:
     def vline(self, x, y, h, col):
         """Draw a 1-pixel vertical line."""
         if self.fb is not None and h > 0:
-            self.fb.vline(int(x), int(y) - self._y_off, int(h), col)
+            ry = int(y) - self._y_off
+            if ry + h <= 0 or ry >= self._band_h:
+                return
+            self.fb.vline(int(x), ry, int(h), col)
 
     def text(self, s, x, y, col=theme.WHITE, max_chars=0):
         """Draw 8x8 crisp monospace text, optionally truncating to `max_chars`."""

@@ -19,7 +19,7 @@ from pylot.post import run_boot_post
 from pylot.tty import USBTTYService
 from pylot.ui import theme
 from pylot.ui.canvas import Canvas
-from pylot.ui.widgets import draw_status_bar
+from pylot.ui.widgets import ConfirmDialog, draw_status_bar
 from pylot.wifi import wifi
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
@@ -42,10 +42,31 @@ class PylotOSShell:
             "apps": AppRunnerScreen(self),
         }
         self.active_name = "launcher"
+        self._modal = None
         self.tty = USBTTYService(self)
 
     def mark_dirty(self):
         self._dirty = True
+
+    def request_confirmation(
+        self, action, target="", source="LAN", timeout_ms=30000, on_result=None
+    ):
+        """Show an on-device confirmation modal for a sensitive action."""
+        self._modal = ConfirmDialog(
+            action,
+            target=target,
+            source=source,
+            timeout_ms=timeout_ms,
+            on_result=on_result,
+        )
+        self._dirty = True
+        return self._modal
+
+    def _draw_active(self, cv):
+        if self._modal is not None:
+            self._modal.draw(cv)
+        else:
+            self._screens[self.active_name].draw(cv)
 
     def open_screen(self, name):
         if name in self._screens:
@@ -56,6 +77,7 @@ class PylotOSShell:
 
     def rerun_post(self):
         run_boot_post(self.cv, redraw_logo=True)
+        self.cv.invalidate()
         self._dirty = True
 
     def set_usb_stream(self, enable):
@@ -71,7 +93,6 @@ class PylotOSShell:
         """Emit the current UI screen over USB immediately (without flicker when cached)."""
         if not self.cv.present:
             return False
-        scr = self._screens[self.active_name]
         if (
             not self._dirty
             and self.cv.buf is not None
@@ -85,7 +106,7 @@ class PylotOSShell:
             hal.display_stream(True)
         try:
             self._dirty = False
-            scr.draw(self.cv)
+            self.cv.render(self._draw_active, force=True)
         finally:
             if not prev and hasattr(hal, "display_stream"):
                 hal.display_stream(False)
@@ -103,10 +124,15 @@ class PylotOSShell:
         """Inject a synthetic navigation key event into the active UI screen."""
         if not self.cv.present:
             return False
+        evt = (theme.EVT_KEY_DOWN, key_code, "", 0, 0, 0)
+        if self._modal is not None:
+            if self._modal.handle_event(evt) is not None:
+                self._modal = None
+            self._dirty = True
+            return True
         if key_code == theme.KEY_HOME:
             self.open_screen("launcher")
         else:
-            evt = (theme.EVT_KEY_DOWN, key_code, "", 0, 0, 0)
             self._screens[self.active_name].handle_event(evt, self.cv)
             self._dirty = True
         return True
@@ -139,14 +165,20 @@ class PylotOSShell:
                     evt = hal.input_poll()
                     if evt is None:
                         break
-                    if evt[0] == theme.EVT_KEY_DOWN and evt[1] == theme.KEY_HOME:
+                    if self._modal is not None:
+                        if self._modal.handle_event(evt) is not None:
+                            self._modal = None
+                    elif evt[0] == theme.EVT_KEY_DOWN and evt[1] == theme.KEY_HOME:
                         self.open_screen("launcher")
                     else:
                         self._screens[self.active_name].handle_event(evt, self.cv)
                     self._dirty = True
 
-            # 2. Periodic status bar & live diagnostics refresh
+            # 2. Periodic status bar, modal timeout, & live diagnostics refresh
             now = _ticks_ms()
+            if self._modal is not None and self._modal.is_expired(now):
+                self._modal = None
+                self._dirty = True
             scr = self._screens[self.active_name]
             if getattr(scr, "needs_live_refresh", False):
                 if _ticks_diff(now, last_live_ms) >= 200:
@@ -157,10 +189,10 @@ class PylotOSShell:
                 wifi.poll()
                 self._dirty = True
 
-            # 3. Render LCD frame only when state changed
+            # 3. Render LCD frame via dirty-band compositor when state changed
             if self.cv.present and self._dirty:
                 self._dirty = False
-                scr.draw(self.cv)
+                self.cv.render(self._draw_active)
 
             # 4. Poll USB Serial `pylot>` CLI without blocking
             tty_act = self.tty.poll_once()

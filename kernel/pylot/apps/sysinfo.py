@@ -40,5 +40,6 @@ class SysInfoScreen:
             self.shell.open_screen("launcher")
 
     def draw(self, cv):
-        self.refresh()
+        if getattr(cv, "is_first_band", True):
+            self.refresh()
         self.menu.draw(cv)

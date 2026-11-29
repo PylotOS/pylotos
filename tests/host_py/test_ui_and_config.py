@@ -43,6 +43,29 @@ def _install_mock_firmware_modules(
         "caps": list(caps),
     }
     hal_mod.has_cap = lambda c: c in caps
+    mem_snapshot = {
+        "heap_free_bytes": 196608,
+        "heap_min_free_bytes": 163840,
+        "heap_largest_block_bytes": 131072,
+        "dma_free_bytes": 180224,
+        "dma_largest_block_bytes": 114688,
+        "psram_bytes": psram_bytes,
+        "oom_count": 0,
+        "oom_last_size": 0,
+        "oom_last_caps": 0,
+    }
+
+    def _buf_hash(buf, off=0, length=None):
+        mv = memoryview(buf)
+        if length is None:
+            length = len(mv) - off
+        h = 2166136261
+        for b in mv[off : off + length]:
+            h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+        return h
+
+    hal_mod.mem_info = lambda: dict(mem_snapshot)
+    hal_mod.buf_hash = _buf_hash
     hal_mod.describe = lambda: {
         "kernel_version": "0.1.0-test",
         "api_version": 2,
@@ -51,7 +74,7 @@ def _install_mock_firmware_modules(
         "hw_revision": "v1.0",
         "chip": "esp32s3",
         "caps": list(caps),
-        "memory": {"heap_free_bytes": 196608, "psram_bytes": psram_bytes},
+        "memory": dict(mem_snapshot),
         "ota": {"running_slot": "ota_0", "rollback_pending": False},
     }
     hal_mod.display_info = lambda: {
@@ -185,14 +208,14 @@ def test_config_store_nvs_persistence_and_masking() -> None:
 
 
 def test_post_self_test_and_canvas_modes() -> None:
-    """Verify 7-stage POST checks on Cardputer ADV + tiled low-RAM fallback on 320x240."""
+    """Verify 7-stage POST checks + 16-row strip mode (no PSRAM) and full-frame mode (PSRAM)."""
     state = _install_mock_firmware_modules(width=240, height=135, psram_bytes=0)
     post = importlib.import_module("pylot.post")
     canvas_mod = importlib.import_module("pylot.ui.canvas")
 
     cv = canvas_mod.Canvas()
     assert cv.present is True
-    assert len(cv.buf) == 240 * 135 * 2  # Fits in single full-frame buffer!
+    assert len(cv.buf) == 240 * 16 * 2  # Compact 16-row strip buffer without PSRAM
 
     report = post.run_boot_post(cv)
     assert report["passed"] is True
@@ -200,15 +223,25 @@ def test_post_self_test_and_canvas_modes() -> None:
     assert len(state["splash_updates"]) >= 8  # 7 checks + final 100% READY beside big logo
     assert len(state["beeps"]) == 1
 
-    # Now verify a 320x240 board WITHOUT PSRAM (Core Basic) uses 60-row tiled bands!
+    # Verify a 320x240 board WITHOUT PSRAM (Core Basic) uses 16-row strips (15 bands)
     state2 = _install_mock_firmware_modules(
         board_id="m5stack_core_basic", width=320, height=240, psram_bytes=0
     )
     canvas_mod2 = importlib.import_module("pylot.ui.canvas")
     cv_tiled = canvas_mod2.Canvas()
-    assert len(cv_tiled.buf) == 320 * 60 * 2
+    assert len(cv_tiled.buf) == 320 * 16 * 2
     cv_tiled.render(lambda c: c.fill(0))
-    assert state2["blits"] == [(0, 0, 320, 60), (0, 60, 320, 60), (0, 120, 320, 60), (0, 180, 320, 60)]
+    assert len(state2["blits"]) == 15
+    assert state2["blits"][0] == (0, 0, 320, 16)
+    assert state2["blits"][-1] == (0, 224, 320, 16)
+
+    # Verify a 320x240 board WITH PSRAM (Core2) uses a full-frame buffer
+    _install_mock_firmware_modules(
+        board_id="m5stack_core2", width=320, height=240, psram_bytes=8 * 1024 * 1024
+    )
+    canvas_mod3 = importlib.import_module("pylot.ui.canvas")
+    cv_psram = canvas_mod3.Canvas()
+    assert len(cv_psram.buf) == 320 * 240 * 2
 
 
 def test_shell_screens_and_usb_tty_commands() -> None:
@@ -253,6 +286,15 @@ def test_shell_screens_and_usb_tty_commands() -> None:
 
     out_st, _ = tty_mod.execute_command("status", shell)
     assert "Cardputer ADV" in out_st
+    assert "maxblk" in out_st
+
+    out_mem, _ = tty_mod.execute_command("mem", shell)
+    assert "largest block" in out_mem and "Display:" in out_mem
+
+    out_mem_json, _ = tty_mod.execute_command("mem json", shell)
+    mem_obj = json.loads(out_mem_json)
+    assert mem_obj["heap"]["heap_largest_block_bytes"] == 131072
+    assert "display" in mem_obj
 
     out_post, _ = tty_mod.execute_command("selftest", shell)
     assert "ALL CHECKS PASSED" in out_post
