@@ -24,6 +24,11 @@ static hal_board_desc_t s_desc = {
     .display_height = FIRE_LCD_HEIGHT,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = FIRE_I2C_PORT,
+    .grove_sda_gpio = FIRE_I2C_SDA_GPIO,
+    .grove_scl_gpio = FIRE_I2C_SCL_GPIO,
+    .sd_spi_host = 2,
+    .sd_cs_gpio = FIRE_SD_CS_GPIO,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {
@@ -69,6 +74,7 @@ static const hal_audio_cfg_t s_audio_cfg = {
 
 esp_err_t hal_board_init(void) {
     (void)hal_i2c_bus_init(FIRE_I2C_PORT, FIRE_I2C_SDA_GPIO, FIRE_I2C_SCL_GPIO, FIRE_I2C_FREQ_HZ);
+    hal_spi_preinit_cs(FIRE_SD_CS_GPIO);
     s_desc.display = hal_panel_bind(&s_panel_cfg);
     hal_boot_splash_render(s_desc.display, "M5STACK FIRE", PYLOTOS_VERSION);
     s_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);

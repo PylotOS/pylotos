@@ -21,6 +21,11 @@ static hal_board_desc_t s_nanoc6_desc = {
     .display_height = 0,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = 0,
+    .grove_sda_gpio = NANOC6_GROVE_SDA_GPIO,
+    .grove_scl_gpio = NANOC6_GROVE_SCL_GPIO,
+    .sd_spi_host = 0,
+    .sd_cs_gpio = -1,
 };
 
 static const hal_input_cfg_t s_in_cfg = {
@@ -38,7 +43,6 @@ esp_err_t hal_board_init(void) {
     gpio_set_direction(NANOC6_LED_BLUE_GPIO, GPIO_MODE_OUTPUT);
     gpio_set_level(NANOC6_LED_BLUE_GPIO, 1);
 
-    (void)hal_i2c_bus_init(0, NANOC6_GROVE_SDA_GPIO, NANOC6_GROVE_SCL_GPIO, 400000);
     (void)hal_input_init(&s_in_cfg);
     return ESP_OK;
 }

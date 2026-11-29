@@ -25,6 +25,11 @@ static hal_board_desc_t s_desc = {
     .display_height = CARDPUTER_LCD_HEIGHT,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = 0,
+    .grove_sda_gpio = CARDPUTER_GROVE_SDA_GPIO,
+    .grove_scl_gpio = CARDPUTER_GROVE_SCL_GPIO,
+    .sd_spi_host = CARDPUTER_SD_HOST,
+    .sd_cs_gpio = CARDPUTER_SD_CS_GPIO,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {
@@ -82,7 +87,7 @@ static const hal_audio_cfg_t s_audio_cfg = {
 };
 
 esp_err_t hal_board_init(void) {
-    (void)hal_i2c_bus_init(0, CARDPUTER_GROVE_SDA_GPIO, CARDPUTER_GROVE_SCL_GPIO, 400000);
+    hal_spi_preinit_cs(CARDPUTER_SD_CS_GPIO);
     s_desc.display = hal_panel_bind(&s_panel_cfg);
     hal_boot_splash_render(s_desc.display, "CARDPUTER", PYLOTOS_VERSION);
     s_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);

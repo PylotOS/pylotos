@@ -47,6 +47,11 @@
 
 #define CORE2_SD_CS_GPIO      GPIO_NUM_4
 
+/* External HY2.0-4P Grove Port.A (on-demand I2C1) */
+#define CORE2_GROVE_PORT      1
+#define CORE2_GROVE_SDA_GPIO  GPIO_NUM_32
+#define CORE2_GROVE_SCL_GPIO  GPIO_NUM_33
+
 /* --------------------------------------------------------------------------
  * Capacitive Touch Interrupt (Active-Low from FT6336U)
  * -------------------------------------------------------------------------- */

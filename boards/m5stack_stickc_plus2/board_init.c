@@ -26,6 +26,11 @@ static hal_board_desc_t s_stickc_p2_desc = {
     .display_height = STICKC_P2_LCD_HEIGHT,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = 1,
+    .grove_sda_gpio = GPIO_NUM_32,
+    .grove_scl_gpio = GPIO_NUM_33,
+    .sd_spi_host = 0,
+    .sd_cs_gpio = -1,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {

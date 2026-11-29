@@ -7,8 +7,11 @@
  * - Board & telemetry: `board_info()`, `has_cap(name)`, `describe()`
  * - Display (`framebuf.RGB565` DMA bridge): `display_info()`, `display_backlight(pct)`,
  *   `display_fill(rgb565)`, `display_blit(buf, x, y, w, h)`
- * - Power & battery: `power_status()`, `power_off()`
- * - Bus diagnostics: `i2c_scan([port=0])`
+ * - Power & battery: `power_status()`, `power_off()`, `vibrate(pct[, ms])`,
+ *   `power_set_charge_ma(ma)`
+ * - Shared Bus Manager: `bus_info()`, `i2c_init(...)`, `i2c_recover([port])`,
+ *   `i2c_scan([port=0])`, `i2c_writeto(...)`, `i2c_readfrom(...)`,
+ *   `i2c_writeto_mem(...)`, `i2c_readfrom_mem(...)`
  * - Input (QWERTY / Touch / Encoder / Buttons): `input_poll()`, `input_matrix()`,
  *   `boot_btn_pressed()`
  * - Audio tone: `beep([freq_hz, duration_ms, volume_pct])`
@@ -32,6 +35,7 @@
 #include "hal_input.h"
 #include "hal_panel_cfg.h"
 #include "py/misc.h"
+#include "py/mperrno.h"
 #include "py/mphal.h"
 #include "py/obj.h"
 #include "py/runtime.h"
@@ -182,6 +186,86 @@ static mp_obj_t hal_py_buf_hash(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_buf_hash_obj, 1, 3, hal_py_buf_hash);
 
+static mp_obj_t hal_build_bus_dict(const hal_board_desc_t *desc) {
+    mp_obj_t i2c_list = mp_obj_new_list(0, NULL);
+    for (int port = 0; port < 2; ++port) {
+        hal_i2c_bus_info_t info;
+        if (hal_i2c_bus_get_info(port, &info)) {
+            mp_obj_t entry = mp_obj_new_dict(9);
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_port), MP_OBJ_NEW_SMALL_INT(port));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_ready),
+                mp_obj_new_bool(info.initialized));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_sda),
+                MP_OBJ_NEW_SMALL_INT(info.sda_gpio));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_scl),
+                MP_OBJ_NEW_SMALL_INT(info.scl_gpio));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_freq_hz),
+                mp_obj_new_int_from_uint(info.freq_hz));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_tx_count),
+                mp_obj_new_int_from_uint(info.tx_count));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_err_count),
+                mp_obj_new_int_from_uint(info.err_count));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_recover_count),
+                MP_OBJ_NEW_SMALL_INT(info.recover_count));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_cached_devs),
+                MP_OBJ_NEW_SMALL_INT(info.cached_devs));
+            mp_obj_list_append(i2c_list, entry);
+        }
+    }
+
+    mp_obj_t spi_list = mp_obj_new_list(0, NULL);
+    for (int host = 1; host <= 2; ++host) {
+        hal_spi_bus_info_t sinfo;
+        if (hal_spi_bus_get_info(host, &sinfo) && sinfo.initialized) {
+            mp_obj_t entry = mp_obj_new_dict(7);
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_host), MP_OBJ_NEW_SMALL_INT(host));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_ready), mp_const_true);
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_sck),
+                MP_OBJ_NEW_SMALL_INT(sinfo.sck_gpio));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_mosi),
+                MP_OBJ_NEW_SMALL_INT(sinfo.mosi_gpio));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_miso),
+                MP_OBJ_NEW_SMALL_INT(sinfo.miso_gpio));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_max_transfer_bytes),
+                mp_obj_new_int(sinfo.max_transfer_bytes));
+            mp_obj_dict_store(entry, MP_OBJ_NEW_QSTR(MP_QSTR_lock_count),
+                mp_obj_new_int_from_uint(sinfo.lock_count));
+            mp_obj_list_append(spi_list, entry);
+        }
+    }
+
+    bool grove_present = (desc->grove_sda_gpio >= 0 && desc->grove_scl_gpio >= 0 &&
+                          desc->grove_sda_gpio != desc->grove_scl_gpio);
+    mp_obj_t grove = mp_obj_new_dict(4);
+    mp_obj_dict_store(grove, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(grove_present));
+    mp_obj_dict_store(grove, MP_OBJ_NEW_QSTR(MP_QSTR_port),
+        MP_OBJ_NEW_SMALL_INT(grove_present ? desc->grove_i2c_port : -1));
+    mp_obj_dict_store(grove, MP_OBJ_NEW_QSTR(MP_QSTR_sda),
+        MP_OBJ_NEW_SMALL_INT(grove_present ? desc->grove_sda_gpio : -1));
+    mp_obj_dict_store(grove, MP_OBJ_NEW_QSTR(MP_QSTR_scl),
+        MP_OBJ_NEW_SMALL_INT(grove_present ? desc->grove_scl_gpio : -1));
+
+    bool sd_present = ((desc->capabilities & HAL_CAP_SDCARD) != 0 && desc->sd_cs_gpio >= 0);
+    mp_obj_t sdcard = mp_obj_new_dict(3);
+    mp_obj_dict_store(sdcard, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(sd_present));
+    mp_obj_dict_store(sdcard, MP_OBJ_NEW_QSTR(MP_QSTR_spi_host),
+        MP_OBJ_NEW_SMALL_INT(sd_present ? desc->sd_spi_host : 0));
+    mp_obj_dict_store(sdcard, MP_OBJ_NEW_QSTR(MP_QSTR_cs),
+        MP_OBJ_NEW_SMALL_INT(sd_present ? desc->sd_cs_gpio : -1));
+
+    mp_obj_t buses = mp_obj_new_dict(4);
+    mp_obj_dict_store(buses, MP_OBJ_NEW_QSTR(MP_QSTR_i2c), i2c_list);
+    mp_obj_dict_store(buses, MP_OBJ_NEW_QSTR(MP_QSTR_spi), spi_list);
+    mp_obj_dict_store(buses, MP_OBJ_NEW_QSTR(MP_QSTR_grove), grove);
+    mp_obj_dict_store(buses, MP_OBJ_NEW_QSTR(MP_QSTR_sdcard), sdcard);
+    return buses;
+}
+
+static mp_obj_t hal_py_bus_info(void) {
+    return hal_build_bus_dict(hal_board_get_desc());
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_bus_info_obj, hal_py_bus_info);
+
 static mp_obj_t hal_py_describe(void) {
     const hal_board_desc_t *desc = hal_board_get_desc();
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -192,10 +276,10 @@ static mp_obj_t hal_py_describe(void) {
         rollback_pending = (ota_state == ESP_OTA_IMG_PENDING_VERIFY);
     }
 
-    mp_obj_t root = mp_obj_new_dict(9);
+    mp_obj_t root = mp_obj_new_dict(10);
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_kernel_version),
         mp_obj_new_str(PYLOTOS_VERSION, strlen(PYLOTOS_VERSION)));
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_api_version), MP_OBJ_NEW_SMALL_INT(2));
+    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_api_version), MP_OBJ_NEW_SMALL_INT(3));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_board_id),
         mp_obj_new_str(desc->board_id, strlen(desc->board_id)));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_board_name),
@@ -207,6 +291,7 @@ static mp_obj_t hal_py_describe(void) {
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_caps), caps_to_py_list(desc->capabilities));
 
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_memory), hal_build_mem_dict());
+    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_buses), hal_build_bus_dict(desc));
 
     mp_obj_t ota = mp_obj_new_dict(2);
     const char *slot = (running != NULL) ? running->label : "unknown";
@@ -387,30 +472,52 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_boot_splash_progress_obj, 3, 4
 
 static mp_obj_t hal_py_power_status(void) {
     const hal_board_desc_t *desc = hal_board_get_desc();
-    mp_obj_t d = mp_obj_new_dict(4);
     const char *name = (desc->pmic != NULL) ? desc->pmic->name : "NONE";
-    uint16_t mv = 0;
-    uint8_t pct = 0;
-    bool chg = false;
-    bool has_bat = false;
+    hal_power_telemetry_t tel;
+    memset(&tel, 0, sizeof(tel));
+    tel.temp_c_x10 = HAL_PMIC_TEMP_UNAVAILABLE;
 
     if (desc->pmic != NULL) {
-        if (desc->pmic->get_battery_mv != NULL && desc->pmic->get_battery_mv(&mv) == ESP_OK) {
-            has_bat = true;
-        }
-        if (desc->pmic->get_battery_pct != NULL) {
-            (void)desc->pmic->get_battery_pct(&pct);
-        }
-        if (desc->pmic->is_charging != NULL) {
-            (void)desc->pmic->is_charging(&chg);
+        if (desc->pmic->get_telemetry != NULL && desc->pmic->get_telemetry(&tel) == ESP_OK) {
+            /* Full telemetry snapshot populated by PMIC/ADC driver */
+        } else {
+            if (desc->pmic->get_battery_mv != NULL &&
+                desc->pmic->get_battery_mv(&tel.battery_mv) == ESP_OK) {
+                tel.battery_present = (tel.battery_mv > 2500);
+            }
+            if (desc->pmic->get_battery_pct != NULL) {
+                (void)desc->pmic->get_battery_pct(&tel.battery_pct);
+            }
+            if (desc->pmic->is_charging != NULL) {
+                (void)desc->pmic->is_charging(&tel.charging);
+            }
         }
     }
 
+    mp_obj_t d = mp_obj_new_dict(9);
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_pmic), mp_obj_new_str(name, strlen(name)));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(has_bat));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_battery_mv), MP_OBJ_NEW_SMALL_INT(mv));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_battery_pct), MP_OBJ_NEW_SMALL_INT(pct));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_charging), mp_obj_new_bool(chg));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(tel.battery_present));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_battery_mv),
+        MP_OBJ_NEW_SMALL_INT(tel.battery_mv));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_battery_pct),
+        MP_OBJ_NEW_SMALL_INT(tel.battery_pct));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_charging), mp_obj_new_bool(tel.charging));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_vbus_present),
+        mp_obj_new_bool(tel.vbus_present));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_vbus_mv), MP_OBJ_NEW_SMALL_INT(tel.vbus_mv));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_current_ma),
+        MP_OBJ_NEW_SMALL_INT(tel.current_ma));
+    if (tel.temp_c_x10 == HAL_PMIC_TEMP_UNAVAILABLE) {
+        mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_temp_c), mp_const_none);
+    } else {
+#if MICROPY_PY_BUILTINS_FLOAT
+        mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_temp_c),
+            mp_obj_new_float((mp_float_t)tel.temp_c_x10 / (mp_float_t)10.0));
+#else
+        mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_temp_c),
+            MP_OBJ_NEW_SMALL_INT(tel.temp_c_x10 / 10));
+#endif
+    }
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_power_status_obj, hal_py_power_status);
@@ -424,7 +531,90 @@ static mp_obj_t hal_py_power_off(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_power_off_obj, hal_py_power_off);
 
-/* --- I2C Bus Scan Binding --- */
+static mp_obj_t hal_py_power_vibrate(size_t n_args, const mp_obj_t *args) {
+    /* args: (pct[, duration_ms=0]) -> bool */
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    int pct = mp_obj_get_int(args[0]);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (desc->pmic == NULL || desc->pmic->set_vibration == NULL) {
+        return mp_const_false;
+    }
+    if (desc->pmic->set_vibration((uint8_t)pct) != ESP_OK) {
+        return mp_const_false;
+    }
+    if (n_args >= 2) {
+        int ms = mp_obj_get_int(args[1]);
+        if (ms > 0 && pct > 0) {
+            mp_hal_delay_ms((mp_uint_t)ms);
+            (void)desc->pmic->set_vibration(0);
+        }
+    }
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_power_vibrate_obj, 1, 2, hal_py_power_vibrate);
+
+static mp_obj_t hal_py_power_set_charge_ma(mp_obj_t ma_obj) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    int ma = mp_obj_get_int(ma_obj);
+    if (ma < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("charge_ma < 0"));
+    }
+    if (desc->pmic == NULL || desc->pmic->set_charge_ma == NULL) {
+        return mp_const_false;
+    }
+    return mp_obj_new_bool(desc->pmic->set_charge_ma((uint16_t)ma) == ESP_OK);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_power_set_charge_ma_obj, hal_py_power_set_charge_ma);
+
+/* --- Shared I2C Bus Manager Bindings --- */
+
+static uint8_t hal_check_i2c_addr(mp_int_t addr) {
+    if (addr < 0x08 || addr > 0x77) {
+        mp_raise_ValueError(MP_ERROR_TEXT("I2C addr out of range"));
+    }
+    return (uint8_t)addr;
+}
+
+static NORETURN void hal_raise_i2c_err(esp_err_t err) {
+    if (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_STATE) {
+        mp_raise_OSError(MP_EINVAL);
+    }
+    mp_raise_OSError(MP_EIO);
+}
+
+static mp_obj_t hal_py_i2c_init(size_t n_args, const mp_obj_t *args) {
+    /* args: ([port=0, sda=-1, scl=-1, freq=400000]) -> bool */
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    int port = (n_args >= 1) ? mp_obj_get_int(args[0]) : 0;
+    int sda = (n_args >= 2) ? mp_obj_get_int(args[1]) : -1;
+    int scl = (n_args >= 3) ? mp_obj_get_int(args[2]) : -1;
+    mp_int_t freq_arg = (n_args >= 4) ? mp_obj_get_int(args[3]) : 400000;
+    if (freq_arg <= 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid freq"));
+    }
+    if ((sda < 0 || scl < 0) && hal_i2c_bus_is_ready(port)) {
+        return mp_const_true;
+    }
+    if ((sda < 0 || scl < 0) &&
+        desc->grove_sda_gpio >= 0 && desc->grove_scl_gpio >= 0 &&
+        desc->grove_sda_gpio != desc->grove_scl_gpio &&
+        port == desc->grove_i2c_port) {
+        sda = desc->grove_sda_gpio;
+        scl = desc->grove_scl_gpio;
+    }
+    if (sda < 0 || scl < 0 || sda == scl) {
+        mp_raise_ValueError(MP_ERROR_TEXT("sda/scl pins required"));
+    }
+    return mp_obj_new_bool(hal_i2c_bus_init(port, sda, scl, (uint32_t)freq_arg) == ESP_OK);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_i2c_init_obj, 0, 4, hal_py_i2c_init);
+
+static mp_obj_t hal_py_i2c_recover(size_t n_args, const mp_obj_t *args) {
+    int port = (n_args >= 1) ? mp_obj_get_int(args[0]) : 0;
+    return mp_obj_new_bool(hal_i2c_bus_recover(port) == ESP_OK);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_i2c_recover_obj, 0, 1, hal_py_i2c_recover);
 
 static mp_obj_t hal_py_i2c_scan(size_t n_args, const mp_obj_t *args) {
     int port = (n_args >= 1) ? mp_obj_get_int(args[0]) : 0;
@@ -437,6 +627,100 @@ static mp_obj_t hal_py_i2c_scan(size_t n_args, const mp_obj_t *args) {
     return list;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_i2c_scan_obj, 0, 1, hal_py_i2c_scan);
+
+static mp_obj_t hal_py_i2c_writeto(mp_obj_t port_obj, mp_obj_t addr_obj, mp_obj_t buf_obj) {
+    int port = mp_obj_get_int(port_obj);
+    uint8_t addr = hal_check_i2c_addr(mp_obj_get_int(addr_obj));
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(buf_obj, &bufinfo, MP_BUFFER_READ);
+    esp_err_t err = hal_i2c_writeto(port, addr, (const uint8_t *)bufinfo.buf, bufinfo.len);
+    if (err != ESP_OK) {
+        hal_raise_i2c_err(err);
+    }
+    return MP_OBJ_NEW_SMALL_INT((mp_int_t)bufinfo.len);
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(hal_py_i2c_writeto_obj, hal_py_i2c_writeto);
+
+static mp_obj_t hal_py_i2c_readfrom(mp_obj_t port_obj, mp_obj_t addr_obj, mp_obj_t nbytes_obj) {
+    int port = mp_obj_get_int(port_obj);
+    uint8_t addr = hal_check_i2c_addr(mp_obj_get_int(addr_obj));
+    mp_int_t nbytes = mp_obj_get_int(nbytes_obj);
+    if (nbytes < 0 || nbytes > 4096) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid length"));
+    }
+    if (nbytes == 0) {
+        return mp_const_empty_bytes;
+    }
+    vstr_t vstr;
+    vstr_init_len(&vstr, (size_t)nbytes);
+    esp_err_t err = hal_i2c_readfrom(port, addr, (uint8_t *)vstr.buf, (size_t)nbytes);
+    if (err != ESP_OK) {
+        vstr_clear(&vstr);
+        hal_raise_i2c_err(err);
+    }
+    mp_obj_t res = mp_obj_new_bytes((const byte *)vstr.buf, vstr.len);
+    vstr_clear(&vstr);
+    return res;
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(hal_py_i2c_readfrom_obj, hal_py_i2c_readfrom);
+
+static mp_obj_t hal_py_i2c_writeto_mem(size_t n_args, const mp_obj_t *args) {
+    /* args: (port, addr, reg, buf[, addrsize=8]) -> None */
+    int port = mp_obj_get_int(args[0]);
+    uint8_t addr = hal_check_i2c_addr(mp_obj_get_int(args[1]));
+    mp_int_t reg = mp_obj_get_int(args[2]);
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[3], &bufinfo, MP_BUFFER_READ);
+    int addrsize = (n_args >= 5) ? mp_obj_get_int(args[4]) : 8;
+    if (addrsize != 8 && addrsize != 16) {
+        mp_raise_ValueError(MP_ERROR_TEXT("addrsize must be 8 or 16"));
+    }
+    if (reg < 0 || (addrsize == 8 && reg > 0xFF) || reg > 0xFFFF) {
+        mp_raise_ValueError(MP_ERROR_TEXT("reg out of range"));
+    }
+    esp_err_t err = hal_i2c_write_mem(port, addr, (uint16_t)reg, (uint8_t)addrsize,
+                                      (const uint8_t *)bufinfo.buf, bufinfo.len);
+    if (err != ESP_OK) {
+        hal_raise_i2c_err(err);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_i2c_writeto_mem_obj, 4, 5,
+                                           hal_py_i2c_writeto_mem);
+
+static mp_obj_t hal_py_i2c_readfrom_mem(size_t n_args, const mp_obj_t *args) {
+    /* args: (port, addr, reg, nbytes[, addrsize=8]) -> bytes */
+    int port = mp_obj_get_int(args[0]);
+    uint8_t addr = hal_check_i2c_addr(mp_obj_get_int(args[1]));
+    mp_int_t reg = mp_obj_get_int(args[2]);
+    mp_int_t nbytes = mp_obj_get_int(args[3]);
+    int addrsize = (n_args >= 5) ? mp_obj_get_int(args[4]) : 8;
+    if (addrsize != 8 && addrsize != 16) {
+        mp_raise_ValueError(MP_ERROR_TEXT("addrsize must be 8 or 16"));
+    }
+    if (reg < 0 || (addrsize == 8 && reg > 0xFF) || reg > 0xFFFF) {
+        mp_raise_ValueError(MP_ERROR_TEXT("reg out of range"));
+    }
+    if (nbytes < 0 || nbytes > 4096) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid length"));
+    }
+    if (nbytes == 0) {
+        return mp_const_empty_bytes;
+    }
+    vstr_t vstr;
+    vstr_init_len(&vstr, (size_t)nbytes);
+    esp_err_t err = hal_i2c_read_mem(port, addr, (uint16_t)reg, (uint8_t)addrsize,
+                                     (uint8_t *)vstr.buf, (size_t)nbytes);
+    if (err != ESP_OK) {
+        vstr_clear(&vstr);
+        hal_raise_i2c_err(err);
+    }
+    mp_obj_t res = mp_obj_new_bytes((const byte *)vstr.buf, vstr.len);
+    vstr_clear(&vstr);
+    return res;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_i2c_readfrom_mem_obj, 4, 5,
+                                           hal_py_i2c_readfrom_mem);
 
 /* --- Input & Audio Bindings --- */
 
@@ -554,6 +838,7 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_has_cap),           MP_ROM_PTR(&hal_py_has_cap_obj) },
     { MP_ROM_QSTR(MP_QSTR_describe),          MP_ROM_PTR(&hal_py_describe_obj) },
     { MP_ROM_QSTR(MP_QSTR_mem_info),          MP_ROM_PTR(&hal_py_mem_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_bus_info),          MP_ROM_PTR(&hal_py_bus_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_buf_hash),          MP_ROM_PTR(&hal_py_buf_hash_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_info),      MP_ROM_PTR(&hal_py_display_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_backlight), MP_ROM_PTR(&hal_py_display_backlight_obj) },
@@ -567,7 +852,16 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_boot_splash_progress), MP_ROM_PTR(&hal_py_boot_splash_progress_obj) },
     { MP_ROM_QSTR(MP_QSTR_power_status),      MP_ROM_PTR(&hal_py_power_status_obj) },
     { MP_ROM_QSTR(MP_QSTR_power_off),         MP_ROM_PTR(&hal_py_power_off_obj) },
+    { MP_ROM_QSTR(MP_QSTR_vibrate),           MP_ROM_PTR(&hal_py_power_vibrate_obj) },
+    { MP_ROM_QSTR(MP_QSTR_power_vibrate),     MP_ROM_PTR(&hal_py_power_vibrate_obj) },
+    { MP_ROM_QSTR(MP_QSTR_power_set_charge_ma), MP_ROM_PTR(&hal_py_power_set_charge_ma_obj) },
+    { MP_ROM_QSTR(MP_QSTR_i2c_init),          MP_ROM_PTR(&hal_py_i2c_init_obj) },
+    { MP_ROM_QSTR(MP_QSTR_i2c_recover),       MP_ROM_PTR(&hal_py_i2c_recover_obj) },
     { MP_ROM_QSTR(MP_QSTR_i2c_scan),          MP_ROM_PTR(&hal_py_i2c_scan_obj) },
+    { MP_ROM_QSTR(MP_QSTR_i2c_writeto),       MP_ROM_PTR(&hal_py_i2c_writeto_obj) },
+    { MP_ROM_QSTR(MP_QSTR_i2c_readfrom),      MP_ROM_PTR(&hal_py_i2c_readfrom_obj) },
+    { MP_ROM_QSTR(MP_QSTR_i2c_writeto_mem),   MP_ROM_PTR(&hal_py_i2c_writeto_mem_obj) },
+    { MP_ROM_QSTR(MP_QSTR_i2c_readfrom_mem),  MP_ROM_PTR(&hal_py_i2c_readfrom_mem_obj) },
     { MP_ROM_QSTR(MP_QSTR_input_poll),        MP_ROM_PTR(&hal_py_input_poll_obj) },
     { MP_ROM_QSTR(MP_QSTR_input_matrix),      MP_ROM_PTR(&hal_py_input_matrix_obj) },
     { MP_ROM_QSTR(MP_QSTR_boot_btn_pressed),  MP_ROM_PTR(&hal_py_boot_btn_pressed_obj) },

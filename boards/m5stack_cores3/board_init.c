@@ -26,10 +26,16 @@ static hal_board_desc_t s_desc = {
     .display_height = CORES3_LCD_HEIGHT,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = 1,
+    .grove_sda_gpio = CORES3_GROVE_SDA_GPIO,
+    .grove_scl_gpio = CORES3_GROVE_SCL_GPIO,
+    .sd_spi_host = 1,
+    .sd_cs_gpio = CORES3_SD_CS_GPIO,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {
     .kind = HAL_PWR_AXP_AUTODETECT,
+    .axp_variant = HAL_AXP_VAR_CORES3,
     .i2c_port = CORES3_I2C_PORT,
     .pmic_i2c_addr = CORES3_I2C_ADDR_PMIC,
     .ioexp_i2c_addr = CORES3_I2C_ADDR_IOEXP,
@@ -69,7 +75,8 @@ static const hal_input_cfg_t s_in_cfg = {
 esp_err_t hal_board_init(void) {
     (void)hal_i2c_bus_init(CORES3_I2C_PORT, CORES3_I2C_SDA_GPIO, CORES3_I2C_SCL_GPIO,
                            CORES3_I2C_FREQ_HZ);
-    s_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);
+    s_desc.pmic = hal_power_bind(&s_pwr_cfg, &s_desc.hw_revision);
+    hal_spi_preinit_cs(CORES3_SD_CS_GPIO);
     s_desc.display = hal_panel_bind(&s_panel_cfg);
     hal_boot_splash_render(s_desc.display, "M5STACK CORES3", PYLOTOS_VERSION);
     (void)hal_input_init(&s_in_cfg);

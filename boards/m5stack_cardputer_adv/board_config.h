@@ -62,6 +62,13 @@
 #define CARDPUTER_ADV_I2S_DIN_GPIO   GPIO_NUM_46
 
 /* --------------------------------------------------------------------------
+ * External HY2.0-4P Grove Port.A (on-demand I2C1 / GPIO / UART)
+ * -------------------------------------------------------------------------- */
+#define CARDPUTER_ADV_GROVE_PORT     1
+#define CARDPUTER_ADV_GROVE_SDA_GPIO GPIO_NUM_2
+#define CARDPUTER_ADV_GROVE_SCL_GPIO GPIO_NUM_1
+
+/* --------------------------------------------------------------------------
  * Battery Voltage Sense, Infrared TX, and User Button
  * -------------------------------------------------------------------------- */
 #define CARDPUTER_ADV_BAT_ADC_GPIO   GPIO_NUM_10 /**< Voltage divider -> ADC1_CH9 */

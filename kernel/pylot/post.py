@@ -30,6 +30,29 @@ I2C_CHIP_NAMES = {
     0x75: "IP5306-Power",
 }
 
+
+def resolve_i2c_chip_name(addr, board_id="", pmic_name="", default="I2C-Device"):
+    """Disambiguate shared M5Stack 7-bit I2C addresses (`0x34`, `0x40`) by board & PMIC."""
+    if addr == 0x34:
+        if pmic_name == "AXP2101":
+            return "AXP2101-PMIC"
+        if pmic_name == "AXP192":
+            return "AXP192-PMIC"
+        if board_id == "m5stack_cardputer_adv" or (
+            not str(pmic_name).startswith("AXP")
+            and hasattr(hal, "has_cap")
+            and hal.has_cap("keyboard")
+        ):
+            return "TCA8418-Kbd"
+        return "PMIC/TCA8418"
+    if addr == 0x40:
+        if board_id == "m5stack_core2":
+            return "INA3221-Mon"
+        if board_id == "m5stack_cores3":
+            return "ES7210-ADC"
+        return "INA3221/ES7210"
+    return I2C_CHIP_NAMES.get(addr, default)
+
 # Expected internal I2C addresses per board (`0x34` on Cardputer ADV is TCA8418!)
 EXPECTED_I2C = {
     "m5stack_cardputer_adv": (0x34, 0x18, 0x68),
@@ -90,10 +113,15 @@ def run_checks(trigger_wifi=True):
 
     # 4. Power & Battery
     pwr = hal.power_status() if hasattr(hal, "power_status") else {"present": False, "pmic": "USB"}
+    pmic_name = pwr.get("pmic", "USB")
     if pwr.get("present") and pwr.get("battery_mv", 0) > 2500:
-        bdetail = "{}mV ({}%)".format(pwr["battery_mv"], pwr["battery_pct"])
+        bdetail = "{}mV ({}%{})".format(
+            pwr["battery_mv"],
+            pwr["battery_pct"],
+            " +CHG" if pwr.get("charging") else "",
+        )
     else:
-        bdetail = "{} (USB)".format(pwr.get("pmic", "USB"))
+        bdetail = "{} (USB)".format(pmic_name)
     checks.append({"name": "Power", "ok": True, "detail": bdetail})
 
     # 5. Shared I2C Bus Scan vs Expected Chips
@@ -106,10 +134,19 @@ def run_checks(trigger_wifi=True):
     i2c_ok = len(missing) == 0
     if not i2c_ok:
         warnings += 1
-    i2c_detail = "{} dev ({})".format(
-        len(addrs),
-        ",".join("0x{:02X}".format(a) for a in addrs[:4]) if addrs else "none",
-    )
+    if not expected and not addrs:
+        binfo = hal.bus_info() if hasattr(hal, "bus_info") else {}
+        i2c_ports = binfo.get("i2c", ())
+        port0_ready = any(p.get("port") == 0 and p.get("ready") for p in i2c_ports)
+        if not port0_ready and binfo.get("grove", {}).get("present"):
+            i2c_detail = "Grove on-demand"
+        else:
+            i2c_detail = "0 dev (none)"
+    else:
+        i2c_detail = "{} dev ({})".format(
+            len(addrs),
+            ",".join("0x{:02X}".format(a) for a in addrs[:4]) if addrs else "none",
+        )
     checks.append({"name": "I2C0 Bus", "ok": i2c_ok, "detail": i2c_detail})
 
     # 6. LittleFS `/vfs` Storage
@@ -135,7 +172,10 @@ def run_checks(trigger_wifi=True):
     checks.append({"name": "Wi-Fi", "ok": True, "detail": wf_detail})
 
     named_i2c = [
-        {"addr": "0x{:02X}".format(a), "name": I2C_CHIP_NAMES.get(a, "I2C-Device")}
+        {
+            "addr": "0x{:02X}".format(a),
+            "name": resolve_i2c_chip_name(a, board_id, pmic_name),
+        }
         for a in addrs
     ]
     return {

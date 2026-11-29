@@ -5,7 +5,8 @@
  * Multiple onboard peripherals frequently share the same physical bus on compact
  * ESP32 hardware (for example, `TCA8418` keyboard + `BMI270` IMU + `ES8311` codec
  * on M5Stack Cardputer ADV `I2C0`, or `ILI9342C` LCD + microSD on M5Stack Core2
- * `SPI3_HOST`). This module centralizes bus creation and FreeRTOS mutex locking.
+ * `SPI3_HOST`). This module centralizes bus creation, persistent device-handle
+ * caching, stuck-SDA bus recovery, and FreeRTOS mutex locking.
  */
 
 #pragma once
@@ -19,78 +20,97 @@
 extern "C" {
 #endif
 
+/** Runtime telemetry for an I2C controller managed by PylotOS. */
+typedef struct {
+    bool initialized;
+    int sda_gpio;
+    int scl_gpio;
+    uint32_t freq_hz;
+    uint32_t tx_count;
+    uint32_t err_count;
+    uint16_t recover_count;
+    uint8_t cached_devs;
+} hal_i2c_bus_info_t;
+
+/** Runtime telemetry for an SPI master host managed by PylotOS. */
+typedef struct {
+    bool initialized;
+    int sck_gpio;
+    int mosi_gpio;
+    int miso_gpio;
+    int max_transfer_bytes;
+    uint32_t lock_count;
+} hal_spi_bus_info_t;
+
 /**
  * @brief Initialize (or reuse) a shared hardware I2C master bus.
  *
- * Uses ESP-IDF v5.5+ next-generation `driver/i2c_master.h` so it coexists cleanly
- * with MicroPython v1.29's `MICROPY_HW_ESP_NEW_I2C_DRIVER`.
- *
- * @param port I2C controller index (`0` or `1`).
- * @param sda_gpio GPIO number for SDA.
- * @param scl_gpio GPIO number for SCL.
- * @param freq_hz Bus clock frequency in Hz (typically `400000`).
- * @return `ESP_OK` on success, or an ESP-IDF error code.
+ * Automatically checks whether a slave is holding SDA low across a soft reset
+ * and issues a 9-clock SCL + STOP recovery pulse sequence before attaching
+ * ESP-IDF's `i2c_master` driver.
  */
 esp_err_t hal_i2c_bus_init(int port, int sda_gpio, int scl_gpio, uint32_t freq_hz);
 
-/**
- * @brief Return true if the given I2C port has been initialized by PylotOS.
- */
+/** Return true if the given I2C port has been initialized by PylotOS. */
 bool hal_i2c_bus_is_ready(int port);
 
-/**
- * @brief Probe whether a 7-bit I2C target address ACKs on the bus.
- * @param port I2C controller index.
- * @param addr 7-bit I2C device address (`0x08..0x77`).
- * @return `ESP_OK` if the device acknowledged, error otherwise.
- */
+/** Populate @p out with pinout and transaction telemetry for @p port. */
+bool hal_i2c_bus_get_info(int port, hal_i2c_bus_info_t *out);
+
+/** Force an open-drain 9-clock SCL + STOP bus recovery and re-bind the master handle. */
+esp_err_t hal_i2c_bus_recover(int port);
+
+/** Probe whether a 7-bit I2C target address ACKs on the bus. */
 esp_err_t hal_i2c_probe(int port, uint8_t addr);
 
-/**
- * @brief Scan all valid 7-bit I2C addresses (`0x08..0x77`) on an initialized bus.
- * @param port I2C controller index.
- * @param[out] out_addrs Caller-allocated buffer receiving Responding 7-bit addresses.
- * @param max_addrs Capacity of `out_addrs`.
- * @return Number of responding devices written to `out_addrs`.
- */
+/** Scan all valid 7-bit I2C addresses (`0x08..0x77`) on an initialized bus. */
 size_t hal_i2c_scan(int port, uint8_t *out_addrs, size_t max_addrs);
 
-/**
- * @brief Write a single 8-bit register over the shared I2C bus under mutex lock.
- */
+/** Raw I2C master write under mutex lock using cached `i2c_master_dev_handle_t`. */
+esp_err_t hal_i2c_writeto(int port, uint8_t addr, const uint8_t *data, size_t len);
+
+/** Raw I2C master read under mutex lock using cached `i2c_master_dev_handle_t`. */
+esp_err_t hal_i2c_readfrom(int port, uint8_t addr, uint8_t *out_buf, size_t len);
+
+/** Write @p len bytes to an 8-bit or 16-bit (`reg_bits` = 8 or 16) register address. */
+esp_err_t hal_i2c_write_mem(int port, uint8_t addr, uint16_t reg, uint8_t reg_bits,
+                            const uint8_t *data, size_t len);
+
+/** Read @p len bytes from an 8-bit or 16-bit (`reg_bits` = 8 or 16) register address. */
+esp_err_t hal_i2c_read_mem(int port, uint8_t addr, uint16_t reg, uint8_t reg_bits,
+                           uint8_t *out_buf, size_t len);
+
+/** Write a single 8-bit register over the shared I2C bus under mutex lock. */
 esp_err_t hal_i2c_write_reg8(int port, uint8_t addr, uint8_t reg, uint8_t value);
 
-/**
- * @brief Read one or more contiguous registers over the shared I2C bus under mutex lock.
- */
+/** Read one or more contiguous 8-bit registers over the shared I2C bus under mutex lock. */
 esp_err_t hal_i2c_read_regs(int port, uint8_t addr, uint8_t reg, uint8_t *out_buf, size_t len);
 
-/**
- * @brief Read a single 8-bit register, returning `-1` on bus error.
- */
+/** Read a single 8-bit register, returning `-1` on bus error. */
 int hal_i2c_read_reg8(int port, uint8_t addr, uint8_t reg);
 
 /**
- * @brief Initialize (or reuse) a shared SPI master bus and create its FreeRTOS mutex.
+ * @brief Pull a shared SPI chip-select pin HIGH before `spi_bus_initialize`.
  *
- * @param host_id ESP-IDF `spi_host_device_t` (`1` = `SPI2_HOST`, `2` = `SPI3_HOST`).
- * @param sck_gpio Serial clock GPIO.
- * @param mosi_gpio MOSI data GPIO.
- * @param miso_gpio MISO data GPIO (`-1` if write-only LCD bus).
- * @param max_transfer_bytes Maximum DMA transfer chunk in bytes.
- * @return `ESP_OK` on success.
+ * Prevents unmounted SPI slaves (such as microSD cards sharing SPI with the LCD
+ * on Core2, CoreS3, Fire, and Core Basic) from floating active-low during boot.
  */
+void hal_spi_preinit_cs(int cs_gpio);
+
+/** Initialize (or reuse) a shared SPI master bus and create its FreeRTOS mutex. */
 esp_err_t hal_spi_bus_init(int host_id, int sck_gpio, int mosi_gpio, int miso_gpio,
                            int max_transfer_bytes);
 
-/**
- * @brief Acquire the mutex guarding a shared SPI host before multi-part transfers.
- */
+/** Populate @p out with pinout and lock telemetry for @p host_id. */
+bool hal_spi_bus_get_info(int host_id, hal_spi_bus_info_t *out);
+
+/** Attempt to acquire the shared SPI host mutex within @p timeout_ms (`UINT32_MAX` = forever). */
+bool hal_spi_bus_try_lock(int host_id, uint32_t timeout_ms);
+
+/** Acquire the mutex guarding a shared SPI host before multi-part transfers. */
 void hal_spi_bus_lock(int host_id);
 
-/**
- * @brief Release the mutex guarding a shared SPI host.
- */
+/** Release the mutex guarding a shared SPI host. */
 void hal_spi_bus_unlock(int host_id);
 
 #ifdef __cplusplus
