@@ -23,6 +23,7 @@ import time
 import hal
 import sys_ota
 
+from pylot import app_store
 from pylot.config import cfg
 from pylot.ui import theme
 from pylot.ui.widgets import draw_footer, draw_status_bar
@@ -240,6 +241,10 @@ class OtaManager:
         wf = wifi.status()
         ident = get_device_identity()
         has_key = bool(cfg.get("ota_key", ""))
+        apps_inv = app_store.list_apps(
+            boot_app=cfg.get("boot_app", ""),
+            boot_mode=cfg.get("boot_mode", "launcher"),
+        )
         return {
             "service": "pylotos-ota",
             "api_version": 1,
@@ -260,6 +265,11 @@ class OtaManager:
             "ota": ota,
             "auth_mode": "key" if has_key else "confirm",
             "lan_ota": bool(cfg.get("lan_ota", True)),
+            "apps_summary": {
+                "count": len(apps_inv["apps"]),
+                "boot_app": cfg.get("boot_app", "") if cfg.get("boot_mode") == "app" else "",
+                "free_kb": apps_inv["storage"].get("free_kb", 0),
+            },
             "busy": self.busy,
             "stage": self.stage,
             "progress_pct": self.progress_pct,

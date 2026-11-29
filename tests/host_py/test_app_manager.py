@@ -1,0 +1,468 @@
+"""Host unit & loopback HTTP integration tests for Phase 6.1 App Manager Engine."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import importlib
+import json
+import os
+import sys
+import types
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+def _install_app_mgr_mocks(
+    tmp_path: Path,
+    *,
+    ota_key: str = "",
+    boot_btn: bool = False,
+):
+    """Install stateful `hal`, `sys_ota`, `framebuf`, and isolated `app_store` root."""
+    nvs_store: dict[tuple[str, str], str] = {}
+    if ota_key:
+        nvs_store[("pylotos", "cfg")] = json.dumps({"ver": 1, "ota_key": ota_key})
+
+    heap_state = {"free": 180 * 1024}
+    beeps: list[tuple[int, int, int]] = []
+    splash_updates: list[tuple] = []
+
+    hal_mod = types.ModuleType("hal")
+    caps = ["display", "keyboard", "audio", "wifi", "ble"]
+    hal_mod.board_info = lambda: {
+        "board_id": "m5stack_cardputer_adv",
+        "board_name": "M5Stack Cardputer ADV",
+        "chip": "esp32s3",
+        "hw_revision": "v1.0",
+        "kernel_version": "0.2.0-test",
+        "caps": list(caps),
+    }
+    hal_mod.has_cap = lambda c: c in caps
+    hal_mod.mem_info = lambda: {
+        "heap_free_bytes": heap_state["free"],
+        "heap_min_free_bytes": heap_state["free"],
+        "heap_largest_block_bytes": 110 * 1024,
+        "dma_free_bytes": 120 * 1024,
+        "dma_largest_block_bytes": 90 * 1024,
+        "psram_bytes": 0,
+        "oom_count": 0,
+        "oom_last_size": 0,
+        "oom_last_caps": 0,
+    }
+    hal_mod.describe = lambda: {
+        "kernel_version": "0.2.0-test",
+        "api_version": 3,
+        "board_id": "m5stack_cardputer_adv",
+        "board_name": "M5Stack Cardputer ADV",
+        "hw_revision": "v1.0",
+        "chip": "esp32s3",
+        "caps": list(caps),
+        "memory": hal_mod.mem_info(),
+        "ota": {"running_slot": "ota_0", "rollback_pending": False},
+    }
+    hal_mod.display_info = lambda: {
+        "present": True,
+        "controller": "ST7789V2",
+        "width": 240,
+        "height": 135,
+    }
+    hal_mod.display_backlight = lambda _p: None
+    hal_mod.display_fill = lambda _c: None
+    hal_mod.display_blit = lambda *_a: None
+    hal_mod.display_stream = lambda _e=None: False
+    hal_mod.boot_splash = lambda: splash_updates.append(("SPLASH",))
+    hal_mod.boot_splash_progress = lambda *a: splash_updates.append(a)
+    hal_mod.power_status = lambda: {"pmic": "GPIO_ADC", "present": True, "battery_mv": 4100, "battery_pct": 92}
+    hal_mod.buf_hash = lambda buf, off=0, length=None: sum(memoryview(buf)[off : off + (length or len(buf) - off)])
+    hal_mod.input_poll = lambda: None
+    hal_mod.boot_btn_pressed = lambda: boot_btn
+    hal_mod.beep = lambda f=880, ms=45, v=40: beeps.append((f, ms, v))
+    hal_mod.nvs_get_str = lambda ns, k: nvs_store.get((ns, k))
+    hal_mod.nvs_set_str = lambda ns, k, v: (nvs_store.__setitem__((ns, k), str(v)) is None)
+    hal_mod.nvs_erase = lambda ns, k: (nvs_store.pop((ns, k), None) is not None)
+
+    ota_mod = types.ModuleType("sys_ota")
+    ota_mod.status = lambda: {
+        "running_slot": "ota_0",
+        "boot_slot": "ota_0",
+        "next_slot": "ota_1",
+        "state": "valid",
+        "rollback_pending": False,
+        "slot_size": 0x300000,
+    }
+    ota_mod.confirm_boot = lambda: True
+
+    fb_mod = types.ModuleType("framebuf")
+    fb_mod.RGB565 = 1
+
+    class DummyFB:
+        def __init__(self, buf, w, h, fmt):
+            self.buf, self.w, self.h, self.fmt = buf, w, h, fmt
+
+        def fill(self, _c):
+            pass
+
+        def rect(self, *_a):
+            pass
+
+        def fill_rect(self, *_a):
+            pass
+
+        def hline(self, *_a):
+            pass
+
+        def vline(self, *_a):
+            pass
+
+        def text(self, *_a):
+            pass
+
+    fb_mod.FrameBuffer = DummyFB
+
+    sys.modules["hal"] = hal_mod
+    sys.modules["sys_ota"] = ota_mod
+    sys.modules["framebuf"] = fb_mod
+    if not hasattr(os, "statvfs"):
+        os.statvfs = lambda _p: (4096, 4096, 512, 400, 400, 0, 0, 0, 0, 255)  # type: ignore[attr-defined]
+
+    for m in [name for name in list(sys.modules) if name == "pylot" or name.startswith("pylot.")]:
+        sys.modules.pop(m, None)
+
+    apps_dir = tmp_path / "apps"
+    apps_dir.mkdir(parents=True, exist_ok=True)
+    app_store = importlib.import_module("pylot.app_store")
+    app_store.set_root(str(apps_dir))
+    app_store.log_buf.clear()
+
+    return {"apps_dir": apps_dir, "heap": heap_state, "nvs": nvs_store, "beeps": beeps}
+
+
+def _http_req(
+    url: str,
+    *,
+    method: str = "GET",
+    body: bytes | dict | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    hdrs = dict(headers or {})
+    data = None
+    if isinstance(body, dict):
+        data = json.dumps(body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    elif isinstance(body, (bytes, bytearray)):
+        data = bytes(body)
+    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return (resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read())
+    except urllib.error.HTTPError as exc:
+        return (exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read())
+
+
+async def _do(fn, *args, **kwargs):
+    return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+def test_app_store_safety_atomic_backup_and_config(tmp_path: Path) -> None:
+    """Verify path sandboxing, atomic SHA-256 upload, `.bak` rollback, and deep-merge config."""
+    env = _install_app_mgr_mocks(tmp_path)
+    app_store = importlib.import_module("pylot.app_store")
+
+    # 1. Path traversal / hidden dir protection
+    for bad in ("../evil.py", "/abs.py", "a/b/c.py", ".meta/foo.json", "foo\\bar.py", ""):
+        try:
+            app_store.resolve_apps_path(bad)
+            raise AssertionError(f"Expected ValueError for {bad!r}")
+        except ValueError:
+            pass
+
+    # 2. Atomic upload with valid SHA-256 + backup + failed SHA rollback preservation
+    w = app_store.AtomicFileWriter()
+    v1 = b"print('version 1')\n"
+    w.begin("demo.py", expected_sha256=hashlib.sha256(v1).hexdigest())
+    w.write(v1)
+    r1 = w.finish()
+    assert r1["backed_up"] is False
+    assert (env["apps_dir"] / "demo.py").read_bytes() == v1
+
+    # Attempt corrupted upload -> old demo.py MUST stay intact
+    w2 = app_store.AtomicFileWriter()
+    w2.begin("demo.py", expected_sha256="0" * 64)
+    w2.write(b"print('corrupted')\n")
+    try:
+        w2.finish()
+        raise AssertionError("Expected SHA-256 mismatch error")
+    except ValueError:
+        pass
+    assert (env["apps_dir"] / "demo.py").read_bytes() == v1
+
+    # Valid v2 upload -> creates .bak/demo.py -> rollback restores v1
+    v2 = b"print('version 2')\n"
+    w3 = app_store.AtomicFileWriter()
+    w3.begin("demo.py", expected_sha256=hashlib.sha256(v2).hexdigest())
+    w3.write(v2)
+    r3 = w3.finish()
+    assert r3["backed_up"] is True
+    assert (env["apps_dir"] / "demo.py").read_bytes() == v2
+
+    app_store.rollback_app("demo")
+    assert (env["apps_dir"] / "demo.py").read_bytes() == v1
+
+    # 3. Companion config merge vs replace + meta provenance
+    app_store.write_app_config("demo", {"room": "Kitchen", "cal": {"offset": 1.5, "scale": 1.0}})
+    merged = app_store.update_app_config("demo", {"cal": {"offset": 2.2}, "role": "sensor"}, mode="merge")
+    assert merged == {"room": "Kitchen", "cal": {"offset": 2.2, "scale": 1.0}, "role": "sensor"}
+
+    app_store.write_app_meta("demo", {"repo": "PylotOS/sample-apps", "ref": "main", "commit": "abc1234"})
+    inv = app_store.list_apps()
+    assert len(inv["apps"]) == 1
+    assert inv["apps"][0]["meta"]["commit"] == "abc1234"
+
+
+def test_lan_app_manager_end_to_end_with_key(tmp_path: Path) -> None:
+    """Exercise `/api/apps/*` auth, upload, run, logs, Dev Hooks, stop, rollback & delete."""
+    env = _install_app_mgr_mocks(tmp_path, ota_key="DevSecretKey")
+    os_mod = importlib.import_module("pylot.os")
+    ota_mod = importlib.import_module("pylot.ota")
+
+    async def scenario() -> None:
+        shell = os_mod.PylotOSShell()
+        await shell.lan_ota.start("127.0.0.1", 0)
+        base = f"http://127.0.0.1:{shell.lan_ota.bound_port}"
+
+        try:
+            # 1. Public list yields fresh nonce + storage stats
+            st_c, _, raw_l = await _do(_http_req, f"{base}/api/apps/list")
+            assert st_c == 200
+            list_obj = json.loads(raw_l)
+            nonce = list_obj["nonce"]
+            assert list_obj["storage"]["free_kb"] > 0
+
+            # 2. Protected routes reject missing X-Pylot-Token
+            unauth_c, _, _ = await _do(_http_req, f"{base}/api/apps/logs")
+            assert unauth_c == 401
+
+            # 3. Acquire 30-min sliding Dev Session Token via SHA-256 challenge-response
+            digest = ota_mod.sha256_hex(f"{nonce}:DevSecretKey:apps-session")
+            ac, _, araw = await _do(
+                _http_req,
+                f"{base}/api/apps/auth",
+                method="POST",
+                body={"nonce": nonce, "auth_digest": digest},
+            )
+            assert ac == 200
+            auth_data = json.loads(araw)
+            token = auth_data["token"]
+            assert auth_data["ttl_sec"] == 1800
+            tok_hdr = {"X-Pylot-Token": token}
+
+            # 4. Upload v1 app + config merge + meta provenance + run
+            v1_src = (
+                b"import asyncio\n"
+                b"from pylot import app_config\n"
+                b"cfg = app_config.load({'room': 'default', 'step': 1})\n"
+                b"TELEMETRY = {'room': cfg['room'], 'step': cfg['step'], 'pings': 0}\n"
+                b"def do_ping(arg=None):\n"
+                b"    TELEMETRY['pings'] += 1\n"
+                b"    print('PING', TELEMETRY['pings'], arg)\n"
+                b"    return {'pong': TELEMETRY['pings']}\n"
+                b"ACTIONS = {'ping': do_ping}\n"
+                b"async def run(cv):\n"
+                b"    print('BOOTED', cfg['room'], cfg['local_cal'])\n"
+                b"    while not should_stop():\n"
+                b"        await asyncio.sleep(0.03)\n"
+            )
+            sha_v1 = hashlib.sha256(v1_src).hexdigest()
+
+            # Pre-seed local calibration key on device, then merge shared config
+            await _do(
+                _http_req,
+                f"{base}/api/apps/config",
+                method="POST",
+                headers=tok_hdr,
+                body={"app": "sensor", "mode": "replace", "config": {"local_cal": 42, "room": "Old"}},
+            )
+            mc, _, mraw = await _do(
+                _http_req,
+                f"{base}/api/apps/config",
+                method="POST",
+                headers=tok_hdr,
+                body={"app": "sensor", "mode": "merge", "config": {"room": "StudioA"}},
+            )
+            assert mc == 200
+            assert json.loads(mraw)["config"] == {"local_cal": 42, "room": "StudioA"}
+
+            up_hdrs = {
+                **tok_hdr,
+                "X-Pylot-SHA256": sha_v1,
+                "X-Pylot-Meta": json.dumps({"repo": "PylotOS/apps", "ref": "main", "commit": "111aaaa"}),
+            }
+            uc, _, uraw = await _do(
+                _http_req,
+                f"{base}/api/apps/upload?path=sensor.py&run=1",
+                method="POST",
+                headers=up_hdrs,
+                body=v1_src,
+            )
+            assert uc == 200
+            assert json.loads(uraw)["started"] is True
+            await asyncio.sleep(0.08)
+
+            # 5. Inspect live Wi-Fi logs, TELEMETRY, Heap delta & invoke ACTIONS RPC
+            lc, _, lraw = await _do(_http_req, f"{base}/api/apps/logs?since=0", headers=tok_hdr)
+            assert lc == 200
+            logs_obj = json.loads(lraw)
+            assert logs_obj["running"] is True
+            assert any("BOOTED StudioA 42" in ln["text"] for ln in logs_obj["lines"])
+            seq1 = logs_obj["seq"]
+
+            # Simulate heap allocation while app is running to verify heap_delta_kb
+            env["heap"]["free"] = 164 * 1024
+            sc, _, sraw = await _do(_http_req, f"{base}/api/apps/state", headers=tok_hdr)
+            assert sc == 200
+            st_obj = json.loads(sraw)
+            assert st_obj["telemetry"]["room"] == "StudioA"
+            assert "ping" in st_obj["actions"]
+            assert st_obj["heap_delta_kb"] == -16
+
+            rc, _, rraw = await _do(
+                _http_req,
+                f"{base}/api/apps/action",
+                method="POST",
+                headers=tok_hdr,
+                body={"action": "ping", "args": "hello"},
+            )
+            assert rc == 200
+            assert json.loads(rraw)["result"] == {"pong": 1}
+
+            # Incremental log read (since=seq1) catches the ping stdout line!
+            _, _, l2raw = await _do(_http_req, f"{base}/api/apps/logs?since={seq1}", headers=tok_hdr)
+            assert any("PING 1 hello" in ln["text"] for ln in json.loads(l2raw)["lines"])
+
+            # 6. Read back raw file with SHA header & stop running app
+            rd_c, rd_h, rd_b = await _do(_http_req, f"{base}/api/apps/read?path=sensor.py", headers=tok_hdr)
+            assert rd_c == 200 and rd_b == v1_src and rd_h["x-pylot-sha256"] == sha_v1
+
+            stc, _, _ = await _do(_http_req, f"{base}/api/apps/stop", method="POST", headers=tok_hdr, body={})
+            assert stc == 200
+            await asyncio.sleep(0.05)
+            assert shell.app_running is False
+
+            # 7. Upload crashing v2 with rollback_guard=1 -> auto-rolls back to v1!
+            env["heap"]["free"] = 180 * 1024
+            bad_v2 = b"raise RuntimeError('boom on startup')\n"
+            bad_c, _, _ = await _do(
+                _http_req,
+                f"{base}/api/apps/upload?path=sensor.py&run=1&rollback_guard=1",
+                method="POST",
+                headers={**tok_hdr, "X-Pylot-SHA256": hashlib.sha256(bad_v2).hexdigest()},
+                body=bad_v2,
+            )
+            assert bad_c == 200
+            await asyncio.sleep(0.1)
+            assert (env["apps_dir"] / "sensor.py").read_bytes() == v1_src
+            _, _, l3raw = await _do(_http_req, f"{base}/api/apps/logs?since={seq1}", headers=tok_hdr)
+            l3 = json.loads(l3raw)
+            assert l3["last_exit"] == "rolled_back"
+            assert any("ROLLBACK" in ln["text"] for ln in l3["lines"])
+
+            # 8. Autostart toggle + delete app + config
+            auc, _, auraw = await _do(
+                _http_req,
+                f"{base}/api/apps/autostart",
+                method="POST",
+                headers=tok_hdr,
+                body={"app": "sensor"},
+            )
+            assert auc == 200 and json.loads(auraw)["boot_app"] == "sensor"
+
+            dc, _, _ = await _do(
+                _http_req,
+                f"{base}/api/apps/delete",
+                method="POST",
+                headers=tok_hdr,
+                body={"app": "sensor", "include_config": True},
+            )
+            assert dc == 200
+            assert not (env["apps_dir"] / "sensor.py").exists()
+            assert not (env["apps_dir"] / "sensor.json").exists()
+        finally:
+            await shell.lan_ota.stop()
+
+    asyncio.run(scenario())
+
+
+def test_confirm_dialog_session_boot_escape_and_tty(tmp_path: Path) -> None:
+    """Verify no-key ConfirmDialog dev session, Boot-btn safe-boot escape, and TTY `apps` CLI."""
+    # 1. No ota_key -> ConfirmDialog requested once, grants 30-min session
+    _install_app_mgr_mocks(tmp_path, ota_key="", boot_btn=True)
+    os_mod = importlib.import_module("pylot.os")
+    tty_mod = importlib.import_module("pylot.tty")
+    cfg = importlib.import_module("pylot.config").cfg
+    app_store = importlib.import_module("pylot.app_store")
+
+    async def confirm_scenario() -> None:
+        shell = os_mod.PylotOSShell()
+        await shell.lan_ota.start("127.0.0.1", 0)
+        base = f"http://127.0.0.1:{shell.lan_ota.bound_port}"
+        try:
+            async def auto_approve():
+                while shell._modal is None:
+                    await asyncio.sleep(0.01)
+                shell._modal._resolve(True)
+                shell._modal = None
+
+            approver = asyncio.create_task(auto_approve())
+            ac, _, araw = await _do(
+                _http_req,
+                f"{base}/api/apps/auth",
+                method="POST",
+                body={"scope": "Browser Studio"},
+            )
+            await approver
+            assert ac == 200
+            token = json.loads(araw)["token"]
+
+            # Subsequent protected upload works WITHOUT triggering ConfirmDialog again!
+            assert shell._modal is None
+            src = b"print('hi from safe app')\n"
+            uc, _, _ = await _do(
+                _http_req,
+                f"{base}/api/apps/upload?path=demo_safe.py",
+                method="POST",
+                headers={"X-Pylot-Token": token, "X-Pylot-SHA256": hashlib.sha256(src).hexdigest()},
+                body=src,
+            )
+            assert uc == 200
+        finally:
+            await shell.lan_ota.stop()
+
+    asyncio.run(confirm_scenario())
+
+    # 2. TTY subcommands + Safe-boot bypass when Boot button (G0/BtnA) is held
+    shell2 = os_mod.PylotOSShell()
+    out_auto, _ = tty_mod.execute_command("apps autostart demo_safe", shell2)
+    assert "demo_safe" in out_auto
+    assert cfg.get("boot_mode") == "app" and cfg.get("boot_app") == "demo_safe"
+
+    out_cfg, _ = tty_mod.execute_command('apps config demo_safe {"mode":"field"}', shell2)
+    assert '"field"' in out_cfg
+
+    out_ls, _ = tty_mod.execute_command("apps", shell2)
+    assert "demo_safe.py" in out_ls and "BOOT" in out_ls and "CFG" in out_ls
+
+    # Run `shell2.run_async()` briefly while `boot_btn_pressed()` == True -> must NOT auto-start!
+    async def check_safe_boot() -> None:
+        task = asyncio.create_task(shell2.run_async())
+        await asyncio.sleep(0.05)
+        assert shell2.app_running is False
+        shell2.running = False
+        await task
+
+    asyncio.run(check_safe_boot())
+
+    out_rm, _ = tty_mod.execute_command("apps rm demo_safe", shell2)
+    assert "Removed" in out_rm
+    assert app_store.list_apps()["apps"] == []

@@ -91,9 +91,30 @@ class PylotOSShell:
         self._modal = None
         self._identify_until_ms = 0
         self.app_running = False
+        self.app_stop_requested = False
         self._remote_keys = []
         self.tty = USBTTYService(self)
         self.lan_ota = LanOtaServer(self)
+
+    def start_app(self, name_or_path, rollback_guard_ms=0):
+        """Start an installed `/apps` application on the active display."""
+        return self._screens["apps"].start_app(
+            name_or_path, cv=self.cv, rollback_guard_ms=rollback_guard_ms
+        )
+
+    async def start_app_async(self, name_or_path, rollback_guard_ms=0):
+        """Stop any running app and start `name_or_path` asynchronously."""
+        return await self._screens["apps"].start_app_async(
+            name_or_path, cv=self.cv, rollback_guard_ms=rollback_guard_ms
+        )
+
+    async def stop_app(self):
+        """Cooperatively stop the currently running app and return to UI."""
+        return await self._screens["apps"].stop_app()
+
+    def app_status(self):
+        """Return active app lifecycle, telemetry, and heap-delta status dict."""
+        return self._screens["apps"].get_app_state()
 
     def mark_dirty(self):
         self._dirty = True
@@ -274,6 +295,19 @@ class PylotOSShell:
         last_status_ms = _ticks_ms()
         last_live_ms = last_status_ms
         self.tty.print_prompt()
+
+        # Auto-start configured boot_app unless Boot/BtnA is held (safe-boot escape)
+        if cfg.get("boot_mode", "launcher") == "app" and cfg.get("boot_app", ""):
+            held = bool(hal.boot_btn_pressed()) if hasattr(hal, "boot_btn_pressed") else False
+            if not held:
+                try:
+                    await self.start_app_async(cfg.get("boot_app"), rollback_guard_ms=5000)
+                except Exception as exc:
+                    from pylot import app_store
+
+                    app_store.log_buf.append(
+                        "[AUTOSTART] skipped {}: {}".format(cfg.get("boot_app"), exc), "warn"
+                    )
 
         try:
             while self.running:

@@ -11,7 +11,6 @@ except ImportError:
     import ujson as json  # type: ignore
 
 import gc
-import os
 import sys
 
 try:
@@ -23,6 +22,7 @@ import hal
 import sys_ota
 
 import pylot
+from pylot import app_store
 from pylot.bus import grove_i2c
 from pylot.config import cfg
 from pylot.ota import ota_mgr
@@ -61,7 +61,7 @@ PylotOS USB TTY Commands:
   config                     Show persisted NVS settings (passwords masked)
   set <key> <value>          Update an NVS setting (e.g. `set brightness 90`)
   reset-config               Restore factory NVS defaults
-  apps                       List installed `/apps/*.py` scripts
+  apps [list|run|stop|rollback|autostart|config|logs|rm]  Manage `/apps` & configs
   ota [status|check|update|rollback]  Inspect or trigger OS Dual-OTA firmware updates
   beep [freq_hz]             Play a short diagnostic tone
   reboot                     Soft-reboot the microcontroller
@@ -302,11 +302,104 @@ def execute_command(line, shell=None):
         return ("NVS settings reset to factory defaults.", None)
 
     if cmd == "apps":
-        try:
-            files = sorted(os.listdir("/apps"))
-        except Exception:
-            files = []
-        return ("/apps: " + (", ".join(files) if files else "(empty)"), None)
+        sub = parts[1].lower() if len(parts) > 1 else "list"
+        apps_scr = shell._screens.get("apps") if shell is not None else None
+        active = getattr(apps_scr, "active_app", None)
+        if sub in ("list", "ls"):
+            inv = app_store.list_apps(
+                active_app=active,
+                boot_app=cfg.get("boot_app", ""),
+                boot_mode=cfg.get("boot_mode", "launcher"),
+            )
+            items = inv["apps"]
+            if not items:
+                return ("/apps: (empty)", None)
+            lines = []
+            for it in items:
+                tags = []
+                if it["running"]:
+                    tags.append("RUN")
+                if it["autostart"]:
+                    tags.append("BOOT")
+                if it["has_config"]:
+                    tags.append("CFG")
+                if it["has_backup"]:
+                    tags.append("BAK")
+                tag_str = " [{}]".format(",".join(tags)) if tags else ""
+                lines.append("  {:<18} {:>5} B{}".format(it["entry"], it["size"], tag_str))
+            st = inv["storage"]
+            if st.get("total_kb", 0) > 0:
+                lines.append(
+                    "  LittleFS: {} KB free / {} KB total".format(st["free_kb"], st["total_kb"])
+                )
+            return ("/apps:\n" + "\n".join(lines), None)
+        if sub == "run" and len(parts) >= 3:
+            if shell is None:
+                return ("No active shell.", None)
+            try:
+                app_name = shell.start_app(parts[2])
+                return ("Started /apps/{}".format(app_name), None)
+            except Exception as exc:
+                return ("App start failed: {}".format(exc), None)
+        if sub == "stop":
+            if shell is None or not getattr(shell, "app_running", False):
+                return ("No app currently running.", None)
+            shell.app_stop_requested = True
+            if apps_scr is not None and apps_scr._app_task is not None:
+                if hasattr(apps_scr._app_task, "cancel"):
+                    try:
+                        apps_scr._app_task.cancel()
+                    except Exception:
+                        pass
+            return ("Stop requested for {}.".format(active or "active app"), None)
+        if sub == "rollback" and len(parts) >= 3:
+            try:
+                res = app_store.rollback_app(parts[2])
+                return ("Rolled back {}.".format(res["restored"]), None)
+            except Exception as exc:
+                return ("Rollback failed: {}".format(exc), None)
+        if sub == "autostart" and len(parts) >= 3:
+            tgt = parts[2].strip()
+            if tgt.lower() in ("off", "none", "clear", "-"):
+                cfg.update({"boot_app": "", "boot_mode": "launcher"}, save=True)
+                return ("Boot auto-start cleared (boot_mode=launcher).", None)
+            try:
+                app_name = app_store.normalize_app_name(tgt)
+                cfg.update({"boot_app": app_name, "boot_mode": "app"}, save=True)
+                return ("Boot auto-start set to '{}'.".format(app_name), None)
+            except Exception as exc:
+                return ("Autostart failed: {}".format(exc), None)
+        if sub == "config" and len(parts) >= 3:
+            app_arg = parts[2]
+            if len(parts) == 3:
+                return (json.dumps(app_store.read_app_config(app_arg)), None)
+            raw_json = " ".join(parts[3:])
+            try:
+                patch = json.loads(raw_json)
+                merged = app_store.update_app_config(app_arg, patch, mode="merge")
+                return (json.dumps(merged), None)
+            except Exception as exc:
+                return ("Config update failed: {}".format(exc), None)
+        if sub == "logs":
+            since = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+            data = app_store.log_buf.read_since(since)
+            if not data["lines"]:
+                return ("(no app log lines)", None)
+            return (
+                "\n".join("[{}] {}".format(ln["level"], ln["text"]) for ln in data["lines"]),
+                None,
+            )
+        if sub in ("rm", "del", "delete") and len(parts) >= 3:
+            try:
+                removed = app_store.delete_app(parts[2], include_config=True)
+                return ("Removed." if removed else "App not found.", None)
+            except Exception as exc:
+                return ("Delete failed: {}".format(exc), None)
+        return (
+            "Usage: apps [list | run <name> | stop | rollback <name> | "
+            "autostart <name|off> | config <name> [json] | logs | rm <name>]",
+            None,
+        )
 
     if cmd == "ota":
         sub = parts[1].lower() if len(parts) > 1 else "status"
