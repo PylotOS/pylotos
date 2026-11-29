@@ -1,9 +1,14 @@
-"""Reusable PylotOS UI widgets (`StatusBar`, `FooterHint`, `MenuList`, `TextInput`)."""
+"""Reusable PylotOS UI widgets (`StatusBar`, `FooterHint`, `MenuList`, `TextInput`, `ConfirmDialog`)."""
+
+import time
 
 import hal
 
 from pylot.ui import theme
 from pylot.wifi import wifi
+
+_ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
+_ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
 
 
 def draw_status_bar(cv, title="PylotOS"):
@@ -268,3 +273,74 @@ class TextInputModal:
                     x_cur += len(tok) * 8 + 6
                 if x_cur > cv.width - 16:
                     break
+
+
+class ConfirmDialog:
+    """Non-blocking on-device confirmation modal (`Enter`/`Y` allow, `Esc`/`N` deny)."""
+
+    def __init__(self, action, target="", source="LAN", timeout_ms=30000, on_result=None):
+        self.action = str(action or "")
+        self.target = str(target or "")
+        self.source = str(source or "LAN")
+        self.timeout_ms = max(1000, int(timeout_ms))
+        self._created_ms = _ticks_ms()
+        self._on_result = on_result
+        self.result = None
+
+    def _resolve(self, approved):
+        if self.result is None:
+            self.result = bool(approved)
+            if callable(self._on_result):
+                self._on_result(self.result)
+        return self.result
+
+    def is_expired(self, now_ms=None):
+        """Return True if the confirmation dialog exceeded `timeout_ms`."""
+        if self.result is not None:
+            return False
+        now = _ticks_ms() if now_ms is None else now_ms
+        if _ticks_diff(now, self._created_ms) >= self.timeout_ms:
+            self._resolve(False)
+            return True
+        return False
+
+    def handle_event(self, evt, now_ms=None):
+        """Process input and return `True` (allow), `False` (deny), or `None` (pending)."""
+        if self.result is not None:
+            return self.result
+        if self.is_expired(now_ms):
+            return False
+        if not evt:
+            return None
+        etype, code, ch, _mod, _x, _y = evt
+        if etype != theme.EVT_KEY_DOWN:
+            return None
+        c_low = (ch or "").lower()
+        if code == theme.KEY_ENTER or c_low == "y":
+            return self._resolve(True)
+        if code in (theme.KEY_ESC, theme.KEY_BACKSPACE) or c_low == "n":
+            return self._resolve(False)
+        return None
+
+    def draw(self, cv):
+        """Render a high-contrast confirmation card with action metadata and key hints."""
+        cv.fill(theme.BG_MIDNIGHT)
+        draw_status_bar(cv, "Confirm: " + self.source)
+        draw_footer(cv, "Enter/Y:Allow  Esc/N:Deny")
+
+        margin = 6
+        box_y = 22
+        box_h = max(60, cv.height - 40)
+        box_w = cv.width - margin * 2
+        cv.fill_rect(margin, box_y, box_w, box_h, theme.BG_SURFACE)
+        cv.rect(margin, box_y, box_w, box_h, theme.GOLD)
+        cv.fill_rect(margin + 1, box_y + 1, box_w - 2, 14, theme.BG_DARK)
+        max_c = max(8, (box_w - 10) // 8)
+        cv.text("APPROVAL REQUIRED", margin + 5, box_y + 4, theme.GOLD_HI, max_c)
+        cv.text("Act: " + self.action, margin + 5, box_y + 21, theme.WHITE, max_c)
+        if self.target:
+            cv.text("Tgt: " + self.target, margin + 5, box_y + 35, theme.CYAN, max_c)
+        rem_s = max(
+            0, (self.timeout_ms - _ticks_diff(_ticks_ms(), self._created_ms)) // 1000
+        )
+        cv.text("Timeout: {}s".format(rem_s), margin + 5, box_y + box_h - 14, theme.MUTED, max_c)

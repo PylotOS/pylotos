@@ -23,6 +23,7 @@ class DiagnosticsScreen:
         self.last_evt = None
         self.esc_streak = 0
         self.i2c_list = []
+        self._pwr_rows = []
         self.menu = MenuList(
             "Diagnostics",
             [
@@ -217,28 +218,45 @@ class DiagnosticsScreen:
         cv.fill(theme.BG_MIDNIGHT)
         draw_status_bar(cv, "Power & Memory")
         draw_footer(cv, "Any key:Back")
-        pwr = hal.power_status() if hasattr(hal, "power_status") else {}
-        desc = hal.describe()
-        gc.collect()
-        free_fn = getattr(gc, "mem_free", lambda: 0)
-        heap_kb = int(desc.get("memory", {}).get("heap_free_bytes", free_fn())) // 1024
-        psram_kb = int(desc.get("memory", {}).get("psram_bytes", 0)) // 1024
-        try:
-            st = os.statvfs("/")
-            vfs_kb = (st[0] * st[3]) // 1024
-        except Exception:
-            vfs_kb = 0
+        if getattr(cv, "is_first_band", True) or not self._pwr_rows:
+            pwr = hal.power_status() if hasattr(hal, "power_status") else {}
+            mem = (
+                hal.mem_info()
+                if hasattr(hal, "mem_info")
+                else hal.describe().get("memory", {})
+            )
+            gc.collect()
+            free_fn = getattr(gc, "mem_free", lambda: 0)
+            heap_kb = int(mem.get("heap_free_bytes", free_fn())) // 1024
+            min_kb = int(mem.get("heap_min_free_bytes", heap_kb * 1024)) // 1024
+            blk_kb = int(mem.get("heap_largest_block_bytes", 0)) // 1024
+            psram_kb = int(mem.get("psram_bytes", 0)) // 1024
+            oom_cnt = int(mem.get("oom_count", 0))
+            try:
+                st = os.statvfs("/")
+                vfs_kb = (st[0] * st[3]) // 1024
+            except Exception:
+                vfs_kb = 0
+            cstats = getattr(cv, "stats", {})
+            self._pwr_rows = [
+                ("Battery:", "{}mV {}%{}".format(
+                    pwr.get("battery_mv", 0),
+                    pwr.get("battery_pct", 0),
+                    " CHG" if pwr.get("charging") else "",
+                )),
+                ("Heap:", "{}K (min {}K)".format(heap_kb, min_kb)),
+                ("MaxBlk:", "{}K  OOM:{}".format(blk_kb, oom_cnt)),
+                ("PSRAM/FS:", "{}K / {}K".format(psram_kb, vfs_kb)),
+                ("UI Band:", "{}p/{}s ({}B)".format(
+                    cstats.get("pushed", 0),
+                    cstats.get("skipped", 0),
+                    cstats.get("buf_bytes", 0),
+                )),
+                ("PMIC:", str(pwr.get("pmic", "NONE"))),
+            ]
 
-        rows = [
-            ("PMIC:", str(pwr.get("pmic", "NONE"))),
-            ("Battery:", "{} mV ({}%)".format(pwr.get("battery_mv", 0), pwr.get("battery_pct", 0))),
-            ("Charging:", "YES" if pwr.get("charging") else "NO"),
-            ("Free Heap:", "{} KB".format(heap_kb)),
-            ("PSRAM:", "{} KB".format(psram_kb)),
-            ("LittleFS:", "{} KB free".format(vfs_kb)),
-        ]
         y = 20
-        for k, v in rows[: max(4, (cv.height - 34) // 13)]:
+        for k, v in self._pwr_rows[: max(4, (cv.height - 34) // 13)]:
             cv.text(k, 6, y, theme.MUTED)
-            cv.text(v, 90, y, theme.CYAN, max_chars=max(4, (cv.width - 94) // 8))
+            cv.text(v, 78, y, theme.CYAN, max_chars=max(4, (cv.width - 82) // 8))
             y += 13

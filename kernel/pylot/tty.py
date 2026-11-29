@@ -10,6 +10,7 @@ try:
 except ImportError:
     import ujson as json  # type: ignore
 
+import gc
 import os
 import sys
 
@@ -43,6 +44,7 @@ HELP_TEXT = """\
 PylotOS USB TTY Commands:
   help                       Show this command reference
   status                     Board, memory, battery, Wi-Fi, and OTA summary
+  mem [json]                 Heap fragmentation, DMA, OOM, and UI band stats
   info                       Machine-readable JSON `pylot.describe()`
   selftest                   Run full 7-stage hardware POST self-test
   splash                     Replay the C boot logo & live POST on LCD
@@ -90,15 +92,20 @@ def execute_command(line, shell=None):
 
     if cmd == "status":
         desc = hal.describe()
+        mem = desc.get("memory", {})
         pwr = hal.power_status() if hasattr(hal, "power_status") else {}
         wf = wifi.status()
+        mem_line = "Memory:   {} KB free".format(mem.get("heap_free_bytes", 0) // 1024)
+        if "heap_min_free_bytes" in mem:
+            mem_line += " (min {} KB, maxblk {} KB)".format(
+                mem.get("heap_min_free_bytes", 0) // 1024,
+                mem.get("heap_largest_block_bytes", 0) // 1024,
+            )
+        mem_line += "  |  {} KB PSRAM".format(mem.get("psram_bytes", 0) // 1024)
         lines = [
             "Board:    {} ({} {})".format(desc["board_name"], desc["chip"], desc["hw_revision"]),
             "Kernel:   {}  |  OTA Slot: {}".format(desc["kernel_version"], desc["ota"]["running_slot"]),
-            "Memory:   {} KB free heap  |  {} KB PSRAM".format(
-                desc["memory"]["heap_free_bytes"] // 1024,
-                desc["memory"]["psram_bytes"] // 1024,
-            ),
+            mem_line,
             "Battery:  {} mV ({}%) [{}]".format(
                 pwr.get("battery_mv", 0), pwr.get("battery_pct", 0), pwr.get("pmic", "USB")
             ),
@@ -107,6 +114,51 @@ def execute_command(line, shell=None):
                 wf["ip"] or "-",
             ),
         ]
+        return ("\n".join(lines), None)
+
+    if cmd == "mem":
+        mem = (
+            hal.mem_info()
+            if hasattr(hal, "mem_info")
+            else hal.describe().get("memory", {})
+        )
+        gc_free = getattr(gc, "mem_free", lambda: 0)()
+        gc_alloc = getattr(gc, "mem_alloc", lambda: 0)()
+        cstats = getattr(shell.cv, "stats", {}) if shell is not None else {}
+        payload = {
+            "heap": mem,
+            "gc": {"free_bytes": gc_free, "alloc_bytes": gc_alloc},
+            "display": cstats,
+        }
+        if len(parts) > 1 and parts[1].lower() == "json":
+            return (json.dumps(payload), None)
+        lines = [
+            "Internal: {} KB free | min {} KB | largest block {} KB".format(
+                mem.get("heap_free_bytes", 0) // 1024,
+                mem.get("heap_min_free_bytes", 0) // 1024,
+                mem.get("heap_largest_block_bytes", 0) // 1024,
+            ),
+            "DMA:      {} KB free | largest block {} KB".format(
+                mem.get("dma_free_bytes", 0) // 1024,
+                mem.get("dma_largest_block_bytes", 0) // 1024,
+            ),
+            "PSRAM:    {} KB  |  OOM: {} (last {} B)".format(
+                mem.get("psram_bytes", 0) // 1024,
+                mem.get("oom_count", 0),
+                mem.get("oom_last_size", 0),
+            ),
+            "MP GC:    {} KB free | {} KB alloc".format(gc_free // 1024, gc_alloc // 1024),
+        ]
+        if cstats:
+            lines.append(
+                "Display:  {} frames | {} pushed / {} skipped | buf {} B ({}px band)".format(
+                    cstats.get("frames", 0),
+                    cstats.get("pushed", 0),
+                    cstats.get("skipped", 0),
+                    cstats.get("buf_bytes", 0),
+                    cstats.get("band_h", 0),
+                )
+            )
         return ("\n".join(lines), None)
 
     if cmd in ("selftest", "post"):

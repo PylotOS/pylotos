@@ -191,7 +191,8 @@ class SettingsScreen:
             return
         self.menu.draw(cv)
         if self._toast_ticks > 0:
-            self._toast_ticks -= 1
+            if getattr(cv, "is_first_band", True):
+                self._toast_ticks -= 1
             tw = min(cv.width - 12, len(self._toast) * 8 + 14)
             tx = (cv.width - tw) // 2
             ty = cv.height - 30
