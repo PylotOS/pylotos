@@ -64,5 +64,15 @@ python3 tools/build.py --board m5stack_core2 --version 0.1.0-local
 | File | Purpose | Flash Target |
 | :--- | :--- | :--- |
 | `pylotos-<board>-<ver>-full.bin` | Complete merged flash image (bootloader + partition table + `ota_data_initial` + app) | Initial USB / Web Flasher install (`0x1000` on ESP32) |
-| `pylotos-<board>-<ver>-ota.bin` | Application-only binary (`micropython.bin`) | GitHub Releases OTA updates into `ota_0`/`ota_1` |
+| `pylotos-<board>-<ver>-ota.bin` | Application-only binary (`micropython.bin`) | Dual-OTA updates (`ota_0`/`ota_1`) via LAN Web Flasher or GitHub Releases HTTPS Pull |
 | `artifact.json` | Build metadata, byte sizes, and SHA-256 checksums | Input for `tools/gen_manifest.py` |
+
+---
+
+## 4. Dual-OTA Firmware Updates (LAN Fleet & GitHub Releases)
+
+PylotOS separates **OS Firmware OTA** (swapping `ota_0` ↔ `ota_1` while preserving NVS Wi-Fi credentials and `/apps` user scripts) from future **User App OTA** updates:
+
+- **Browser LAN Fleet Updater (`flash/index.html`):** Scans your local Wi-Fi subnet (`:8266`) and mDNS `.local` hosts directly from Chrome/Edge, verifies `*-ota.bin` headers (`0xE9` + `0xABCD5432`) and SHA-256 checksums, and updates one device or an entire mixed-board fleet in parallel.
+- **Unattended Fleet Key (`ota_key`):** Configure an OTA key during USB pre-provisioning (`tools/provision.py --ota-key ...` or the Web Flasher panel) or in on-device **Settings** to authenticate via SHA-256 challenge-response without pressing buttons on each controller. When `ota_key` is unset, devices prompt for physical confirmation via `ConfirmDialog`.
+- **On-Device GitHub Pull & USB TTY Commands:** Run `ota status`, `ota check`, `ota update`, or `ota rollback` from the `pylot>` USB console, or trigger **Check GitHub OTA** in **System & OTA**.

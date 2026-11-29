@@ -56,6 +56,7 @@ jobs:
             gh release download "$LATEST_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --pattern '*-full.bin' \
+              --pattern '*-ota.bin' \
               --pattern 'manifest.json' \
               --pattern 'SHA256SUMS.txt' \
               --dir firmware_bundle || true

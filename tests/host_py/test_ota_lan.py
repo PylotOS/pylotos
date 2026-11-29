@@ -1,0 +1,617 @@
+"""Host unit & async integration tests for Dual-OTA (`pylot.ota`, `pylot.lan_ota`, `ota_lan.js`)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import importlib
+import json
+import shutil
+import struct
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _make_valid_ota_image(payload_size: int = 4096) -> bytes:
+    """Build a synthetic ESP-IDF `*-ota.bin` payload (`0xE9` + `0xABCD5432`)."""
+    buf = bytearray(payload_size)
+    buf[0] = 0xE9
+    struct.pack_into("<I", buf, 32, 0xABCD5432)
+    for i in range(64, payload_size):
+        buf[i] = (i * 17 + 3) & 0xFF
+    return bytes(buf)
+
+
+def _install_ota_mocks(
+    board_id: str = "m5stack_cardputer_adv",
+    chip: str = "esp32s3",
+    slot_size: int = 0x300000,
+    ota_key: str = "",
+):
+    """Install stateful `hal`, `sys_ota`, and `framebuf` mocks for OTA tests."""
+    nvs_store: dict[tuple[str, str], str] = {}
+    if ota_key:
+        nvs_store[("pylotos", "cfg")] = json.dumps({"ver": 1, "ota_key": ota_key})
+
+    ota_state: dict[str, object] = {
+        "active": False,
+        "expected_size": 0,
+        "expected_sha": None,
+        "buf": bytearray(),
+        "flashed": [],
+        "pulled": [],
+        "reboots": 0,
+    }
+    beeps: list[tuple[int, int, int]] = []
+
+    hal_mod = types.ModuleType("hal")
+    caps = ["display", "keyboard", "audio", "wifi"]
+    hal_mod.board_info = lambda: {
+        "board_id": board_id,
+        "board_name": "M5Stack Cardputer ADV",
+        "chip": chip,
+        "hw_revision": "v1.0",
+        "kernel_version": "0.1.0-test",
+        "caps": list(caps),
+    }
+    hal_mod.has_cap = lambda c: c in caps
+    hal_mod.describe = lambda: {
+        "kernel_version": "0.1.0-test",
+        "api_version": 2,
+        "board_id": board_id,
+        "board_name": "M5Stack Cardputer ADV",
+        "hw_revision": "v1.0",
+        "chip": chip,
+        "caps": list(caps),
+        "memory": {"heap_free_bytes": 196608, "psram_bytes": 0},
+        "ota": {"running_slot": "ota_0", "rollback_pending": False},
+    }
+    hal_mod.display_info = lambda: {
+        "present": True,
+        "controller": "ST7789V2",
+        "width": 240,
+        "height": 135,
+    }
+    hal_mod.display_blit = lambda *_a: None
+    hal_mod.display_stream = lambda _e=None: False
+    hal_mod.power_status = lambda: {"pmic": "NONE", "present": False}
+    hal_mod.buf_hash = lambda buf, off=0, length=None: sum(
+        memoryview(buf)[off : off + (length or len(buf) - off)]
+    )
+    hal_mod.beep = lambda f=880, ms=45, v=40: beeps.append((f, ms, v))
+    hal_mod.nvs_get_str = lambda ns, k: nvs_store.get((ns, k))
+    hal_mod.nvs_set_str = lambda ns, k, v: (nvs_store.__setitem__((ns, k), str(v)) is None)
+    hal_mod.nvs_erase = lambda ns, k: (nvs_store.pop((ns, k), None) is not None)
+
+    ota_mod = types.ModuleType("sys_ota")
+    ota_mod.status = lambda: {
+        "running_slot": "ota_0",
+        "boot_slot": "ota_0",
+        "next_slot": "ota_1",
+        "state": "valid",
+        "rollback_pending": False,
+        "slot_size": slot_size,
+    }
+    ota_mod.confirm_boot = lambda: True
+
+    def _begin(size=0, sha256=None):
+        if size > slot_size:
+            raise ValueError("image exceeds OTA slot size")
+        ota_state["active"] = True
+        ota_state["expected_size"] = size
+        ota_state["expected_sha"] = sha256.lower() if sha256 else None
+        ota_state["buf"] = bytearray()
+        return {"slot": "ota_1", "slot_size": slot_size}
+
+    def _write(chunk):
+        if not ota_state["active"]:
+            raise OSError("no active OTA session")
+        buf = ota_state["buf"]
+        assert isinstance(buf, bytearray)
+        buf.extend(chunk)
+        if len(buf) >= 1 and buf[0] != 0xE9:
+            raise ValueError("invalid ESP image magic (expected 0xE9)")
+        if len(buf) >= 36:
+            app_magic = struct.unpack_from("<I", buf, 32)[0]
+            if app_magic != 0xABCD5432:
+                raise ValueError(
+                    "not an ESP-IDF OTA app image (expected *-ota.bin, got bootloader/full.bin)"
+                )
+        return len(buf)
+
+    def _finish(set_boot=True):
+        if not ota_state["active"]:
+            raise OSError("no active OTA session")
+        buf = bytes(ota_state["buf"])
+        ota_state["active"] = False
+        digest = hashlib.sha256(buf).hexdigest()
+        exp = ota_state["expected_sha"]
+        if exp and digest != exp:
+            raise ValueError("OTA SHA-256 verification failed")
+        ota_state["flashed"].append((buf, bool(set_boot), digest))
+        return digest
+
+    def _abort():
+        ota_state["active"] = False
+        ota_state["buf"] = bytearray()
+
+    def _flash_url(url, sha256=None, progress_cb=None):
+        if not str(url).startswith("https://"):
+            raise ValueError("OTA pull URL must use https://")
+        if callable(progress_cb):
+            progress_cb(2048, 4096)
+            progress_cb(4096, 4096)
+        fake_sha = sha256 or ("a" * 64)
+        ota_state["pulled"].append((url, fake_sha))
+        return fake_sha
+
+    ota_mod.begin = _begin
+    ota_mod.write = _write
+    ota_mod.finish = _finish
+    ota_mod.abort = _abort
+    ota_mod.flash_url = _flash_url
+
+    fb_mod = types.ModuleType("framebuf")
+    fb_mod.RGB565 = 1
+
+    class DummyFB:
+        def __init__(self, buf, w, h, _fmt):
+            self.buf = buf
+            self.w = w
+            self.h = h
+
+        def fill(self, _c):
+            pass
+
+        def fill_rect(self, *_a):
+            pass
+
+        def rect(self, *_a):
+            pass
+
+        def hline(self, *_a):
+            pass
+
+        def vline(self, *_a):
+            pass
+
+        def text(self, *_a):
+            pass
+
+    fb_mod.FrameBuffer = DummyFB
+
+    sys.modules["hal"] = hal_mod
+    sys.modules["sys_ota"] = ota_mod
+    sys.modules["framebuf"] = fb_mod
+    for mod_name in [m for m in list(sys.modules) if m == "pylot" or m.startswith("pylot.")]:
+        sys.modules.pop(mod_name, None)
+
+    return {"ota": ota_state, "beeps": beeps, "nvs": nvs_store}
+
+
+async def _http_call(
+    port: int,
+    method: str,
+    path: str,
+    headers: dict[str, str] | None = None,
+    body: bytes = b"",
+    chunk_size: int = 0,
+):
+    """Minimal raw HTTP/1.1 test client over loopback TCP."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    hdrs = {"Host": f"127.0.0.1:{port}", "Connection": "close"}
+    if body:
+        hdrs["Content-Length"] = str(len(body))
+    if headers:
+        hdrs.update(headers)
+    req_head = f"{method} {path} HTTP/1.1\r\n" + "".join(
+        f"{k}: {v}\r\n" for k, v in hdrs.items()
+    ) + "\r\n"
+    writer.write(req_head.encode("ascii"))
+    if body:
+        if chunk_size > 0:
+            for off in range(0, len(body), chunk_size):
+                writer.write(body[off : off + chunk_size])
+                await writer.drain()
+        else:
+            writer.write(body)
+    await writer.drain()
+
+    status_line = (await reader.readline()).decode("latin-1").strip()
+    status = int(status_line.split()[1])
+    resp_headers: dict[str, str] = {}
+    while True:
+        line = await reader.readline()
+        if not line or line in (b"\r\n", b"\n"):
+            break
+        k, v = line.decode("latin-1").split(":", 1)
+        resp_headers[k.strip().lower()] = v.strip()
+    clen = int(resp_headers.get("content-length", "0"))
+    resp_body = await reader.readexactly(clen) if clen > 0 else await reader.read()
+    writer.close()
+    await writer.wait_closed()
+    return status, resp_headers, resp_body
+
+
+def test_ota_header_validation_and_manifest_selection() -> None:
+    """Verify `pylot.ota` header validation, SemVer matching, and slot checks."""
+    _install_ota_mocks(board_id="m5stack_cardputer_adv", chip="esp32s3", slot_size=0x300000)
+    ota = importlib.import_module("pylot.ota")
+
+    valid_img = _make_valid_ota_image(4096)
+    ok, _ = ota.validate_app_header(valid_img)
+    assert ok is True
+
+    # Full flash image (bootloader at 0x0, no app desc magic at offset 32) must fail
+    full_img = bytearray(4096)
+    full_img[0] = 0xE9
+    ok_full, reason = ota.validate_app_header(full_img)
+    assert ok_full is False
+    assert "full.bin" in reason
+
+    manifest = {
+        "schema_version": 1,
+        "release_version": "0.2.0",
+        "channel": "stable",
+        "boards": {
+            "m5stack_cardputer_adv": {
+                "chip": "esp32s3",
+                "min_kernel_version": "0.1.0",
+                "ota_bin": "pylotos-m5stack_cardputer_adv-0.2.0-ota.bin",
+                "ota_size": 1_800_000,
+                "ota_sha256": "c" * 64,
+            }
+        },
+    }
+    rel = ota.select_release_from_manifest(manifest, current_version="0.1.0-test")
+    assert rel["update_available"] is True
+    assert rel["release_version"] == "0.2.0"
+    assert rel["url"].endswith("/v0.2.0/pylotos-m5stack_cardputer_adv-0.2.0-ota.bin")
+
+    # Oversized binary rejected
+    manifest["boards"]["m5stack_cardputer_adv"]["ota_size"] = 0x400000
+    with pytest.raises(ValueError, match="exceeds slot size"):
+        ota.select_release_from_manifest(manifest, current_version="0.1.0")
+
+
+def test_lan_ota_server_key_auth_push_and_pull() -> None:
+    """Test CORS/PNA, challenge-response key auth, chunked Push OTA, and Pull OTA."""
+    state = _install_ota_mocks(ota_key="HangarSecret!26")
+    ota_mod = importlib.import_module("pylot.ota")
+    lan_mod = importlib.import_module("pylot.lan_ota")
+
+    async def _scenario() -> None:
+        reboots: list[bool] = []
+        srv = lan_mod.LanOtaServer(
+            shell=None,
+            port=0,
+            ota_manager=ota_mod.ota_mgr,
+            reboot_fn=lambda: reboots.append(True),
+        )
+        await srv.start(host="127.0.0.1", port=0)
+        try:
+            # 1. OPTIONS CORS + Chromium Private Network Access preflight
+            st, hdrs, _ = await _http_call(srv.bound_port, "OPTIONS", "/api/ota/info")
+            assert st == 204
+            assert hdrs.get("access-control-allow-origin") == "*"
+            assert hdrs.get("access-control-allow-private-network") == "true"
+
+            # 2. Identify device beeps
+            st, _, raw = await _http_call(srv.bound_port, "POST", "/api/ota/identify")
+            assert st == 200 and json.loads(raw)["ok"] is True
+            assert len(state["beeps"]) == 1
+
+            # 3. Get /api/ota/info + nonce
+            st, _, raw = await _http_call(srv.bound_port, "GET", "/api/ota/info")
+            assert st == 200
+            info = json.loads(raw)
+            assert info["auth_mode"] == "key"
+            assert info["board_id"] == "m5stack_cardputer_adv"
+            nonce = info["nonce"]
+
+            fw = _make_valid_ota_image(8192)
+            sha = hashlib.sha256(fw).hexdigest()
+
+            # 4. Wrong key fails (401) and consumes nonce
+            bad_digest = hashlib.sha256(f"{nonce}:WrongKey:{sha}".encode()).hexdigest()
+            st, _, _ = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/prepare",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "board_id": "m5stack_cardputer_adv",
+                        "size": len(fw),
+                        "sha256": sha,
+                        "nonce": nonce,
+                        "auth_digest": bad_digest,
+                    }
+                ).encode(),
+            )
+            assert st == 401
+
+            # 5. Replaying consumed nonce fails even with the right key
+            good_old = hashlib.sha256(f"{nonce}:HangarSecret!26:{sha}".encode()).hexdigest()
+            st, _, _ = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/prepare",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "board_id": "m5stack_cardputer_adv",
+                        "size": len(fw),
+                        "sha256": sha,
+                        "nonce": nonce,
+                        "auth_digest": good_old,
+                    }
+                ).encode(),
+            )
+            assert st == 401
+
+            # 6. Board mismatch (409) and oversize (413)
+            st, _, _ = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/prepare",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "board_id": "m5stack_core2",
+                        "size": len(fw),
+                        "sha256": sha,
+                    }
+                ).encode(),
+            )
+            assert st == 409
+
+            st, _, _ = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/prepare",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "board_id": "m5stack_cardputer_adv",
+                        "size": 0x500000,
+                        "sha256": sha,
+                    }
+                ).encode(),
+            )
+            assert st == 413
+
+            # 7. Fresh nonce + valid digest -> authorized token -> chunked push OTA
+            _, _, raw = await _http_call(srv.bound_port, "GET", "/api/ota/info")
+            nonce2 = json.loads(raw)["nonce"]
+            digest2 = hashlib.sha256(f"{nonce2}:HangarSecret!26:{sha}".encode()).hexdigest()
+            st, _, raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/prepare",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "board_id": "m5stack_cardputer_adv",
+                        "size": len(fw),
+                        "sha256": sha,
+                        "version": "0.2.0",
+                        "nonce": nonce2,
+                        "auth_digest": digest2,
+                    }
+                ).encode(),
+            )
+            assert st == 200
+            token = json.loads(raw)["token"]
+
+            st, _, raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/push",
+                headers={"X-Pylot-Token": token},
+                body=fw,
+                chunk_size=1024,
+            )
+            assert st == 200
+            push_res = json.loads(raw)
+            assert push_res["ok"] is True
+            assert push_res["sha256"] == sha
+            assert len(state["ota"]["flashed"]) == 1
+            assert state["ota"]["flashed"][0][0] == fw
+            await asyncio.sleep(0.5)
+            assert len(reboots) == 1
+
+            # 8. Reject accidental *-full.bin over /api/ota/push (422)
+            bad_fw = bytearray(4096)
+            bad_fw[0] = 0xE9
+            bad_sha = hashlib.sha256(bad_fw).hexdigest()
+            _, _, raw = await _http_call(srv.bound_port, "GET", "/api/ota/info")
+            nonce3 = json.loads(raw)["nonce"]
+            dig3 = hashlib.sha256(f"{nonce3}:HangarSecret!26:{bad_sha}".encode()).hexdigest()
+            _, _, raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/prepare",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "board_id": "m5stack_cardputer_adv",
+                        "size": len(bad_fw),
+                        "sha256": bad_sha,
+                        "nonce": nonce3,
+                        "auth_digest": dig3,
+                    }
+                ).encode(),
+            )
+            tok3 = json.loads(raw)["token"]
+            st, _, raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/push",
+                headers={"X-Pylot-Token": tok3},
+                body=bytes(bad_fw),
+            )
+            assert st == 422
+            assert "ota.bin" in json.loads(raw)["error"]
+
+            # 9. Authorized Pull OTA (/api/ota/pull)
+            pull_url = "https://github.com/PylotOS/pylotos/releases/download/v0.2.0/fw-ota.bin"
+            _, _, raw = await _http_call(srv.bound_port, "GET", "/api/ota/info")
+            nonce4 = json.loads(raw)["nonce"]
+            dig4 = hashlib.sha256(f"{nonce4}:HangarSecret!26:{sha}".encode()).hexdigest()
+            st, _, raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/prepare",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "mode": "pull",
+                        "board_id": "m5stack_cardputer_adv",
+                        "url": pull_url,
+                        "sha256": sha,
+                        "nonce": nonce4,
+                        "auth_digest": dig4,
+                    }
+                ).encode(),
+            )
+            assert st == 200
+            tok4 = json.loads(raw)["token"]
+            st, _, raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/ota/pull",
+                headers={"Content-Type": "application/json", "X-Pylot-Token": tok4},
+                body=json.dumps({"url": pull_url, "sha256": sha, "version": "0.2.0"}).encode(),
+            )
+            assert st == 200
+            assert json.loads(raw)["ok"] is True
+            assert state["ota"]["pulled"] == [(pull_url, sha)]
+        finally:
+            await srv.stop()
+
+    asyncio.run(_scenario())
+
+
+def test_lan_ota_confirm_dialog_when_no_key() -> None:
+    """Without `ota_key`, `/api/ota/prepare` must wait for on-device ConfirmDialog."""
+    _install_ota_mocks(ota_key="")
+    os_mod = importlib.import_module("pylot.os")
+    ota_mod = importlib.import_module("pylot.ota")
+    lan_mod = importlib.import_module("pylot.lan_ota")
+    theme = importlib.import_module("pylot.ui.theme")
+
+    async def _scenario() -> None:
+        shell = os_mod.PylotOSShell()
+        srv = lan_mod.LanOtaServer(shell=shell, port=0, ota_manager=ota_mod.ota_mgr)
+        await srv.start(host="127.0.0.1", port=0)
+        try:
+            fw = _make_valid_ota_image(4096)
+            sha = hashlib.sha256(fw).hexdigest()
+
+            # Approval via Enter
+            task_allow = asyncio.create_task(
+                _http_call(
+                    srv.bound_port,
+                    "POST",
+                    "/api/ota/prepare",
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps(
+                        {
+                            "board_id": "m5stack_cardputer_adv",
+                            "size": len(fw),
+                            "sha256": sha,
+                            "version": "0.2.0",
+                        }
+                    ).encode(),
+                )
+            )
+            for _ in range(40):
+                if shell._modal is not None:
+                    break
+                await asyncio.sleep(0.01)
+            assert shell._modal is not None
+            shell.inject_key(theme.KEY_ENTER)
+            st, _, raw = await task_allow
+            assert st == 200
+            assert json.loads(raw)["authorized"] is True
+
+            # Denial via Esc
+            task_deny = asyncio.create_task(
+                _http_call(
+                    srv.bound_port,
+                    "POST",
+                    "/api/ota/prepare",
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps(
+                        {
+                            "board_id": "m5stack_cardputer_adv",
+                            "size": len(fw),
+                            "sha256": sha,
+                        }
+                    ).encode(),
+                )
+            )
+            for _ in range(40):
+                if shell._modal is not None:
+                    break
+                await asyncio.sleep(0.01)
+            assert shell._modal is not None
+            shell.inject_key(theme.KEY_ESC)
+            st2, _, _ = await task_deny
+            assert st2 == 403
+        finally:
+            await srv.stop()
+
+    asyncio.run(_scenario())
+
+
+def test_js_ota_lan_helpers_match_python() -> None:
+    """Verify `website/ota_lan.js` pure-JS SHA-256, auth digest, and header check."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js not installed")
+
+    valid_img = _make_valid_ota_image(4096)
+    expected_sha = hashlib.sha256(valid_img).hexdigest()
+    expected_auth = hashlib.sha256(
+        f"nonce123:FleetKey:{expected_sha}".encode()
+    ).hexdigest()
+
+    ota_js = (REPO_ROOT / "website" / "ota_lan.js").as_posix()
+    script = f"""
+const ota = require({json.dumps(ota_js)});
+(async () => {{
+  const buf = new Uint8Array(Buffer.from({json.dumps(valid_img.hex())}, "hex"));
+  const syncSha = ota.sha256HexSync(buf);
+  if (syncSha !== {json.dumps(expected_sha)}) {{
+    throw new Error("sha256HexSync mismatch: " + syncSha);
+  }}
+  const auth = await ota.computeAuthDigest("nonce123", "FleetKey", syncSha);
+  if (auth !== {json.dumps(expected_auth)}) {{
+    throw new Error("computeAuthDigest mismatch: " + auth);
+  }}
+  const ok = ota.validateOtaAppImage(buf);
+  if (!ok.ok) throw new Error("Expected valid OTA app image");
+
+  const full = new Uint8Array(4096);
+  full[0] = 0xE9;
+  const bad = ota.validateOtaAppImage(full);
+  if (bad.ok) throw new Error("Expected full.bin header rejection");
+
+  const board = ota.inferBoardFromFilename(
+    "pylotos-m5stack_cardputer_adv-0.2.0-ota.bin",
+    ["m5stack_cardputer", "m5stack_cardputer_adv"]
+  );
+  if (board !== "m5stack_cardputer_adv") throw new Error("Wrong board match: " + board);
+  console.log("OTA_JS_OK");
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+    proc = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
+    assert "OTA_JS_OK" in proc.stdout

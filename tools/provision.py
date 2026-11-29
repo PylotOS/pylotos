@@ -78,6 +78,8 @@ def build_config_payload(overrides: dict[str, object]) -> str:
         "post_mode",
         "ota_repo",
         "ota_channel",
+        "lan_ota",
+        "ota_key",
     }
     for k, v in overrides.items():
         if k in allowed and v is not None and v != "":
@@ -201,6 +203,12 @@ def main() -> int:
         default="launcher",
         help="Default screen after POST",
     )
+    parser.add_argument("--ota-key", default="", help="Optional Fleet LAN OTA key/password")
+    parser.add_argument(
+        "--no-lan-ota",
+        action="store_true",
+        help="Disable the device LAN HTTP OTA server (:8266)",
+    )
     parser.add_argument("--out-nvs", type=Path, help="Write standalone 24 KiB NVS binary")
     parser.add_argument("--in-bin", type=Path, help="Input *-full.bin firmware to patch")
     parser.add_argument("--out-bin", type=Path, help="Destination patched *-full.bin")
@@ -222,6 +230,8 @@ def main() -> int:
             "brightness": max(5, min(100, args.brightness)),
             "sound": not args.no_sound,
             "boot_mode": args.boot_mode,
+            "lan_ota": not args.no_lan_ota,
+            "ota_key": args.ota_key,
         }
     )
     nvs_bin = generate_nvs_partition(cfg_json)

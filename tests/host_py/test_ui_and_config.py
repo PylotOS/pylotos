@@ -184,18 +184,27 @@ def test_config_store_nvs_persistence_and_masking() -> None:
     state = _install_mock_firmware_modules()
     # Simulate Web Flasher pre-provisioned NVS JSON string
     state["nvs"][("pylotos", "cfg")] = json.dumps(
-        {"ver": 1, "wifi_ssid": "PreFlashedNet", "wifi_pass": "TopSecret", "brightness": 70}
+        {
+            "ver": 1,
+            "wifi_ssid": "PreFlashedNet",
+            "wifi_pass": "TopSecret",
+            "ota_key": "FleetKey42",
+            "brightness": 70,
+        }
     )
 
     cfg_mod = importlib.import_module("pylot.config")
     cfg = cfg_mod.cfg
     assert cfg.get("wifi_ssid") == "PreFlashedNet"
     assert cfg.get("wifi_pass") == "TopSecret"
+    assert cfg.get("ota_key") == "FleetKey42"
+    assert cfg.get("lan_ota") is True
     assert cfg.get("brightness") == 70
     assert cfg.get("hostname") == "pylot-cardputer-adv"
 
     masked = cfg.public_dict()
     assert masked["wifi_pass"] == "********"
+    assert masked["ota_key"] == "********"
 
     cfg.set("brightness", 100, save=True)
     assert state["backlight"][-1] == 100
@@ -317,6 +326,11 @@ def test_shell_screens_and_usb_tty_commands() -> None:
 
     out_splash, _ = tty_mod.execute_command("splash", shell)
     assert "Replayed" in out_splash
+
+    out_ota, _ = tty_mod.execute_command("ota status", shell)
+    ota_obj = json.loads(out_ota)
+    assert ota_obj["service"] == "pylotos-ota"
+    assert ota_obj["lan_port"] == 8266
 
     _out_repl, act_repl = tty_mod.execute_command("repl", shell)
     assert act_repl == "repl"

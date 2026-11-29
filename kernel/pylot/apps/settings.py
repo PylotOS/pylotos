@@ -39,6 +39,8 @@ class SettingsScreen:
                 ("Boot Self-Test", lambda: cfg.get("post_mode", "quick"), "post_mode"),
                 ("Hostname", lambda: cfg.get("hostname", ""), "edit_hostname"),
                 ("OTA Channel", lambda: cfg.get("ota_channel", "stable"), "ota_channel"),
+                ("LAN OTA", lambda: "ON" if cfg.get("lan_ota", True) else "OFF", "lan_ota"),
+                ("OTA Key", lambda: "****" if cfg.get("ota_key") else "(unset)", "edit_ota_key"),
                 ("Factory Reset", "NVS", "factory_reset"),
             ],
             footer_hint="Enter:Edit  L/R:Adjust  Esc:Back",
@@ -154,6 +156,10 @@ class SettingsScreen:
             self._cycle("post_mode", _POST_MODES, step)
         elif act == "ota_channel":
             self._cycle("ota_channel", _OTA_CHANNELS, step)
+        elif act == "lan_ota" and kind in ("select", "left", "right"):
+            new_val = not bool(cfg.get("lan_ota", True))
+            cfg.set("lan_ota", new_val, save=True)
+            self._show_toast("LAN OTA " + ("ON" if new_val else "OFF"))
         elif kind == "select":
             if act == "wifi_scan":
                 self._start_wifi_scan(cv)
@@ -177,6 +183,9 @@ class SettingsScreen:
             elif act == "edit_hostname":
                 self._modal_target = "hostname"
                 self.modal = TextInputModal("Hostname", cfg.get("hostname", ""))
+            elif act == "edit_ota_key":
+                self._modal_target = "ota_key"
+                self.modal = TextInputModal("OTA Key", cfg.get("ota_key", ""), password=True)
             elif act == "factory_reset":
                 cfg.reset()
                 wifi.disconnect()

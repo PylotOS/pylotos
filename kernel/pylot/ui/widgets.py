@@ -286,6 +286,7 @@ class ConfirmDialog:
         self._created_ms = _ticks_ms()
         self._on_result = on_result
         self.result = None
+        self._last_w = 240
 
     def _resolve(self, approved):
         if self.result is None:
@@ -312,7 +313,9 @@ class ConfirmDialog:
             return False
         if not evt:
             return None
-        etype, code, ch, _mod, _x, _y = evt
+        etype, code, ch, _mod, tx, _y = evt
+        if etype == theme.EVT_TOUCH:
+            return self._resolve(tx < (self._last_w // 2))
         if etype != theme.EVT_KEY_DOWN:
             return None
         c_low = (ch or "").lower()
@@ -324,6 +327,7 @@ class ConfirmDialog:
 
     def draw(self, cv):
         """Render a high-contrast confirmation card with action metadata and key hints."""
+        self._last_w = cv.width
         cv.fill(theme.BG_MIDNIGHT)
         draw_status_bar(cv, "Confirm: " + self.source)
         draw_footer(cv, "Enter/Y:Allow  Esc/N:Deny")
@@ -340,7 +344,14 @@ class ConfirmDialog:
         cv.text("Act: " + self.action, margin + 5, box_y + 21, theme.WHITE, max_c)
         if self.target:
             cv.text("Tgt: " + self.target, margin + 5, box_y + 35, theme.CYAN, max_c)
+        if cv.height >= 160:
+            btn_y = box_y + box_h - 32
+            half_w = (box_w - 18) // 2
+            cv.fill_rect(margin + 6, btn_y, half_w, 16, theme.GREEN)
+            cv.text("ALLOW", margin + 14, btn_y + 4, theme.BG_MIDNIGHT)
+            cv.fill_rect(margin + 12 + half_w, btn_y, half_w, 16, theme.RED)
+            cv.text("DENY", margin + 20 + half_w, btn_y + 4, theme.WHITE)
         rem_s = max(
             0, (self.timeout_ms - _ticks_diff(_ticks_ms(), self._created_ms)) // 1000
         )
-        cv.text("Timeout: {}s".format(rem_s), margin + 5, box_y + box_h - 14, theme.MUTED, max_c)
+        cv.text("Timeout: {}s".format(rem_s), margin + 5, box_y + box_h - 12, theme.MUTED, max_c)

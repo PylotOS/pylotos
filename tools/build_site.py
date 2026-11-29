@@ -239,6 +239,40 @@ def discover_firmware_bundles(
     return discovered, release_version, extra_files
 
 
+def discover_ota_bundles(
+    firmware_dir: Path | None,
+    boards: list[BoardRecord],
+) -> dict[str, FirmwareAsset]:
+    """Discover staged ``*-ota.bin`` images from a Release or CI artifact folder."""
+    if firmware_dir is None or not firmware_dir.is_dir():
+        return {}
+
+    sorted_ids = sorted((b.board_id for b in boards), key=len, reverse=True)
+    discovered: dict[str, FirmwareAsset] = {}
+
+    for bin_path in sorted(firmware_dir.rglob("*-ota.bin")):
+        fname = bin_path.name
+        matched_id: str | None = None
+        for board_id in sorted_ids:
+            if fname.startswith(f"pylotos-{board_id}-"):
+                matched_id = board_id
+                break
+        if matched_id is None or matched_id in discovered:
+            continue
+
+        version = fname.removeprefix(f"pylotos-{matched_id}-").removesuffix("-ota.bin")
+        discovered[matched_id] = FirmwareAsset(
+            board_id=matched_id,
+            version=version or "dev",
+            filename=fname,
+            source_path=bin_path,
+            size_bytes=bin_path.stat().st_size,
+            sha256=sha256_file(bin_path),
+        )
+
+    return discovered
+
+
 def slugify_heading(text: str) -> str:
     """Create a URL-safe anchor ID from a Markdown heading string."""
     plain = re.sub(r"`([^`]+)`", r"\1", text)
@@ -719,22 +753,14 @@ def write_web_flasher(
     firmware_assets: dict[str, FirmwareAsset],
     release_version: str,
     extra_files: list[Path],
+    ota_assets: dict[str, FirmwareAsset] | None = None,
 ) -> int:
     """Generate the browser Web Flasher (``flash/index.html``) and ESP Web Tools manifests.
 
-    Copies each discovered ``*-full.bin`` image into ``flash/firmware/`` for
-    zero-CORS same-origin WebSerial flashing and writes one ESP Web Tools
-    manifest per available board under ``flash/manifests/<board_id>.json``.
-
-    Args:
-        output_dir: Root site output directory.
-        boards: All board profiles loaded from ``boards/*/board.json``.
-        firmware_assets: Mapping of ``board_id`` to staged ``FirmwareAsset``.
-        release_version: Version string shown in the Web Flasher UI.
-        extra_files: Optional ``manifest.json`` / ``SHA256SUMS.txt`` files to copy.
-
-    Returns:
-        Count of generated ESP Web Tools board manifests.
+    Copies each discovered ``*-full.bin`` and ``*-ota.bin`` image into
+    ``flash/firmware/`` for zero-CORS same-origin WebSerial & LAN OTA flashing
+    and writes one ESP Web Tools manifest per available board under
+    ``flash/manifests/<board_id>.json``.
     """
     flash_dir = output_dir / "flash"
     manifests_dir = flash_dir / "manifests"
@@ -745,21 +771,22 @@ def write_web_flasher(
     for extra in extra_files:
         shutil.copy2(extra, firmware_out / extra.name)
 
-    nvs_js_src = WEBSITE_DIR / "nvs_gen.js"
-    if nvs_js_src.is_file():
-        shutil.copy2(nvs_js_src, flash_dir / "nvs_gen.js")
-    fb_js_src = WEBSITE_DIR / "fb_stream.js"
-    if fb_js_src.is_file():
-        shutil.copy2(fb_js_src, flash_dir / "fb_stream.js")
+    for js_name in ("nvs_gen.js", "fb_stream.js", "ota_lan.js"):
+        js_src = WEBSITE_DIR / js_name
+        if js_src.is_file():
+            shutil.copy2(js_src, flash_dir / js_name)
 
+    ota_map = ota_assets or {}
     manifest_count = 0
     catalog_entries: list[dict[str, object]] = []
     board_cards_html: list[str] = []
 
     for idx, board in enumerate(boards):
         fw = firmware_assets.get(board.board_id)
+        ota_fw = ota_map.get(board.board_id)
         manifest_rel: str | None = None
         bin_rel: str | None = None
+        ota_rel: str | None = None
 
         if fw is not None:
             shutil.copy2(fw.source_path, firmware_out / fw.filename)
@@ -786,6 +813,10 @@ def write_web_flasher(
             bin_rel = f"./firmware/{fw.filename}"
             manifest_count += 1
 
+        if ota_fw is not None:
+            shutil.copy2(ota_fw.source_path, firmware_out / ota_fw.filename)
+            ota_rel = f"./firmware/{ota_fw.filename}"
+
         guide_rel = (
             "../docs/Tutorial-First-Flash-Cardputer-ADV.html"
             if board.board_id == "m5stack_cardputer_adv"
@@ -806,12 +837,17 @@ def write_web_flasher(
             "boot_hint": board.boot_hint,
             "guide_href": guide_rel,
             "ready": fw is not None,
-            "version": fw.version if fw is not None else release_version,
+            "version": fw.version if fw is not None else (ota_fw.version if ota_fw is not None else release_version),
             "filename": fw.filename if fw is not None else f"pylotos-{board.board_id}-full.bin",
             "size_bytes": fw.size_bytes if fw is not None else 0,
             "sha256": fw.sha256 if fw is not None else "",
             "manifest": manifest_rel,
             "download": bin_rel,
+            "ota_ready": ota_fw is not None,
+            "ota_filename": ota_fw.filename if ota_fw is not None else f"pylotos-{board.board_id}-ota.bin",
+            "ota_size_bytes": ota_fw.size_bytes if ota_fw is not None else 0,
+            "ota_sha256": ota_fw.sha256 if ota_fw is not None else "",
+            "ota_download": ota_rel,
         }
         catalog_entries.append(entry)
 
@@ -861,6 +897,7 @@ def write_web_flasher(
     esp_script = (
         '\n  <script src="./nvs_gen.js"></script>'
         '\n  <script src="./fb_stream.js"></script>'
+        '\n  <script src="./ota_lan.js"></script>'
         '\n  <script type="module" '
         'src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>'
     )
@@ -988,8 +1025,16 @@ def write_web_flasher(
                   <option value="repl">USB REPL Only</option>
                 </select>
               </label>
+              <label class="prov-field" style="grid-column:1 / -1;">
+                <span>Fleet OTA Key / Password (Optional — enables unattended LAN updates)</span>
+                <input id="prov-ota-key" type="password" maxlength="48" autocomplete="new-password" placeholder="Leave empty for on-device confirmation">
+              </label>
             </div>
             <label class="prov-check">
+              <input id="prov-lan-ota" type="checkbox" checked>
+              <span>Enable LAN Wireless OTA server (:8266)</span>
+            </label>
+            <label class="prov-check" style="margin-top:-4px;">
               <input id="prov-sound" type="checkbox" checked>
               <span>Enable boot &amp; UI feedback tones</span>
             </label>
@@ -1061,6 +1106,106 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           <span class="step-num">3</span>
           <h3 style="margin:0 0 6px;color:var(--pylot-white);font-size:1.05rem;">Boot Splash, POST &amp; USB TTY</h3>
           <p style="margin:0;font-size:0.9rem;color:var(--pylot-muted);">Watch the 2B-2 Aviator splash + 7-stage Self-Test on screen, navigate <strong>Settings</strong> &amp; <strong>Diagnostics</strong>, or open the Web USB Console below.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="ota-section" id="lan-ota">
+      <div class="ota-card">
+        <div class="tty-header">
+          <div>
+            <span class="eyebrow">&#128246; Wireless Dual-OTA &middot; Local Network Fleet Manager (:8266)</span>
+            <h2 class="section-title" style="font-size:1.45rem;margin:8px 0 4px;">LAN Firmware OTA (Single &amp; Bulk Fleet Update)</h2>
+            <p style="margin:0;font-size:0.88rem;color:var(--pylot-muted);">
+              Discover PylotOS devices on your local Wi-Fi directly from your browser and update them individually or in parallel &mdash; preserving NVS Wi-Fi credentials and <code>/apps</code> user scripts.
+            </p>
+          </div>
+          <div class="tty-controls">
+            <button type="button" class="btn btn-primary btn-sm" id="ota-scan-btn">&#128269; Scan Local Network</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="ota-stop-btn" disabled>Stop Scan</button>
+          </div>
+        </div>
+
+        <div class="ota-https-banner" id="ota-https-banner" style="display:none;">
+          <strong>HTTPS Browser Notice:</strong> This page is loaded over <code>https://</code>, so Chrome/Edge may block direct <code>http://&lt;device-ip&gt;:8266</code> LAN calls unless allowed. Click the address bar site-settings icon &rarr; set <strong>Insecure content</strong> &amp; <strong>Local network access</strong> to <strong>Allow</strong>, then re-scan (or serve <code>_site</code> locally over HTTP).
+        </div>
+
+        <div class="ota-toolbar">
+          <label class="prov-field">
+            <span>Subnet Prefix (/24)</span>
+            <input id="ota-subnet" type="text" value="192.168.1" placeholder="192.168.1">
+          </label>
+          <label class="prov-field">
+            <span>Add Device IP or .local</span>
+            <div style="display:flex;gap:6px;">
+              <input id="ota-manual-host" type="text" placeholder="192.168.1.42 or pylot-core2.local">
+              <button type="button" class="btn btn-secondary btn-sm" id="ota-add-btn">Add</button>
+            </div>
+          </label>
+          <label class="prov-field">
+            <span>Fleet OTA Key (if set on devices)</span>
+            <div style="display:flex;gap:6px;">
+              <input id="ota-fleet-key" type="password" autocomplete="off" placeholder="Optional challenge-response key">
+              <button type="button" class="btn btn-secondary btn-sm" id="ota-key-toggle">Show</button>
+            </div>
+          </label>
+        </div>
+
+        <div class="ota-source-bar">
+          <div class="ota-source-tabs" role="radiogroup" aria-label="OTA Firmware Source">
+            <label class="ota-src-tab active">
+              <input type="radio" name="ota-source" value="staged" checked>
+              <span>Staged Release (Auto-match by Board)</span>
+            </label>
+            <label class="ota-src-tab">
+              <input type="radio" name="ota-source" value="custom">
+              <span>Custom Local <code>*-ota.bin</code></span>
+            </label>
+            <label class="ota-src-tab">
+              <input type="radio" name="ota-source" value="github">
+              <span>Device Pull (GitHub Releases HTTPS)</span>
+            </label>
+          </div>
+          <div id="ota-custom-wrap" class="ota-custom-wrap" style="display:none;">
+            <input type="file" id="ota-custom-file" accept=".bin">
+            <span id="ota-custom-info" class="ota-custom-info">Select a compiled <code>*-ota.bin</code> app image (checked for 0xE9 + ESP-IDF app magic).</span>
+          </div>
+        </div>
+
+        <div class="ota-scan-bar">
+          <span id="ota-scan-status" class="ota-scan-status">Ready. Click "Scan Local Network" or add a device IP / <code>.local</code> hostname.</span>
+          <div class="ota-bulk-actions">
+            <button type="button" class="filter-btn" id="ota-sel-all">Select All</button>
+            <button type="button" class="filter-btn" id="ota-sel-outdated">Select Outdated</button>
+            <button type="button" class="filter-btn" id="ota-clear-btn">Clear Offline</button>
+            <label class="ota-conc-lbl">Parallel
+              <select id="ota-concurrency" class="lcd-scale-select">
+                <option value="1">1</option>
+                <option value="3" selected>3</option>
+                <option value="5">5</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-gold btn-sm" id="ota-bulk-btn" disabled>Update Selected (0)</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="ota-table" id="ota-fleet-table">
+            <thead>
+              <tr>
+                <th style="width:36px;"><input type="checkbox" id="ota-master-chk" aria-label="Toggle all devices"></th>
+                <th>Device</th>
+                <th>Board / SoC</th>
+                <th>Firmware &amp; Slot</th>
+                <th>Auth</th>
+                <th>Progress / Status</th>
+                <th style="width:170px;">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="ota-fleet-tbody">
+              <tr><td colspan="7" class="ota-empty">No LAN devices discovered yet. Connect your boards to Wi-Fi and click <strong>Scan Local Network</strong>.</td></tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -1187,6 +1332,8 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       brightness: parseInt(document.getElementById('prov-brightness').value, 10) || 80,
       sound: document.getElementById('prov-sound').checked,
       boot_mode: document.getElementById('prov-boot').value || 'launcher',
+      lan_ota: document.getElementById('prov-lan-ota').checked,
+      ota_key: document.getElementById('prov-ota-key').value,
     }};
   }}
 
@@ -1290,8 +1437,11 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       }}
       if (typeof d.sound === 'boolean') document.getElementById('prov-sound').checked = d.sound;
       if (d.boot_mode) document.getElementById('prov-boot').value = d.boot_mode;
+      if (typeof d.lan_ota === 'boolean') document.getElementById('prov-lan-ota').checked = d.lan_ota;
+      if (d.ota_key) document.getElementById('prov-ota-key').value = d.ota_key;
       return Boolean(
-        d.wifi_ssid || d.wifi2_ssid || d.hostname ||
+        d.wifi_ssid || d.wifi2_ssid || d.hostname || d.ota_key ||
+        (typeof d.lan_ota === 'boolean' && d.lan_ota === false) ||
         (d.tz && d.tz !== 'UTC0') ||
         (d.brightness && d.brightness !== 85) ||
         d.sound === false ||
@@ -1316,6 +1466,8 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     document.getElementById('prov-bri-lbl').textContent = '80%';
     document.getElementById('prov-boot').value = 'launcher';
     document.getElementById('prov-sound').checked = true;
+    document.getElementById('prov-lan-ota').checked = true;
+    document.getElementById('prov-ota-key').value = '';
     const badgeEl = document.getElementById('prov-badge');
     badgeEl.textContent = 'Optional';
     badgeEl.classList.remove('active');
@@ -1693,6 +1845,480 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   if (hadSavedProv && activeEntry && activeEntry.ready) {{
     applyProvisioningToBoard(activeEntry);
   }}
+
+  // --- LAN Wireless OTA Discovery & Bulk Fleet Manager ---
+  const OTA_DEVICES_KEY = 'pylotos_lan_devices_v1';
+  const fleetMap = new Map();
+  const otaCache = new Map();
+  let customOtaFile = null;
+  let scanAbortCtrl = null;
+
+  const otaScanBtn = document.getElementById('ota-scan-btn');
+  const otaStopBtn = document.getElementById('ota-stop-btn');
+  const otaSubnetIn = document.getElementById('ota-subnet');
+  const otaManualIn = document.getElementById('ota-manual-host');
+  const otaAddBtn = document.getElementById('ota-add-btn');
+  const otaKeyIn = document.getElementById('ota-fleet-key');
+  const otaKeyToggle = document.getElementById('ota-key-toggle');
+  const otaHttpsBanner = document.getElementById('ota-https-banner');
+  const otaScanStatus = document.getElementById('ota-scan-status');
+  const otaFleetBody = document.getElementById('ota-fleet-tbody');
+  const otaMasterChk = document.getElementById('ota-master-chk');
+  const otaBulkBtn = document.getElementById('ota-bulk-btn');
+  const otaConcSel = document.getElementById('ota-concurrency');
+  const otaCustomWrap = document.getElementById('ota-custom-wrap');
+  const otaCustomIn = document.getElementById('ota-custom-file');
+  const otaCustomInfo = document.getElementById('ota-custom-info');
+
+  if (otaKeyIn && document.getElementById('prov-ota-key')) {{
+    const provKey = document.getElementById('prov-ota-key').value;
+    if (provKey && !otaKeyIn.value) otaKeyIn.value = provKey;
+  }}
+
+  if (otaKeyToggle && otaKeyIn) {{
+    otaKeyToggle.addEventListener('click', () => {{
+      const isPw = otaKeyIn.type === 'password';
+      otaKeyIn.type = isPw ? 'text' : 'password';
+      otaKeyToggle.textContent = isPw ? 'Hide' : 'Show';
+    }});
+  }}
+
+  if (window.location.protocol === 'https:' && otaHttpsBanner) {{
+    otaHttpsBanner.style.display = 'block';
+  }}
+
+  function escHtml(s) {{
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }}
+
+  function getSelectedOtaSource() {{
+    const el = document.querySelector('input[name="ota-source"]:checked');
+    return el ? el.value : 'staged';
+  }}
+
+  document.querySelectorAll('input[name="ota-source"]').forEach((radio) => {{
+    radio.addEventListener('change', () => {{
+      document.querySelectorAll('.ota-src-tab').forEach((lbl) => {{
+        lbl.classList.toggle('active', lbl.contains(radio) && radio.checked);
+      }});
+      if (otaCustomWrap) {{
+        otaCustomWrap.style.display = getSelectedOtaSource() === 'custom' ? 'flex' : 'none';
+      }}
+      renderFleetTable();
+    }});
+  }});
+
+  if (otaCustomIn) {{
+    otaCustomIn.addEventListener('change', async () => {{
+      const file = otaCustomIn.files && otaCustomIn.files[0];
+      customOtaFile = null;
+      if (!file || !window.PylotOTA) {{
+        otaCustomInfo.textContent = 'Select a compiled *-ota.bin app image.';
+        otaCustomInfo.className = 'ota-custom-info';
+        return;
+      }}
+      try {{
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const val = window.PylotOTA.validateOtaAppImage(buf);
+        if (!val.ok) {{
+          otaCustomInfo.textContent = val.error;
+          otaCustomInfo.className = 'ota-custom-info warn';
+          renderFleetTable();
+          return;
+        }}
+        const sha = await window.PylotOTA.sha256Hex(buf);
+        const inferredBoard = window.PylotOTA.inferBoardFromFilename(
+          file.name,
+          catalog.map((b) => b.board_id)
+        );
+        customOtaFile = {{
+          name: file.name,
+          bytes: buf,
+          sha256: sha,
+          board_id: inferredBoard,
+          version: file.name.replace(/\\.bin$/i, ''),
+        }};
+        otaCustomInfo.textContent =
+          'Valid *-ota.bin (' +
+          (buf.length / 1024).toFixed(0) +
+          ' KiB' +
+          (inferredBoard ? ', board: ' + inferredBoard : '') +
+          ', sha256: ' +
+          sha.slice(0, 12) +
+          '...)';
+        otaCustomInfo.className = 'ota-custom-info ok';
+      }} catch (err) {{
+        otaCustomInfo.textContent = 'Error reading file: ' + err.message;
+        otaCustomInfo.className = 'ota-custom-info warn';
+      }}
+      renderFleetTable();
+    }});
+  }}
+
+  function saveFleetHosts() {{
+    try {{
+      const hosts = Array.from(fleetMap.values()).map((d) => ({{
+        host: d._host || d.ip || d._query_host,
+        port: d._port || 8266,
+      }}));
+      localStorage.setItem(OTA_DEVICES_KEY, JSON.stringify(hosts));
+    }} catch (_e) {{}}
+  }}
+
+  function loadSavedHosts() {{
+    try {{
+      const raw = localStorage.getItem(OTA_DEVICES_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    }} catch (_e) {{
+      return [];
+    }}
+  }}
+
+  function deviceKey(dev) {{
+    return dev.device_id || dev.mac || dev._host || dev.ip;
+  }}
+
+  function upsertDevice(info) {{
+    const key = deviceKey(info);
+    const prev = fleetMap.get(key);
+    const merged = Object.assign({{
+      _selected: prev ? prev._selected : true,
+      _pct: 0,
+      _state: 'idle',
+      _msg: 'Online',
+      _busy: false,
+    }}, info);
+    fleetMap.set(key, merged);
+    if (info.ip && /^\\d+\\.\\d+\\.\\d+\\.\\d+$/.test(info.ip) && otaSubnetIn) {{
+      otaSubnetIn.value = info.ip.split('.').slice(0, 3).join('.');
+    }}
+    saveFleetHosts();
+    renderFleetTable();
+    return merged;
+  }}
+
+  function targetInfoForDevice(dev) {{
+    const src = getSelectedOtaSource();
+    const cat = byId[dev.board_id];
+    if (src === 'custom') {{
+      if (!customOtaFile) return {{ ready: false, label: 'Select *-ota.bin' }};
+      if (customOtaFile.board_id && customOtaFile.board_id !== dev.board_id) {{
+        return {{ ready: false, label: 'File for ' + customOtaFile.board_id }};
+      }}
+      return {{ ready: true, label: customOtaFile.name, version: customOtaFile.version }};
+    }}
+    if (src === 'github') {{
+      return {{ ready: true, label: 'GitHub Releases', version: 'latest' }};
+    }}
+    if (cat && cat.ota_ready && cat.ota_download) {{
+      return {{
+        ready: true,
+        label: 'v' + cat.version,
+        version: cat.version,
+        outdated: String(dev.version || '') !== String(cat.version || ''),
+        cat,
+      }};
+    }}
+    return {{ ready: false, label: 'No staged *-ota.bin' }};
+  }}
+
+  function updateBulkButton() {{
+    let count = 0;
+    fleetMap.forEach((d) => {{
+      if (d._selected && !d._busy) count++;
+    }});
+    if (otaBulkBtn) {{
+      otaBulkBtn.textContent = 'Update Selected (' + count + ')';
+      otaBulkBtn.disabled = count === 0;
+    }}
+  }}
+
+  function renderFleetTable() {{
+    if (!otaFleetBody) return;
+    const devs = Array.from(fleetMap.values());
+    if (devs.length === 0) {{
+      otaFleetBody.innerHTML =
+        '<tr><td colspan="7" class="ota-empty">No LAN devices discovered yet. Connect your boards to Wi-Fi and click <strong>Scan Local Network</strong>.</td></tr>';
+      updateBulkButton();
+      return;
+    }}
+
+    otaFleetBody.innerHTML = devs.map((dev) => {{
+      const key = escHtml(deviceKey(dev));
+      const host = escHtml(dev._host || dev.ip || dev._query_host || '-');
+      const tgt = targetInfoForDevice(dev);
+      const slot = escHtml((dev.ota && dev.ota.running_slot) || 'ota_0');
+      const authLbl = dev.auth_mode === 'key' ? 'Key' : 'Confirm';
+      const authCls = dev.auth_mode === 'key' ? 'ota-pill key' : 'ota-pill ask';
+      const stateCls =
+        dev._state === 'done' ? 'ok' :
+        dev._state === 'error' ? 'err' :
+        dev._busy ? 'busy' : '';
+      const tgtBadge = tgt.ready
+        ? '<span class="ota-tgt">' + escHtml(tgt.label) + '</span>'
+        : '<span class="ota-tgt muted">' + escHtml(tgt.label) + '</span>';
+
+      return (
+        '<tr data-dev="' + key + '">' +
+        '<td><input type="checkbox" class="ota-row-chk" data-dev="' + key + '"' +
+        (dev._selected ? ' checked' : '') + (dev._busy ? ' disabled' : '') + '></td>' +
+        '<td><div class="ota-dev-name">' + escHtml(dev.hostname || dev.device_id) + '</div>' +
+        '<div class="ota-dev-sub"><code>' + host + '</code> &middot; ' + escHtml(dev.mac || '') + '</div></td>' +
+        '<td><div>' + escHtml(dev.board_name || dev.board_id) + '</div>' +
+        '<div class="ota-dev-sub"><code>' + escHtml(dev.board_id) + '</code> &middot; ' + escHtml((dev.chip || '').toUpperCase()) + '</div></td>' +
+        '<td><div><code>v' + escHtml(dev.version || '?') + '</code> &rarr; ' + tgtBadge + '</div>' +
+        '<div class="ota-dev-sub">Slot: <code>' + slot + '</code> (' + escHtml((dev.ota && dev.ota.state) || 'valid') + ')</div></td>' +
+        '<td><span class="' + authCls + '">' + authLbl + '</span></td>' +
+        '<td><div class="ota-progress-wrap"><div class="ota-progress-bar ' + stateCls + '" style="width:' + (dev._pct || 0) + '%;"></div></div>' +
+        '<div class="ota-row-msg ' + stateCls + '">' + escHtml(dev._msg || 'Online') + '</div></td>' +
+        '<td><div style="display:flex;gap:6px;">' +
+        '<button type="button" class="btn btn-secondary btn-sm ota-beep-btn" data-dev="' + key + '"' + (dev._busy ? ' disabled' : '') + '>Beep</button>' +
+        '<button type="button" class="btn btn-primary btn-sm ota-up-btn" data-dev="' + key + '"' + (dev._busy || !tgt.ready ? ' disabled' : '') + '>Update</button>' +
+        '</div></td>' +
+        '</tr>'
+      );
+    }}).join('');
+
+    otaFleetBody.querySelectorAll('.ota-row-chk').forEach((chk) => {{
+      chk.addEventListener('change', () => {{
+        const d = fleetMap.get(chk.dataset.dev);
+        if (d) d._selected = chk.checked;
+        updateBulkButton();
+      }});
+    }});
+
+    otaFleetBody.querySelectorAll('.ota-beep-btn').forEach((btn) => {{
+      btn.addEventListener('click', async () => {{
+        const d = fleetMap.get(btn.dataset.dev);
+        if (!d || !window.PylotOTA) return;
+        try {{
+          await window.PylotOTA.identifyDevice(d);
+          d._msg = 'Beeped!';
+          renderFleetTable();
+        }} catch (err) {{
+          d._msg = err.message;
+          d._state = 'error';
+          renderFleetTable();
+        }}
+      }});
+    }});
+
+    otaFleetBody.querySelectorAll('.ota-up-btn').forEach((btn) => {{
+      btn.addEventListener('click', () => {{
+        const d = fleetMap.get(btn.dataset.dev);
+        if (d) runDeviceUpdate(d);
+      }});
+    }});
+
+    updateBulkButton();
+  }}
+
+  async function loadStagedOtaBytes(catEntry) {{
+    if (otaCache.has(catEntry.ota_download)) {{
+      return otaCache.get(catEntry.ota_download);
+    }}
+    const resp = await fetch(catEntry.ota_download);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status + ' loading ' + catEntry.ota_filename);
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const val = window.PylotOTA.validateOtaAppImage(bytes);
+    if (!val.ok) throw new Error(val.error);
+    const sha = await window.PylotOTA.sha256Hex(bytes);
+    if (catEntry.ota_sha256 && sha !== catEntry.ota_sha256.toLowerCase()) {{
+      throw new Error('SHA-256 mismatch on staged ' + catEntry.ota_filename);
+    }}
+    const item = {{ bytes, sha256: sha, version: catEntry.version }};
+    otaCache.set(catEntry.ota_download, item);
+    return item;
+  }}
+
+  async function runDeviceUpdate(dev) {{
+    if (!window.PylotOTA || dev._busy) return;
+    const src = getSelectedOtaSource();
+    const otaKey = otaKeyIn ? otaKeyIn.value : '';
+    const tgt = targetInfoForDevice(dev);
+    if (!tgt.ready) {{
+      dev._state = 'error';
+      dev._msg = tgt.label;
+      renderFleetTable();
+      return;
+    }}
+
+    dev._busy = true;
+    dev._state = 'busy';
+    dev._pct = 4;
+    dev._msg = 'Starting...';
+    renderFleetTable();
+
+    const onState = (_st, msg) => {{
+      dev._msg = msg;
+      renderFleetTable();
+    }};
+    const onProgress = (pct, _loaded, _total, kbps) => {{
+      dev._pct = pct;
+      dev._msg = 'Uploading ' + pct + '% (' + kbps + ' KB/s)';
+      renderFleetTable();
+    }};
+
+    try {{
+      let res;
+      if (src === 'github') {{
+        res = await window.PylotOTA.triggerPullOtaOnDevice(dev, {{
+          otaKey,
+          onState,
+        }});
+      }} else {{
+        const fw = src === 'custom'
+          ? {{ bytes: customOtaFile.bytes, sha256: customOtaFile.sha256, version: customOtaFile.version }}
+          : await loadStagedOtaBytes(tgt.cat);
+        res = await window.PylotOTA.uploadOtaToDevice(dev, {{
+          bytes: fw.bytes,
+          sha256: fw.sha256,
+          version: fw.version,
+          boardId: dev.board_id,
+          otaKey,
+          onState,
+          onProgress,
+        }});
+      }}
+      dev._busy = false;
+      const updated = res && res.device ? upsertDevice(res.device) : dev;
+      updated._busy = false;
+      updated._pct = 100;
+      updated._state = 'done';
+      updated._msg = 'Updated to v' + (updated.version || tgt.version || '?') + '!';
+      renderFleetTable();
+    }} catch (err) {{
+      dev._busy = false;
+      dev._state = 'error';
+      dev._msg = err.message;
+      if (err.likelyMixedContent && otaHttpsBanner) otaHttpsBanner.style.display = 'block';
+      renderFleetTable();
+    }}
+  }}
+
+  if (otaScanBtn) {{
+    otaScanBtn.addEventListener('click', async () => {{
+      if (!window.PylotOTA) return;
+      if (scanAbortCtrl) scanAbortCtrl.abort();
+      scanAbortCtrl = new AbortController();
+      const signal = scanAbortCtrl.signal;
+      otaScanBtn.disabled = true;
+      if (otaStopBtn) otaStopBtn.disabled = false;
+
+      let mixedWarning = false;
+      try {{
+        otaScanStatus.textContent = 'Probing saved devices & mDNS (.local) hostnames...';
+        const saved = loadSavedHosts().map((h) => h.host);
+        const mdns = window.PylotOTA.defaultMdnsHosts(catalog);
+        const provHn = document.getElementById('prov-hostname') && document.getElementById('prov-hostname').value.trim();
+        if (provHn) mdns.unshift(provHn.endsWith('.local') ? provHn : provHn + '.local');
+        const initialHosts = Array.from(new Set([...saved, ...mdns]));
+
+        await Promise.all(initialHosts.map(async (h) => {{
+          if (signal.aborted) return;
+          try {{
+            const info = await window.PylotOTA.probeDevice(h, 8266, 1100, signal);
+            upsertDevice(info);
+          }} catch (err) {{
+            if (err && err.likelyMixedContent) mixedWarning = true;
+          }}
+        }}));
+
+        const prefix = (otaSubnetIn && otaSubnetIn.value.trim()) || '192.168.1';
+        if (!signal.aborted) {{
+          await window.PylotOTA.scanSubnet(prefix, {{
+            port: 8266,
+            concurrency: 24,
+            timeoutMs: 900,
+            signal,
+            onDevice: (info) => upsertDevice(info),
+            onProgress: (done, total) => {{
+              otaScanStatus.textContent =
+                'Scanning ' + prefix + '.1..254 (' + done + '/' + total + ') — ' +
+                fleetMap.size + ' device(s) online';
+            }},
+          }});
+        }}
+        otaScanStatus.textContent =
+          'Scan complete: ' + fleetMap.size + ' PylotOS device(s) found on LAN.';
+      }} catch (err) {{
+        otaScanStatus.textContent = 'Scan notice: ' + err.message;
+      }} finally {{
+        if (mixedWarning && otaHttpsBanner) otaHttpsBanner.style.display = 'block';
+        otaScanBtn.disabled = false;
+        if (otaStopBtn) otaStopBtn.disabled = true;
+      }}
+    }});
+  }}
+
+  if (otaStopBtn) {{
+    otaStopBtn.addEventListener('click', () => {{
+      if (scanAbortCtrl) scanAbortCtrl.abort();
+    }});
+  }}
+
+  if (otaAddBtn && otaManualIn) {{
+    otaAddBtn.addEventListener('click', async () => {{
+      if (!window.PylotOTA) return;
+      const parsed = window.PylotOTA.cleanHostInput(otaManualIn.value);
+      if (!parsed.host) return;
+      otaScanStatus.textContent = 'Probing ' + parsed.host + ':' + parsed.port + '...';
+      try {{
+        const info = await window.PylotOTA.probeDevice(parsed.host, parsed.port, 2500);
+        upsertDevice(info);
+        otaManualIn.value = '';
+        otaScanStatus.textContent = 'Added ' + (info.hostname || info.ip) + ' (' + info.board_id + ').';
+      }} catch (err) {{
+        if (err && err.likelyMixedContent && otaHttpsBanner) otaHttpsBanner.style.display = 'block';
+        otaScanStatus.textContent = 'Could not reach ' + parsed.host + ': ' + err.message;
+      }}
+    }});
+  }}
+
+  if (otaMasterChk) {{
+    otaMasterChk.addEventListener('change', () => {{
+      fleetMap.forEach((d) => {{ if (!d._busy) d._selected = otaMasterChk.checked; }});
+      renderFleetTable();
+    }});
+  }}
+  document.getElementById('ota-sel-all').addEventListener('click', () => {{
+    fleetMap.forEach((d) => {{ if (!d._busy) d._selected = true; }});
+    renderFleetTable();
+  }});
+  document.getElementById('ota-sel-outdated').addEventListener('click', () => {{
+    fleetMap.forEach((d) => {{
+      if (!d._busy) d._selected = Boolean(targetInfoForDevice(d).outdated);
+    }});
+    renderFleetTable();
+  }});
+  document.getElementById('ota-clear-btn').addEventListener('click', () => {{
+    fleetMap.clear();
+    saveFleetHosts();
+    renderFleetTable();
+  }});
+
+  if (otaBulkBtn) {{
+    otaBulkBtn.addEventListener('click', async () => {{
+      if (!window.PylotOTA) return;
+      const targets = Array.from(fleetMap.values()).filter((d) => d._selected && !d._busy);
+      if (!targets.length) return;
+      const conc = parseInt((otaConcSel && otaConcSel.value) || '3', 10) || 3;
+      otaBulkBtn.disabled = true;
+      otaScanStatus.textContent = 'Running bulk OTA on ' + targets.length + ' device(s)...';
+      const results = await window.PylotOTA.runFleetBatch(targets, (dev) => runDeviceUpdate(dev), {{
+        concurrency: conc,
+      }});
+      const okCount = results.filter((r) => r.device && r.device._state === 'done').length;
+      otaScanStatus.textContent =
+        'Bulk OTA finished: ' + okCount + '/' + targets.length + ' device(s) updated.';
+      updateBulkButton();
+    }});
+  }}
 }})();
 </script>
 </body>
@@ -1834,8 +2460,14 @@ def build_site(output_dir: Path, firmware_dir: Path | None = None) -> dict[str, 
     (output_dir / "index.html").write_text(build_landing_page(boards), encoding="utf-8")
 
     firmware_assets, release_version, extra_files = discover_firmware_bundles(firmware_dir, boards)
+    ota_assets = discover_ota_bundles(firmware_dir, boards)
     flasher_count = write_web_flasher(
-        output_dir, boards, firmware_assets, release_version, extra_files
+        output_dir,
+        boards,
+        firmware_assets,
+        release_version,
+        extra_files,
+        ota_assets=ota_assets,
     )
 
     wiki_files = sorted(p for p in WIKI_DIR.glob("*.md") if not p.name.startswith("_"))

@@ -15,6 +15,7 @@ from pylot.apps.launcher import LauncherScreen
 from pylot.apps.settings import SettingsScreen
 from pylot.apps.sysinfo import SysInfoScreen
 from pylot.config import cfg
+from pylot.lan_ota import LanOtaServer
 from pylot.post import run_boot_post
 from pylot.tty import USBTTYService
 from pylot.ui import theme
@@ -44,6 +45,7 @@ class PylotOSShell:
         self.active_name = "launcher"
         self._modal = None
         self.tty = USBTTYService(self)
+        self.lan_ota = LanOtaServer(self)
 
     def mark_dirty(self):
         self._dirty = True
@@ -158,62 +160,76 @@ class PylotOSShell:
         last_live_ms = last_status_ms
         self.tty.print_prompt()
 
-        while self.running:
-            # 1. Poll physical input events (QWERTY, Touch, Encoder, GPIO Buttons)
-            if self.cv.present and hasattr(hal, "input_poll"):
-                while True:
-                    evt = hal.input_poll()
-                    if evt is None:
-                        break
-                    if self._modal is not None:
-                        if self._modal.handle_event(evt) is not None:
-                            self._modal = None
-                    elif evt[0] == theme.EVT_KEY_DOWN and evt[1] == theme.KEY_HOME:
-                        self.open_screen("launcher")
+        try:
+            while self.running:
+                # 1. Poll physical input events (QWERTY, Touch, Encoder, GPIO Buttons)
+                if (self.cv.present or self._modal is not None) and hasattr(hal, "input_poll"):
+                    while True:
+                        evt = hal.input_poll()
+                        if evt is None:
+                            break
+                        if self._modal is not None:
+                            # On headless boards, any single-button press acts as explicit physical approval
+                            if not self.cv.present and evt[0] == theme.EVT_KEY_DOWN:
+                                evt = (theme.EVT_KEY_DOWN, theme.KEY_ENTER, "y", 0, 0, 0)
+                            if self._modal.handle_event(evt) is not None:
+                                self._modal = None
+                        elif evt[0] == theme.EVT_KEY_DOWN and evt[1] == theme.KEY_HOME:
+                            self.open_screen("launcher")
+                        else:
+                            self._screens[self.active_name].handle_event(evt, self.cv)
+                        self._dirty = True
+
+                # 2. Periodic status bar, modal timeout, LAN OTA lifecycle & live refresh
+                now = _ticks_ms()
+                if self._modal is not None and self._modal.is_expired(now):
+                    self._modal = None
+                    self._dirty = True
+                scr = self._screens[self.active_name]
+                if getattr(scr, "needs_live_refresh", False):
+                    if _ticks_diff(now, last_live_ms) >= 200:
+                        last_live_ms = now
+                        self._dirty = True
+                elif _ticks_diff(now, last_status_ms) >= 1000:
+                    last_status_ms = now
+                    wifi.poll()
+                    want_lan = bool(cfg.get("lan_ota", True)) and wifi.is_connected()
+                    if want_lan and not self.lan_ota.is_running:
+                        try:
+                            await self.lan_ota.start()
+                        except Exception:
+                            pass
+                    elif not want_lan and self.lan_ota.is_running:
+                        await self.lan_ota.stop()
+                    self._dirty = True
+
+                # 3. Render LCD frame via dirty-band compositor when state changed
+                if self.cv.present and self._dirty:
+                    self._dirty = False
+                    self.cv.render(self._draw_active)
+
+                # 4. Poll USB Serial `pylot>` CLI without blocking
+                tty_act = self.tty.poll_once()
+                if tty_act in ("repl", "raw_repl"):
+                    if hasattr(hal, "display_stream"):
+                        hal.display_stream(False)
+                    self.exit_reason = tty_act
+                    if tty_act == "repl":
+                        self.exit_to_repl()
                     else:
-                        self._screens[self.active_name].handle_event(evt, self.cv)
-                    self._dirty = True
+                        self.running = False
+                    break
+                if tty_act == "reboot":
+                    import machine  # type: ignore
 
-            # 2. Periodic status bar, modal timeout, & live diagnostics refresh
-            now = _ticks_ms()
-            if self._modal is not None and self._modal.is_expired(now):
-                self._modal = None
-                self._dirty = True
-            scr = self._screens[self.active_name]
-            if getattr(scr, "needs_live_refresh", False):
-                if _ticks_diff(now, last_live_ms) >= 200:
-                    last_live_ms = now
-                    self._dirty = True
-            elif _ticks_diff(now, last_status_ms) >= 1000:
-                last_status_ms = now
-                wifi.poll()
-                self._dirty = True
+                    machine.reset()
 
-            # 3. Render LCD frame via dirty-band compositor when state changed
-            if self.cv.present and self._dirty:
-                self._dirty = False
-                self.cv.render(self._draw_active)
-
-            # 4. Poll USB Serial `pylot>` CLI without blocking
-            tty_act = self.tty.poll_once()
-            if tty_act in ("repl", "raw_repl"):
-                if hasattr(hal, "display_stream"):
-                    hal.display_stream(False)
-                self.exit_reason = tty_act
-                if tty_act == "repl":
-                    self.exit_to_repl()
+                if hasattr(asyncio, "sleep_ms"):
+                    await asyncio.sleep_ms(25)
                 else:
-                    self.running = False
-                break
-            if tty_act == "reboot":
-                import machine  # type: ignore
-
-                machine.reset()
-
-            if hasattr(asyncio, "sleep_ms"):
-                await asyncio.sleep_ms(25)
-            else:
-                await asyncio.sleep(0.025)
+                    await asyncio.sleep(0.025)
+        finally:
+            await self.lan_ota.stop()
 
 
 def start(skip_post=False):
