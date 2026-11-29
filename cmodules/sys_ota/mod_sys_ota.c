@@ -141,6 +141,13 @@ static esp_err_t ota_session_begin_internal(size_t image_size, const char *expec
         *err_msg = "no inactive OTA partition available";
         return ESP_ERR_NOT_FOUND;
     }
+    /* Belt-and-suspenders guard: never write outside app ota_0/ota_1 (protect /apps and nvs) */
+    if (next->type != ESP_PARTITION_TYPE_APP ||
+        (next->subtype != ESP_PARTITION_SUBTYPE_APP_OTA_0 &&
+         next->subtype != ESP_PARTITION_SUBTYPE_APP_OTA_1)) {
+        *err_msg = "refusing to write non-OTA partition";
+        return ESP_ERR_OTA_VALIDATE_FAILED;
+    }
     if (image_size > 0 && image_size > next->size) {
         *err_msg = "firmware image exceeds OTA slot size";
         return ESP_ERR_INVALID_SIZE;

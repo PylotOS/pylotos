@@ -227,6 +227,8 @@ class OtaManager:
         self.written_bytes = 0
         self.total_bytes = 0
         self.target_version = ""
+        self.title = "LAN OTA"
+        self.detail = ""
         self.last_error = ""
         self._last_draw_bytes = 0
         self._last_draw_pct = -1
@@ -280,11 +282,13 @@ class OtaManager:
             )
         return (True, 200, "ok")
 
-    def draw_progress(self, cv, title, detail, pct):
-        """Render an on-device OTA progress screen."""
+    def render_overlay(self, cv):
+        """Render the full-screen OTA progress overlay onto `cv`."""
         if cv is None or not getattr(cv, "present", False):
             return
-        pct = max(0, min(100, int(pct)))
+        pct = max(0, min(100, int(self.progress_pct)))
+        title = self.title or "LAN OTA"
+        detail = self.detail or ""
 
         def _render(c):
             c.fill(theme.BG_MIDNIGHT)
@@ -300,6 +304,13 @@ class OtaManager:
             c.text_center("{}%  {}".format(pct, detail), bar_y + 20, theme.TEXT)
 
         cv.render(_render)
+
+    def draw_progress(self, cv, title, detail, pct):
+        """Update progress state and render the on-device OTA progress screen."""
+        self.title = str(title or "LAN OTA")
+        self.detail = str(detail or "")
+        self.progress_pct = max(0, min(100, int(pct)))
+        self.render_overlay(cv)
 
     def begin_push(self, image_size, sha256, board_id=None, version="", cv=None):
         """Begin a streaming Push OTA session into the inactive OTA partition."""

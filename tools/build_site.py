@@ -1071,6 +1071,9 @@ def write_web_flasher(
             This preview was built without staged binaries. Download from <a href="https://github.com/PylotOS/pylotos/actions" target="_blank" rel="noopener noreferrer">GitHub Actions</a>.
           </div>
 
+          <div style="font-size:0.8rem;color:var(--pylot-muted);line-height:1.4;">
+            Updating PylotOS over USB? Uncheck <strong>Erase device</strong> to keep your <code>/apps</code> &amp; NVS settings (wireless LAN OTA below never touches <code>/apps</code>).
+          </div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
             <a id="sel-download" class="btn btn-secondary btn-sm" style="flex:1;" href="{html.escape(str(default_entry["download"] or 'https://github.com/PylotOS/pylotos/actions'))}">
               Download *-full.bin
@@ -1856,10 +1859,12 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
 
   // --- LAN Wireless OTA Discovery & Bulk Fleet Manager ---
   const OTA_DEVICES_KEY = 'pylotos_lan_devices_v1';
+  const OTA_SUBNET_KEY = 'pylotos_lan_subnet_v1';
   const fleetMap = new Map();
   const otaCache = new Map();
   let customOtaFile = null;
   let scanAbortCtrl = null;
+  let subnetTouchedByUser = false;
 
   const otaScanBtn = document.getElementById('ota-scan-btn');
   const otaStopBtn = document.getElementById('ota-stop-btn');
@@ -1877,6 +1882,25 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   const otaCustomWrap = document.getElementById('ota-custom-wrap');
   const otaCustomIn = document.getElementById('ota-custom-file');
   const otaCustomInfo = document.getElementById('ota-custom-info');
+
+  if (otaSubnetIn) {{
+    try {{
+      const savedSub = localStorage.getItem(OTA_SUBNET_KEY);
+      if (savedSub) otaSubnetIn.value = savedSub;
+    }} catch (_e) {{}}
+    otaSubnetIn.addEventListener('input', () => {{
+      subnetTouchedByUser = true;
+      try {{ localStorage.setItem(OTA_SUBNET_KEY, otaSubnetIn.value.trim()); }} catch (_e) {{}}
+    }});
+    if (window.PylotOTA && typeof window.PylotOTA.detectLocalSubnetViaWebRtc === 'function') {{
+      window.PylotOTA.detectLocalSubnetViaWebRtc(1200).then((sub) => {{
+        if (sub && !subnetTouchedByUser && fleetMap.size === 0) {{
+          otaSubnetIn.value = sub;
+          try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
+        }}
+      }});
+    }}
+  }}
 
   if (otaKeyIn && document.getElementById('prov-ota-key')) {{
     const provKey = document.getElementById('prov-ota-key').value;
@@ -2003,7 +2027,9 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     }}, info);
     fleetMap.set(key, merged);
     if (info.ip && /^\\d+\\.\\d+\\.\\d+\\.\\d+$/.test(info.ip) && otaSubnetIn) {{
-      otaSubnetIn.value = info.ip.split('.').slice(0, 3).join('.');
+      const sub = info.ip.split('.').slice(0, 3).join('.');
+      otaSubnetIn.value = sub;
+      try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
     }}
     saveFleetHosts();
     renderFleetTable();
@@ -2237,9 +2263,15 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           }}
         }}));
 
-        const rawPrefix = (otaSubnetIn && otaSubnetIn.value.trim()) || '192.168.1';
+        let rawPrefix = (otaSubnetIn && otaSubnetIn.value.trim()) || '192.168.1';
+        if (!subnetTouchedByUser && fleetMap.size === 0 && rawPrefix === '192.168.1' &&
+            typeof window.PylotOTA.detectLocalSubnetViaWebRtc === 'function') {{
+          const autoSub = await window.PylotOTA.detectLocalSubnetViaWebRtc(1000);
+          if (autoSub) rawPrefix = autoSub;
+        }}
         const prefix = window.PylotOTA.normalizeSubnetPrefix(rawPrefix);
         if (otaSubnetIn) otaSubnetIn.value = prefix;
+        try {{ localStorage.setItem(OTA_SUBNET_KEY, prefix); }} catch (_e) {{}}
         if (!signal.aborted) {{
           await window.PylotOTA.scanSubnet(prefix, {{
             port: 8266,

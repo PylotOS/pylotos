@@ -16,15 +16,17 @@ from pylot.apps.settings import SettingsScreen
 from pylot.apps.sysinfo import SysInfoScreen
 from pylot.config import cfg
 from pylot.lan_ota import LanOtaServer
+from pylot.ota import ota_mgr
 from pylot.post import run_boot_post
 from pylot.tty import USBTTYService
 from pylot.ui import theme
 from pylot.ui.canvas import Canvas
-from pylot.ui.widgets import ConfirmDialog, draw_status_bar
+from pylot.ui.widgets import ConfirmDialog, draw_footer, draw_status_bar
 from pylot.wifi import wifi
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
+_ticks_add = getattr(time, "ticks_add", lambda a, b: a + b)
 
 
 class PylotOSShell:
@@ -44,11 +46,28 @@ class PylotOSShell:
         }
         self.active_name = "launcher"
         self._modal = None
+        self._identify_until_ms = 0
         self.tty = USBTTYService(self)
         self.lan_ota = LanOtaServer(self)
 
     def mark_dirty(self):
         self._dirty = True
+
+    def show_identify(self, duration_ms=2500):
+        """Show a temporary visual Locate/Identify overlay on the device display."""
+        self._identify_until_ms = _ticks_add(_ticks_ms(), max(500, int(duration_ms)))
+        self._dirty = True
+
+    def _draw_identify(self, cv):
+        wf = wifi.status()
+        binfo = hal.board_info()
+        cv.fill(theme.BG_MIDNIGHT)
+        draw_status_bar(cv, "LOCATE DEVICE")
+        draw_footer(cv, "LAN OTA Identify")
+        cv.rect(8, 22, cv.width - 16, max(48, cv.height - 40), theme.GOLD)
+        cv.text_center("PYLOTOS LOCATE!", 28, theme.GOLD_HI)
+        cv.text_center(cfg.get("hostname", "") or binfo.get("board_id", ""), 46, theme.CYAN)
+        cv.text_center(wf.get("ip", "") or binfo.get("board_name", ""), 62, theme.WHITE)
 
     def request_confirmation(
         self, action, target="", source="LAN", timeout_ms=30000, on_result=None
@@ -65,8 +84,12 @@ class PylotOSShell:
         return self._modal
 
     def _draw_active(self, cv):
-        if self._modal is not None:
+        if ota_mgr.busy or ota_mgr.stage == "rebooting":
+            ota_mgr.render_overlay(cv)
+        elif self._modal is not None:
             self._modal.draw(cv)
+        elif self._identify_until_ms and _ticks_diff(self._identify_until_ms, _ticks_ms()) > 0:
+            self._draw_identify(cv)
         else:
             self._screens[self.active_name].draw(cv)
 
@@ -162,12 +185,16 @@ class PylotOSShell:
 
         try:
             while self.running:
+                ota_active = ota_mgr.busy or ota_mgr.stage == "rebooting"
+
                 # 1. Poll physical input events (QWERTY, Touch, Encoder, GPIO Buttons)
                 if (self.cv.present or self._modal is not None) and hasattr(hal, "input_poll"):
                     while True:
                         evt = hal.input_poll()
                         if evt is None:
                             break
+                        if ota_active:
+                            continue
                         if self._modal is not None:
                             # On headless boards, any single-button press acts as explicit physical approval
                             if not self.cv.present and evt[0] == theme.EVT_KEY_DOWN:
@@ -182,14 +209,20 @@ class PylotOSShell:
 
                 # 2. Periodic status bar, modal timeout, LAN OTA lifecycle & live refresh
                 now = _ticks_ms()
+                if self._identify_until_ms and _ticks_diff(self._identify_until_ms, now) <= 0:
+                    self._identify_until_ms = 0
+                    if not ota_active:
+                        self._dirty = True
                 if self._modal is not None and self._modal.is_expired(now):
                     self._modal = None
-                    self._dirty = True
+                    if not ota_active:
+                        self._dirty = True
                 scr = self._screens[self.active_name]
                 if getattr(scr, "needs_live_refresh", False):
                     if _ticks_diff(now, last_live_ms) >= 200:
                         last_live_ms = now
-                        self._dirty = True
+                        if not ota_active:
+                            self._dirty = True
                 elif _ticks_diff(now, last_status_ms) >= 1000:
                     last_status_ms = now
                     wifi.poll()
@@ -201,10 +234,11 @@ class PylotOSShell:
                             pass
                     elif not want_lan and self.lan_ota.is_running:
                         await self.lan_ota.stop()
-                    self._dirty = True
+                    if not ota_active:
+                        self._dirty = True
 
                 # 3. Render LCD frame via dirty-band compositor when state changed
-                if self.cv.present and self._dirty:
+                if self.cv.present and self._dirty and not ota_active:
                     self._dirty = False
                     self.cv.render(self._draw_active)
 
