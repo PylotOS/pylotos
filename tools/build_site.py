@@ -1125,35 +1125,40 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           </div>
           <div class="tty-controls">
             <button type="button" class="btn btn-primary btn-sm" id="ota-scan-btn">&#128269; Scan Local Network</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="ota-stop-btn" disabled>Stop Scan</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="ota-stop-btn" style="display:none;" disabled>Stop Scan</button>
           </div>
         </div>
 
         <div class="ota-https-banner" id="ota-https-banner" style="display:none;">
-          <strong>HTTPS Browser Notice:</strong> This page is loaded over <code>https://</code>, so Chrome/Edge may block direct <code>http://&lt;device-ip&gt;:8266</code> LAN calls unless allowed. Click the address bar site-settings icon &rarr; set <strong>Insecure content</strong> &amp; <strong>Local network access</strong> to <strong>Allow</strong>, then re-scan (or serve <code>_site</code> locally over HTTP).
+          <span>
+            <strong>LAN Permission Needed:</strong> Chrome/Edge blocked <code>http://&lt;device-ip&gt;:8266</code> from <code>https://</code>. Open the address-bar site icon &rarr; allow <strong>Insecure content</strong> &amp; <strong>Local network access</strong>, then re-scan.
+          </span>
+          <button type="button" class="ota-banner-close" id="ota-banner-close" aria-label="Dismiss notice">&times;</button>
         </div>
 
         <div class="ota-toolbar">
           <div class="prov-field">
-            <span>Subnet Prefix (/24)</span>
-            <input id="ota-subnet" type="text" value="192.168.1" placeholder="192.168.1">
-            <div class="ota-sub-chips" role="group" aria-label="Quick subnet prefixes">
-              <button type="button" class="ota-sub-chip" data-subnet="192.168.1">192.168.1</button>
-              <button type="button" class="ota-sub-chip" data-subnet="192.168.0">192.168.0</button>
-              <button type="button" class="ota-sub-chip" data-subnet="10.0.0">10.0.0</button>
+            <div class="ota-field-head">
+              <span>Subnet Prefix (/24)</span>
+              <span class="ota-sub-tag" id="ota-subnet-hint"></span>
             </div>
-            <div class="ota-sub-hint" id="ota-subnet-hint">Auto-fills from saved / .local devices or USB TTY</div>
+            <input id="ota-subnet" type="text" list="ota-subnet-presets" value="192.168.1" placeholder="192.168.1">
+            <datalist id="ota-subnet-presets">
+              <option value="192.168.1"></option>
+              <option value="192.168.0"></option>
+              <option value="10.0.0"></option>
+            </datalist>
           </div>
           <label class="prov-field">
             <span>Add Device IP or .local</span>
-            <div style="display:flex;gap:6px;">
+            <div class="ota-input-row">
               <input id="ota-manual-host" type="text" placeholder="192.168.1.42 or pylot-cardputer-adv.local">
               <button type="button" class="btn btn-secondary btn-sm" id="ota-add-btn">Add</button>
             </div>
           </label>
           <label class="prov-field">
-            <span>Fleet OTA Key (if set on devices)</span>
-            <div style="display:flex;gap:6px;">
+            <span>Fleet OTA Key</span>
+            <div class="ota-input-row">
               <input id="ota-fleet-key" type="password" autocomplete="off" placeholder="Optional challenge-response key">
               <button type="button" class="btn btn-secondary btn-sm" id="ota-key-toggle">Show</button>
             </div>
@@ -1754,12 +1759,14 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     if (ipMatch) {{
       const ip = ipMatch[1];
       const sub = ip.split('.').slice(0, 3).join('.');
-      const subIn = document.getElementById('ota-subnet');
+      if (typeof syncSubnetUi === 'function') {{
+        syncSubnetUi(sub, 'USB TTY');
+      }} else {{
+        const subIn = document.getElementById('ota-subnet');
+        if (subIn) subIn.value = sub;
+        try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
+      }}
       const hostIn = document.getElementById('ota-manual-host');
-      const subHint = document.getElementById('ota-subnet-hint');
-      if (subIn) subIn.value = sub;
-      try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
-      if (subHint) subHint.textContent = 'Auto-filled from USB TTY (' + ip + ')';
       if (hostIn && !hostIn.value.trim()) hostIn.value = ip;
     }}
   }}
@@ -2097,6 +2104,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   const otaKeyIn = document.getElementById('ota-fleet-key');
   const otaKeyToggle = document.getElementById('ota-key-toggle');
   const otaHttpsBanner = document.getElementById('ota-https-banner');
+  const otaBannerClose = document.getElementById('ota-banner-close');
   const otaScanStatus = document.getElementById('ota-scan-status');
   const otaFleetBody = document.getElementById('ota-fleet-tbody');
   const otaMasterChk = document.getElementById('ota-master-chk');
@@ -2106,38 +2114,54 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   const otaCustomIn = document.getElementById('ota-custom-file');
   const otaCustomInfo = document.getElementById('ota-custom-info');
 
+  function syncSubnetUi(sub, sourceLabel) {{
+    if (!sub) return;
+    if (otaSubnetIn) otaSubnetIn.value = sub;
+    try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
+    if (otaManualIn && !otaManualIn.value) {{
+      otaManualIn.placeholder = sub + '.42 or pylot-cardputer-adv.local';
+    }}
+    if (otaSubnetHint && sourceLabel !== undefined) {{
+      otaSubnetHint.textContent = sourceLabel;
+    }}
+  }}
+
+  function showMixedBannerIfBlocked() {{
+    if (otaHttpsBanner && fleetMap.size === 0) {{
+      otaHttpsBanner.style.display = 'flex';
+    }}
+  }}
+
+  if (otaBannerClose && otaHttpsBanner) {{
+    otaBannerClose.addEventListener('click', () => {{
+      otaHttpsBanner.style.display = 'none';
+    }});
+  }}
+
   if (otaSubnetIn) {{
     let hadSavedSub = false;
     try {{
       const savedSub = localStorage.getItem(OTA_SUBNET_KEY);
       if (savedSub) {{
-        otaSubnetIn.value = savedSub;
+        syncSubnetUi(savedSub, '');
         hadSavedSub = true;
       }}
     }} catch (_e) {{}}
     otaSubnetIn.addEventListener('input', () => {{
       subnetTouchedByUser = true;
-      try {{ localStorage.setItem(OTA_SUBNET_KEY, otaSubnetIn.value.trim()); }} catch (_e) {{}}
-    }});
-    document.querySelectorAll('.ota-sub-chip').forEach((chip) => {{
-      chip.addEventListener('click', () => {{
-        const sub = chip.dataset.subnet;
-        if (!sub) return;
-        subnetTouchedByUser = true;
-        otaSubnetIn.value = sub;
-        try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
-        if (otaSubnetHint) otaSubnetHint.textContent = 'Selected subnet ' + sub + '.0/24';
-      }});
+      const v = otaSubnetIn.value.trim();
+      try {{ localStorage.setItem(OTA_SUBNET_KEY, v); }} catch (_e) {{}}
+      if (otaSubnetHint) otaSubnetHint.textContent = '';
+      if (otaManualIn && /^\\d+\\.\\d+\\.\\d+$/.test(v)) {{
+        otaManualIn.placeholder = v + '.42 or pylot-cardputer-adv.local';
+      }}
     }});
     if (window.PylotOTA && typeof window.PylotOTA.detectLocalSubnetViaWebRtc === 'function') {{
       window.PylotOTA.detectLocalSubnetViaWebRtc(1200).then((sub) => {{
         if (sub && !subnetTouchedByUser && fleetMap.size === 0) {{
-          otaSubnetIn.value = sub;
-          try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
-          if (otaSubnetHint) otaSubnetHint.textContent = 'Detected PC subnet ' + sub + '.0/24';
+          syncSubnetUi(sub, 'PC IP');
         }} else if (!sub && !hadSavedSub && fleetMap.size === 0 && otaSubnetHint) {{
-          otaSubnetHint.textContent =
-            'Browser privacy hides PC IP — pick a chip or enter a device IP once.';
+          otaSubnetHint.textContent = '';
         }}
       }});
     }}
@@ -2154,10 +2178,6 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       otaKeyIn.type = isPw ? 'text' : 'password';
       otaKeyToggle.textContent = isPw ? 'Hide' : 'Show';
     }});
-  }}
-
-  if (window.location.protocol === 'https:' && otaHttpsBanner) {{
-    otaHttpsBanner.style.display = 'block';
   }}
 
   function escHtml(s) {{
@@ -2285,13 +2305,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       _busy: false,
     }}, info);
     fleetMap.set(key, merged);
-    if (info.ip && /^\\d+\\.\\d+\\.\\d+\\.\\d+$/.test(info.ip) && otaSubnetIn) {{
+    if (otaHttpsBanner) otaHttpsBanner.style.display = 'none';
+    if (info.ip && /^\\d+\\.\\d+\\.\\d+\\.\\d+$/.test(info.ip)) {{
       const sub = info.ip.split('.').slice(0, 3).join('.');
-      otaSubnetIn.value = sub;
-      try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
-      if (otaSubnetHint) {{
-        otaSubnetHint.textContent = 'Auto-filled from ' + (info.hostname || info.ip);
-      }}
+      syncSubnetUi(sub, info.hostname || info.ip);
     }}
     saveFleetHosts();
     refreshWlanSourceSelect();
@@ -2373,7 +2390,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         '<td><span class="' + authCls + '">' + authLbl + '</span></td>' +
         '<td><div class="ota-progress-wrap"><div class="ota-progress-bar ' + stateCls + '" style="width:' + (dev._pct || 0) + '%;"></div></div>' +
         '<div class="ota-row-msg ' + stateCls + '">' + escHtml(dev._msg || 'Online') + '</div></td>' +
-        '<td><div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+        '<td><div style="display:flex;gap:6px;flex-wrap:nowrap;">' +
         '<button type="button" class="btn btn-secondary btn-sm ota-live-btn" data-dev="' + key + '"' +
         ((dev._busy || (dev.display && dev.display.present === false)) ? ' disabled' : '') + '>Live</button>' +
         '<button type="button" class="btn btn-secondary btn-sm ota-beep-btn" data-dev="' + key + '"' + (dev._busy ? ' disabled' : '') + '>Beep</button>' +
@@ -2510,7 +2527,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       dev._busy = false;
       dev._state = 'error';
       dev._msg = err.message;
-      if (err.likelyMixedContent && otaHttpsBanner) otaHttpsBanner.style.display = 'block';
+      if (err.likelyMixedContent) showMixedBannerIfBlocked();
       renderFleetTable();
     }}
   }}
@@ -2522,7 +2539,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       scanAbortCtrl = new AbortController();
       const signal = scanAbortCtrl.signal;
       otaScanBtn.disabled = true;
-      if (otaStopBtn) otaStopBtn.disabled = false;
+      if (otaStopBtn) {{
+        otaStopBtn.disabled = false;
+        otaStopBtn.style.display = '';
+      }}
 
       let mixedWarning = false;
       try {{
@@ -2550,8 +2570,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           if (autoSub) rawPrefix = autoSub;
         }}
         const prefix = window.PylotOTA.normalizeSubnetPrefix(rawPrefix);
-        if (otaSubnetIn) otaSubnetIn.value = prefix;
-        try {{ localStorage.setItem(OTA_SUBNET_KEY, prefix); }} catch (_e) {{}}
+        syncSubnetUi(prefix);
         if (!signal.aborted) {{
           await window.PylotOTA.scanSubnet(prefix, {{
             port: 8266,
@@ -2571,9 +2590,12 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       }} catch (err) {{
         otaScanStatus.textContent = 'Scan notice: ' + err.message;
       }} finally {{
-        if (mixedWarning && otaHttpsBanner) otaHttpsBanner.style.display = 'block';
+        if (mixedWarning) showMixedBannerIfBlocked();
         otaScanBtn.disabled = false;
-        if (otaStopBtn) otaStopBtn.disabled = true;
+        if (otaStopBtn) {{
+          otaStopBtn.disabled = true;
+          otaStopBtn.style.display = 'none';
+        }}
       }}
     }});
   }}
@@ -2596,7 +2618,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         otaManualIn.value = '';
         otaScanStatus.textContent = 'Added ' + (info.hostname || info.ip) + ' (' + info.board_id + ').';
       }} catch (err) {{
-        if (err && err.likelyMixedContent && otaHttpsBanner) otaHttpsBanner.style.display = 'block';
+        if (err && err.likelyMixedContent) showMixedBannerIfBlocked();
         otaScanStatus.textContent = 'Could not reach ' + parsed.host + ': ' + err.message;
       }}
     }};
