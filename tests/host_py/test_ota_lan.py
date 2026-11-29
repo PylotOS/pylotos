@@ -572,6 +572,13 @@ def test_lan_ota_confirm_dialog_when_no_key() -> None:
     asyncio.run(_scenario())
 
 
+def test_micropython_no_unsupported_encodings() -> None:
+    """Ensure MicroPython kernel OTA files do not use unsupported `'latin-1'` codec."""
+    for rel in ("kernel/pylot/lan_ota.py", "kernel/pylot/ota.py"):
+        content = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "latin-1" not in content
+
+
 def test_js_ota_lan_helpers_match_python() -> None:
     """Verify `website/ota_lan.js` pure-JS SHA-256, auth digest, and header check."""
     node = shutil.which("node")
@@ -610,6 +617,12 @@ const ota = require({json.dumps(ota_js)});
     ["m5stack_cardputer", "m5stack_cardputer_adv"]
   );
   if (board !== "m5stack_cardputer_adv") throw new Error("Wrong board match: " + board);
+  if (ota.normalizeSubnetPrefix("10.189.20.65") !== "10.189.20") {{
+    throw new Error("Expected 10.189.20 from full IP");
+  }}
+  if (ota.normalizeSubnetPrefix("192.168.1.0/24") !== "192.168.1") {{
+    throw new Error("Expected 192.168.1 from CIDR");
+  }}
   console.log("OTA_JS_OK");
 }})().catch((err) => {{ console.error(err); process.exit(1); }});
 """
