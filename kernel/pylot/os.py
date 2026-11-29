@@ -90,6 +90,8 @@ class PylotOSShell:
         self.active_name = "launcher"
         self._modal = None
         self._identify_until_ms = 0
+        self.app_running = False
+        self._remote_keys = []
         self.tty = USBTTYService(self)
         self.lan_ota = LanOtaServer(self)
 
@@ -189,13 +191,13 @@ class PylotOSShell:
         return True
 
     def render_now(self):
-        """Synchronously flush dirty UI state to LCD when OTA overlay is not active."""
-        if self.cv.present and not (ota_mgr.busy or ota_mgr.stage == "rebooting"):
+        """Synchronously flush dirty UI state to LCD when OTA overlay or app is not active."""
+        if self.cv.present and not self.app_running and not (ota_mgr.busy or ota_mgr.stage == "rebooting"):
             self._dirty = False
             self.cv.render(self._draw_active)
 
     def encode_rle_frame(self):
-        """Render active UI bands to an RLE-565 + Base64 byte payload for WLAN streaming."""
+        """Render active UI (or running app) bands to an RLE-565 + Base64 payload for WLAN."""
         if not self.cv.present:
             return (0, 0, 0, b"")
         parts = []
@@ -209,17 +211,29 @@ class PylotOSShell:
             else:
                 parts.append(_encode_rle_band_py(scr_w, scr_h, x, y, w, h, mv))
 
-        self.cv.capture_bands(self._draw_active, _on_band)
+        if ota_mgr.busy or ota_mgr.stage == "rebooting" or self._modal is not None:
+            draw_fn = self._draw_active
+        else:
+            draw_fn = getattr(self.cv, "_last_draw_fn", None) or self._draw_active
+        try:
+            self.cv.capture_bands(draw_fn, _on_band)
+        except Exception:
+            parts.clear()
+            self.cv.capture_bands(self._draw_active, _on_band)
         parts.append("@@PYFB:S,{},{}\r\n".format(scr_w, scr_h).encode("utf-8"))
         if self.cv.frame_seq == 0:
             self.cv.frame_seq = 1
         return (int(self.cv.frame_seq), scr_w, scr_h, b"".join(parts))
 
     def inject_key(self, key_code):
-        """Inject a synthetic navigation key event into the active UI screen."""
+        """Inject a synthetic navigation key event into the active UI screen or running app."""
         if not self.cv.present:
             return False
         evt = (theme.EVT_KEY_DOWN, key_code, "", 0, 0, 0)
+        if self.app_running:
+            if len(self._remote_keys) < 8:
+                self._remote_keys.append(evt)
+            return True
         if self._modal is not None:
             if self._modal.handle_event(evt) is not None:
                 self._modal = None
@@ -231,6 +245,14 @@ class PylotOSShell:
             self._screens[self.active_name].handle_event(evt, self.cv)
             self._dirty = True
         return True
+
+    def poll_input(self):
+        """Return next queued remote key or physical HAL input event for apps."""
+        if self._remote_keys:
+            return self._remote_keys.pop(0)
+        if hasattr(hal, "input_poll"):
+            return hal.input_poll()
+        return None
 
     def exit_to_repl(self):
         if hasattr(hal, "display_stream"):
@@ -256,9 +278,10 @@ class PylotOSShell:
         try:
             while self.running:
                 ota_active = ota_mgr.busy or ota_mgr.stage == "rebooting"
+                suppress_ui = ota_active or self.app_running
 
                 # 1. Poll physical input events (QWERTY, Touch, Encoder, GPIO Buttons)
-                if (self.cv.present or self._modal is not None) and hasattr(hal, "input_poll"):
+                if (self.cv.present or self._modal is not None) and not self.app_running and hasattr(hal, "input_poll"):
                     while True:
                         evt = hal.input_poll()
                         if evt is None:
@@ -276,22 +299,24 @@ class PylotOSShell:
                         else:
                             self._screens[self.active_name].handle_event(evt, self.cv)
                         self._dirty = True
+                        if self.app_running:
+                            break
 
                 # 2. Periodic status bar, modal timeout, LAN OTA lifecycle & live refresh
                 now = _ticks_ms()
                 if self._identify_until_ms and _ticks_diff(self._identify_until_ms, now) <= 0:
                     self._identify_until_ms = 0
-                    if not ota_active:
+                    if not suppress_ui:
                         self._dirty = True
                 if self._modal is not None and self._modal.is_expired(now):
                     self._modal = None
-                    if not ota_active:
+                    if not suppress_ui:
                         self._dirty = True
                 scr = self._screens[self.active_name]
                 if getattr(scr, "needs_live_refresh", False):
                     if _ticks_diff(now, last_live_ms) >= 200:
                         last_live_ms = now
-                        if not ota_active:
+                        if not suppress_ui:
                             self._dirty = True
                 elif _ticks_diff(now, last_status_ms) >= 1000:
                     last_status_ms = now
@@ -304,11 +329,11 @@ class PylotOSShell:
                             pass
                     elif not want_lan and self.lan_ota.is_running:
                         await self.lan_ota.stop()
-                    if not ota_active:
+                    if not suppress_ui:
                         self._dirty = True
 
                 # 3. Render LCD frame via dirty-band compositor when state changed
-                if self.cv.present and self._dirty and not ota_active:
+                if self.cv.present and self._dirty and not (ota_active or self.app_running):
                     self._dirty = False
                     self.cv.render(self._draw_active)
 

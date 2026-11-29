@@ -54,6 +54,7 @@ class Canvas:
         self.fb = None
         self._band_hashes = []
         self.frame_seq = 0
+        self._last_draw_fn = None
         self.stats = {
             "frames": 0,
             "pushed": 0,
@@ -100,6 +101,7 @@ class Canvas:
         """Invoke `draw_fn(canvas)` and DMA-flush only changed 16-row bands."""
         if not self.present or self.fb is None:
             return
+        self._last_draw_fn = draw_fn
         t0 = _ticks_ms()
         row_bytes = self.width * 2
         strip_h = self._strip_h

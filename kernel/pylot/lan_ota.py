@@ -523,7 +523,10 @@ class LanOtaServer:
         if self.shell is None or not self.shell.inject_key(kcode):
             await self._send_json(writer, 404, {"error": "No interactive display available"})
             return
-        self.shell.render_now()
+        if getattr(self.shell, "app_running", False):
+            await _sleep_ms(60)
+        else:
+            self.shell.render_now()
         seq = int(getattr(self.shell.cv, "frame_seq", 0))
         await self._send_json(writer, 200, {"ok": True, "key": key, "frame": seq})
 
