@@ -51,6 +51,34 @@ def parse_semver(version):
     return (int(parts[0]), int(parts[1]), int(parts[2]), pre)
 
 
+def _compare_prerelease(a, b):
+    """Compare two SemVer 2.0.0 prerelease strings (`1` if `a > b`, `-1` if `a < b`, `0` if eq)."""
+    if a == b:
+        return 0
+    parts_a = a.split(".") if a else []
+    parts_b = b.split(".") if b else []
+    n = min(len(parts_a), len(parts_b))
+    for i in range(n):
+        pa = parts_a[i]
+        pb = parts_b[i]
+        if pa == pb:
+            continue
+        na = bool(pa) and all("0" <= c <= "9" for c in pa)
+        nb = bool(pb) and all("0" <= c <= "9" for c in pb)
+        if na and nb:
+            ia = int(pa)
+            ib = int(pb)
+            if ia != ib:
+                return 1 if ia > ib else -1
+        elif na != nb:
+            return -1 if na else 1
+        else:
+            return 1 if pa > pb else -1
+    if len(parts_a) != len(parts_b):
+        return 1 if len(parts_a) > len(parts_b) else -1
+    return 0
+
+
 def is_newer_version(candidate, current):
     """Return True if `candidate` SemVer is strictly newer than `current`."""
     c_maj, c_min, c_pat, c_pre = parse_semver(candidate)
@@ -61,7 +89,7 @@ def is_newer_version(candidate, current):
         return True
     if not cur_pre and c_pre:
         return False
-    return c_pre > cur_pre
+    return _compare_prerelease(c_pre, cur_pre) > 0
 
 
 def validate_app_header(data):

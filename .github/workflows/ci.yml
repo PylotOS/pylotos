@@ -65,7 +65,9 @@ jobs:
       - name: Build PylotOS firmware for ${{ matrix.board }}
         run: |
           . /opt/esp/idf/export.sh
-          python3 tools/build.py --board ${{ matrix.board }} --version 0.1.0-ci
+          BUILD_VERSION="0.1.0-ci.${{ github.run_number }}.${GITHUB_SHA:0:7}"
+          echo "Building version: $BUILD_VERSION"
+          python3 tools/build.py --board ${{ matrix.board }} --version "$BUILD_VERSION"
           if [ "${{ matrix.board }}" = "m5stack_cardputer_adv" ]; then
             python3 -c '
           import csv, subprocess, sys
@@ -111,7 +113,8 @@ jobs:
 
       - name: Generate unified multi-board manifest.json and SHA256SUMS.txt
         run: |
-          python3 tools/gen_manifest.py --dist-dir dist --version 0.1.0-ci --channel dev
+          BUILD_VERSION="0.1.0-ci.${{ github.run_number }}.${GITHUB_SHA:0:7}"
+          python3 tools/gen_manifest.py --dist-dir dist --version "$BUILD_VERSION" --channel dev
           cat dist/manifest.json
           cat dist/SHA256SUMS.txt
 

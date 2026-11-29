@@ -187,20 +187,41 @@ def build_board(board: str, version: str, jobs: int, clean: bool = False) -> Pat
     return out_dir
 
 
+def default_dev_version() -> str:
+    """Return a local dev SemVer stamped with the short git commit SHA when available."""
+    try:
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "--short=7", "HEAD"],
+            cwd=REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        if sha:
+            return f"0.1.0-dev.{sha}"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "0.1.0-dev"
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for `python3 tools/build.py`."""
     parser = argparse.ArgumentParser(description="Build PylotOS firmware for an ESP32 board.")
     parser.add_argument(
         "--board", required=True, help="Board ID under boards/ (e.g., m5stack_core2)"
     )
-    parser.add_argument("--version", default="0.1.0-dev", help="Semantic version string")
+    parser.add_argument(
+        "--version",
+        default=None,
+        help="Semantic version string (defaults to 0.1.0-dev.<short_sha>)",
+    )
     parser.add_argument(
         "-j", "--jobs", type=int, default=os.cpu_count() or 4, help="Parallel build jobs"
     )
     parser.add_argument("--clean", action="store_true", help="Clean build directory before building")
     args = parser.parse_args(argv)
 
-    build_board(board=args.board, version=args.version, jobs=args.jobs, clean=args.clean)
+    version = args.version or default_dev_version()
+    build_board(board=args.board, version=version, jobs=args.jobs, clean=args.clean)
     return 0
 
 

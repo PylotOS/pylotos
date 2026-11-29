@@ -108,12 +108,16 @@ class AppRunnerScreen:
 
     def refresh(self):
         rows = [("<- Back", "", "__back__")]
-        inv = app_store.list_apps(
-            active_app=self.active_app,
-            boot_app=cfg.get("boot_app", ""),
-            boot_mode=cfg.get("boot_mode", "launcher"),
-        )
-        apps = inv["apps"]
+        try:
+            inv = app_store.list_apps(
+                active_app=self.active_app,
+                boot_app=cfg.get("boot_app", ""),
+                boot_mode=cfg.get("boot_mode", "launcher"),
+            )
+            apps = inv.get("apps", [])
+        except Exception as exc:
+            apps = []
+            app_store.log_buf.append("[WARN] app_runner refresh failed: {}".format(exc), "warn")
         for item in apps:
             tags = []
             if item["running"]:

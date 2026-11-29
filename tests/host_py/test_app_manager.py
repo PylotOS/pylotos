@@ -473,6 +473,18 @@ def test_confirm_dialog_session_boot_escape_and_tty(tmp_path: Path) -> None:
     assert "Removed" in out_rm
     assert app_store.list_apps()["apps"] == []
 
+    # 3. MicroPython-safe normalize_app_name & AppLogBuffer newline handling
+    assert app_store.normalize_app_name("/apps/hello_pylot-2.py") == "hello_pylot-2"
+    for bad_name in ("app.space", "árvíz", "a/b/c", "../evil", "bad$char"):
+        with pytest.raises(ValueError):
+            app_store.normalize_app_name(bad_name)
+
+    buf = app_store.AppLogBuffer()
+    buf.append("line1\r\nline2\n")
+    buf.append("line3\rline4")
+    lines = [ln["text"] for ln in buf.read_since(0)["lines"]]
+    assert lines == ["line1", "line2", "line3", "line4"]
+
 
 def test_js_app_mgr_templates_bundles_and_syntax() -> None:
     """Verify `website/app_mgr.js` & `apps_ui.js` syntax, 3-layer config merge, and bundles."""
