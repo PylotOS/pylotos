@@ -54,7 +54,8 @@ jobs:
       - name: Build PylotOS firmware for ${{ matrix.board }}
         run: |
           . /opt/esp/idf/export.sh
-          BUILD_VERSION="0.1.0-ci.${{ github.run_number }}.${GITHUB_SHA:0:7}"
+          SHORT_SHA="$(printf '%.7s' "$GITHUB_SHA")"
+          BUILD_VERSION="0.1.0-ci.${{ github.run_number }}.${SHORT_SHA}"
           python3 tools/build.py --board ${{ matrix.board }} --version "$BUILD_VERSION"
 
       - name: Upload firmware artifacts
@@ -83,7 +84,8 @@ jobs:
 
       - name: Generate unified multi-board manifest.json and SHA256SUMS.txt
         run: |
-          BUILD_VERSION="0.1.0-ci.${{ github.run_number }}.${GITHUB_SHA:0:7}"
+          SHORT_SHA="$(printf '%.7s' "$GITHUB_SHA")"
+          BUILD_VERSION="0.1.0-ci.${{ github.run_number }}.${SHORT_SHA}"
           python3 tools/gen_manifest.py --dist-dir dist --version "$BUILD_VERSION" --channel dev
           cat dist/manifest.json
           cat dist/SHA256SUMS.txt
