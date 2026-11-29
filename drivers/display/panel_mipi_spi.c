@@ -308,6 +308,7 @@ static esp_err_t panel_op_init(void) {
         return ESP_OK;
     }
 
+    hal_spi_preinit_cs(s_panel_cfg.cs_gpio);
     esp_err_t err = hal_spi_bus_init(
         s_panel_cfg.spi_host, s_panel_cfg.sclk_gpio, s_panel_cfg.mosi_gpio,
         s_panel_cfg.miso_gpio, BOUNCE_PIXELS * 2);

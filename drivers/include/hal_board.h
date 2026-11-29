@@ -67,6 +67,16 @@ typedef struct {
     const hal_pmic_ops_t *pmic;
     /** Active display panel driver vtable (NULL until bound/if headless). */
     const hal_display_ops_t *display;
+    /** External HY2.0-4P Grove Port.A I2C controller (`0` or `1`) for on-demand init. */
+    int8_t grove_i2c_port;
+    /** External Grove Port.A SDA GPIO (`-1` or equal to `grove_scl_gpio` if absent). */
+    int8_t grove_sda_gpio;
+    /** External Grove Port.A SCL GPIO (`-1` or equal to `grove_sda_gpio` if absent). */
+    int8_t grove_scl_gpio;
+    /** SPI host (`1`=SPI2, `2`=SPI3, `0`=none) wired to the microSD slot. */
+    int8_t sd_spi_host;
+    /** Active-low CS GPIO wired to the microSD slot (`-1` if absent). */
+    int8_t sd_cs_gpio;
 } hal_board_desc_t;
 
 /**

@@ -26,6 +26,11 @@ static hal_board_desc_t s_desc = {
     .display_height = CARDPUTER_ADV_LCD_HEIGHT,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = CARDPUTER_ADV_GROVE_PORT,
+    .grove_sda_gpio = CARDPUTER_ADV_GROVE_SDA_GPIO,
+    .grove_scl_gpio = CARDPUTER_ADV_GROVE_SCL_GPIO,
+    .sd_spi_host = CARDPUTER_ADV_SD_HOST,
+    .sd_cs_gpio = CARDPUTER_ADV_SD_CS_GPIO,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {
@@ -80,6 +85,7 @@ static const hal_audio_cfg_t s_audio_cfg = {
 
 esp_err_t hal_board_init(void) {
     ESP_LOGW("pylotos", "Booting %s (%s)...", s_desc.board_name, PYLOTOS_VERSION);
+    hal_spi_preinit_cs(CARDPUTER_ADV_SD_CS_GPIO);
     esp_err_t i2c_err = hal_i2c_bus_init(
         CARDPUTER_ADV_I2C_PORT, CARDPUTER_ADV_I2C_SDA_GPIO,
         CARDPUTER_ADV_I2C_SCL_GPIO, CARDPUTER_ADV_I2C_FREQ_HZ);

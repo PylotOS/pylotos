@@ -24,6 +24,11 @@ static hal_board_desc_t s_desc = {
     .display_height = CORE_BASIC_LCD_HEIGHT,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = CORE_BASIC_I2C_PORT,
+    .grove_sda_gpio = CORE_BASIC_I2C_SDA_GPIO,
+    .grove_scl_gpio = CORE_BASIC_I2C_SCL_GPIO,
+    .sd_spi_host = 2,
+    .sd_cs_gpio = CORE_BASIC_SD_CS_GPIO,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {
@@ -70,6 +75,7 @@ static const hal_audio_cfg_t s_audio_cfg = {
 esp_err_t hal_board_init(void) {
     (void)hal_i2c_bus_init(CORE_BASIC_I2C_PORT, CORE_BASIC_I2C_SDA_GPIO, CORE_BASIC_I2C_SCL_GPIO,
                            CORE_BASIC_I2C_FREQ_HZ);
+    hal_spi_preinit_cs(CORE_BASIC_SD_CS_GPIO);
     s_desc.display = hal_panel_bind(&s_panel_cfg);
     hal_boot_splash_render(s_desc.display, "CORE BASIC", PYLOTOS_VERSION);
     s_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);

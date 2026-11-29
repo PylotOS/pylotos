@@ -34,6 +34,8 @@ list(APPEND MICROPY_INC_CORE
 # Compile reusable pure-C PylotOS hardware drivers once into the main firmware target
 list(APPEND MICROPY_SOURCE_BOARD
     ${PYLOTOS_ROOT}/drivers/bus/hal_bus.c
+    ${PYLOTOS_ROOT}/drivers/pmic/axp192.c
+    ${PYLOTOS_ROOT}/drivers/pmic/axp2101.c
     ${PYLOTOS_ROOT}/drivers/pmic/hal_power.c
     ${PYLOTOS_ROOT}/drivers/display/panel_mipi_spi.c
     ${PYLOTOS_ROOT}/drivers/display/boot_splash.c

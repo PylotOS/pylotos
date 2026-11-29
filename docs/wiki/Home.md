@@ -27,9 +27,9 @@
 | Phase | Milestone | Status |
 | :--- | :--- | :--- |
 | **Phase 1** | Foundation, Dual-OTA Partitions, Core2 Profile, C Modules, CI | **Completed** |
-| **Phase 2** | Shared I2C/SPI Bus Manager + AXP192/AXP2101 Auto-Detect PMIC | Next |
-| **Phase 3** | `esp_lcd` ILI9342C Display DMA + FT6336U Touch + Shared SPI SD | Planned |
-| **Phase 4** | Streaming C `esp_https_ota` + SHA-256 + Hardware Rollback | Planned |
-| **Phase 5** | Zero-Touch NVS Provisioning + Staged App OTA + `flash.pylotos.org` | Planned |
-| **Phase 6** | Cloud-Free LAN WebSocket Dev Bridge + `skills/pylotos-dev` + MCP | Planned |
-| **Phase 7** | Multi-Board Expansion (`generic_esp32`, `m5stack_cores3`, `stickc_plus2`) | Planned |
+| **Phase 2** | Shared I2C/SPI Bus Manager (`pylot.bus`) + `AXP192`/`AXP2101` Auto-Detect PMIC | **Completed** |
+| **Phase 3** | `esp_lcd` Display DMA (`ST7789V2`/`ILI9342C`/`GC9107`/`GC9A01`), `FT6336U` Touch & Live RLE-565 Stream | **Completed** |
+| **Phase 4** | Streaming C `esp_https_ota` + LAN `:8266` Fleet OTA + SHA-256 + Safe-Boot Rollback | **Completed** |
+| **Phase 5** | Zero-Touch NVS Provisioning + Preserved `/apps` Partition + `pylotos.org/flash/` Fleet Manager | **Completed** |
+| **Phase 6** | Cloud-Free LAN WebSocket Dev Bridge + `skills/pylotos-dev` + MCP + Shared SPI SD VFS | **Next** |
+| **Phase 7** | Multi-Board Expansion across 12 M5Stack `ESP32` / `ESP32-S3` / `ESP32-C6` Boards | **Completed** |

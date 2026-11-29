@@ -20,6 +20,11 @@ static hal_board_desc_t s_atom_lite_desc = {
     .display_height = 0,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = 0,
+    .grove_sda_gpio = ATOM_LITE_GROVE_SDA_GPIO,
+    .grove_scl_gpio = ATOM_LITE_GROVE_SCL_GPIO,
+    .sd_spi_host = 0,
+    .sd_cs_gpio = -1,
 };
 
 static const hal_input_cfg_t s_in_cfg = {
@@ -32,7 +37,6 @@ static const hal_input_cfg_t s_in_cfg = {
 };
 
 esp_err_t hal_board_init(void) {
-    (void)hal_i2c_bus_init(0, ATOM_LITE_GROVE_SDA_GPIO, ATOM_LITE_GROVE_SCL_GPIO, 400000);
     (void)hal_input_init(&s_in_cfg);
     return ESP_OK;
 }

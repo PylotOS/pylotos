@@ -26,12 +26,19 @@ static hal_board_desc_t s_desc = {
     .display_height = CORE2_LCD_HEIGHT,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = CORE2_GROVE_PORT,
+    .grove_sda_gpio = CORE2_GROVE_SDA_GPIO,
+    .grove_scl_gpio = CORE2_GROVE_SCL_GPIO,
+    .sd_spi_host = 2,
+    .sd_cs_gpio = CORE2_SD_CS_GPIO,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {
     .kind = HAL_PWR_AXP_AUTODETECT,
+    .axp_variant = HAL_AXP_VAR_CORE2,
     .i2c_port = CORE2_I2C_PORT,
     .pmic_i2c_addr = CORE2_I2C_ADDR_PMIC,
+    .ina_i2c_addr = CORE2_I2C_ADDR_INA,
     .power_hold_gpio = -1,
     .backlight_gpio = -1,
     .bat_adc_gpio = -1,
@@ -79,6 +86,7 @@ esp_err_t hal_board_init(void) {
                            CORE2_I2C_FREQ_HZ);
     /* Bind PMIC first on Core2 so LCD power & reset rails come up before SPI init */
     s_desc.pmic = hal_power_bind(&s_pwr_cfg, &s_desc.hw_revision);
+    hal_spi_preinit_cs(CORE2_SD_CS_GPIO);
     s_desc.display = hal_panel_bind(&s_panel_cfg);
     hal_boot_splash_render(s_desc.display, "M5STACK CORE2", PYLOTOS_VERSION);
     (void)hal_input_init(&s_in_cfg);

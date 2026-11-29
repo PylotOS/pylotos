@@ -6,7 +6,7 @@ import time
 
 import hal
 
-from pylot.post import I2C_CHIP_NAMES
+from pylot.post import resolve_i2c_chip_name
 from pylot.ui import theme
 from pylot.ui.widgets import MenuList, draw_footer, draw_status_bar
 
@@ -48,6 +48,12 @@ class DiagnosticsScreen:
                 hal.beep(freq, 55, 45)
                 _sleep_ms(20)
 
+    def _scan_i2c_named(self, port=0):
+        raw = hal.i2c_scan(port) if hasattr(hal, "i2c_scan") else []
+        board_id = hal.board_info().get("board_id", "") if hasattr(hal, "board_info") else ""
+        pmic = hal.power_status().get("pmic", "") if hasattr(hal, "power_status") else ""
+        return [(a, resolve_i2c_chip_name(a, board_id, pmic, "I2C Periph")) for a in raw]
+
     def handle_event(self, evt, cv):
         if self.mode == "menu":
             res = self.menu.handle_event(evt, cv)
@@ -60,10 +66,7 @@ class DiagnosticsScreen:
                 if act == "audio":
                     self._play_chime()
                 elif act == "i2c":
-                    raw = hal.i2c_scan(0) if hasattr(hal, "i2c_scan") else []
-                    self.i2c_list = [
-                        (a, I2C_CHIP_NAMES.get(a, "I2C Periph")) for a in raw
-                    ]
+                    self.i2c_list = self._scan_i2c_named(0)
                     self.mode = "i2c"
                 else:
                     self.mode = act
@@ -99,8 +102,7 @@ class DiagnosticsScreen:
 
         if etype in (theme.EVT_KEY_DOWN, theme.EVT_TOUCH):
             if self.mode == "i2c" and code == theme.KEY_ENTER:
-                raw = hal.i2c_scan(0) if hasattr(hal, "i2c_scan") else []
-                self.i2c_list = [(a, I2C_CHIP_NAMES.get(a, "I2C Periph")) for a in raw]
+                self.i2c_list = self._scan_i2c_named(0)
             else:
                 self.mode = "menu"
 
@@ -203,7 +205,17 @@ class DiagnosticsScreen:
 
     def _draw_i2c_scanner(self, cv):
         cv.fill(theme.BG_MIDNIGHT)
-        draw_status_bar(cv, "I2C0 Bus ({})".format(len(self.i2c_list)))
+        hdr = "I2C0 Bus ({})".format(len(self.i2c_list))
+        if hasattr(hal, "bus_info"):
+            for entry in hal.bus_info().get("i2c", ()):
+                if entry.get("port") == 0:
+                    hdr = "I2C0 ({}) tx:{} e:{}".format(
+                        len(self.i2c_list),
+                        entry.get("tx_count", 0),
+                        entry.get("err_count", 0),
+                    )
+                    break
+        draw_status_bar(cv, hdr)
         draw_footer(cv, "Enter:Rescan  Esc:Back")
         if not self.i2c_list:
             cv.text_center("No I2C devices on Port 0", cv.height // 2 - 4, theme.MUTED)
@@ -238,12 +250,27 @@ class DiagnosticsScreen:
             except Exception:
                 vfs_kb = 0
             cstats = getattr(cv, "stats", {})
-            self._pwr_rows = [
-                ("Battery:", "{}mV {}%{}".format(
+            if pwr.get("present"):
+                bat_str = "{}mV {}%{}".format(
                     pwr.get("battery_mv", 0),
                     pwr.get("battery_pct", 0),
                     " CHG" if pwr.get("charging") else "",
-                )),
+                )
+            else:
+                bat_str = "USB Only"
+            pmic_str = str(pwr.get("pmic", "NONE"))
+            cur_ma = int(pwr.get("current_ma", 0) or 0)
+            vbus_mv = int(pwr.get("vbus_mv", 0) or 0)
+            temp_c = pwr.get("temp_c")
+            if cur_ma != 0:
+                pmic_str += " {:+d}mA".format(cur_ma)
+            elif vbus_mv > 0:
+                pmic_str += " {:.1f}V".format(vbus_mv / 1000.0)
+            if temp_c is not None and len(pmic_str) <= 13:
+                pmic_str += " {:.0f}C".format(float(temp_c))
+            self._pwr_rows = [
+                ("Battery:", bat_str),
+                ("PMIC:", pmic_str),
                 ("Heap:", "{}K (min {}K)".format(heap_kb, min_kb)),
                 ("MaxBlk:", "{}K  OOM:{}".format(blk_kb, oom_cnt)),
                 ("PSRAM/FS:", "{}K / {}K".format(psram_kb, vfs_kb)),
@@ -252,7 +279,6 @@ class DiagnosticsScreen:
                     cstats.get("skipped", 0),
                     cstats.get("buf_bytes", 0),
                 )),
-                ("PMIC:", str(pwr.get("pmic", "NONE"))),
             ]
 
         y = 20

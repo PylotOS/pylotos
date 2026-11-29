@@ -22,6 +22,11 @@ static hal_board_desc_t s_atoms3_desc = {
     .display_height = ATOMS3_LCD_HEIGHT,
     .pmic = NULL,
     .display = NULL,
+    .grove_i2c_port = 1,
+    .grove_sda_gpio = ATOMS3_GROVE_SDA_GPIO,
+    .grove_scl_gpio = ATOMS3_GROVE_SCL_GPIO,
+    .sd_spi_host = 0,
+    .sd_cs_gpio = -1,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {

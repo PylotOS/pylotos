@@ -23,9 +23,10 @@ import hal
 import sys_ota
 
 import pylot
+from pylot.bus import grove_i2c
 from pylot.config import cfg
 from pylot.ota import ota_mgr
-from pylot.post import format_tty_report, run_checks
+from pylot.post import format_tty_report, resolve_i2c_chip_name, run_checks
 from pylot.ui import theme
 from pylot.wifi import wifi
 
@@ -50,7 +51,7 @@ PylotOS USB TTY Commands:
   info                       Machine-readable JSON `pylot.describe()`
   selftest                   Run full 7-stage hardware POST self-test
   splash                     Replay the C boot logo & live POST on LCD
-  i2c                        Scan internal I2C0 bus and identify chips
+  i2c [0|1|grove|info|recover]  Scan/inspect/recover shared I2C buses
   screenshot                 Capture current LCD frame over USB (RLE-565)
   stream [on | off | status] Toggle live real-time USB display mirroring
   key <up|down|left|right|enter|esc|home>  Send remote navigation key to UI
@@ -105,12 +106,22 @@ def execute_command(line, shell=None):
                 mem.get("heap_largest_block_bytes", 0) // 1024,
             )
         mem_line += "  |  {} KB PSRAM".format(mem.get("psram_bytes", 0) // 1024)
+        bat_extra = ""
+        if pwr.get("current_ma"):
+            bat_extra += " {:+d}mA".format(int(pwr["current_ma"]))
+        if pwr.get("vbus_mv"):
+            bat_extra += " VBUS={}mV".format(int(pwr["vbus_mv"]))
+        if pwr.get("temp_c") is not None:
+            bat_extra += " {:.1f}C".format(float(pwr["temp_c"]))
         lines = [
             "Board:    {} ({} {})".format(desc["board_name"], desc["chip"], desc["hw_revision"]),
             "Kernel:   {}  |  OTA Slot: {}".format(desc["kernel_version"], desc["ota"]["running_slot"]),
             mem_line,
-            "Battery:  {} mV ({}%) [{}]".format(
-                pwr.get("battery_mv", 0), pwr.get("battery_pct", 0), pwr.get("pmic", "USB")
+            "Battery:  {} mV ({}%) [{}]{}".format(
+                pwr.get("battery_mv", 0),
+                pwr.get("battery_pct", 0),
+                pwr.get("pmic", "USB"),
+                bat_extra,
             ),
             "Wi-Fi:    {}  IP={}".format(
                 wf["ssid"] if wf["connected"] else ("connecting..." if wf["connecting"] else "disconnected"),
@@ -175,11 +186,77 @@ def execute_command(line, shell=None):
         return ("Replayed boot logo & live POST.", None)
 
     if cmd == "i2c":
-        rep = run_checks(trigger_wifi=False)
-        devs = rep["i2c_devices"]
-        if not devs:
-            return ("No I2C devices detected on Port 0.", None)
-        return ("\n".join("  {}  {}".format(d["addr"], d["name"]) for d in devs), None)
+        sub = parts[1].lower() if len(parts) > 1 else "0"
+        if sub == "json":
+            binfo = hal.bus_info() if hasattr(hal, "bus_info") else {}
+            return (json.dumps(binfo), None)
+        if sub == "info":
+            binfo = hal.bus_info() if hasattr(hal, "bus_info") else {}
+            out_lines = []
+            for entry in binfo.get("i2c", ()):
+                out_lines.append(
+                    "I2C{}: {}  SDA={} SCL={} {}kHz  tx={} err={} rec={} devs={}".format(
+                        entry.get("port", 0),
+                        "READY" if entry.get("ready") else "IDLE",
+                        entry.get("sda", -1),
+                        entry.get("scl", -1),
+                        int(entry.get("freq_hz", 0)) // 1000,
+                        entry.get("tx_count", 0),
+                        entry.get("err_count", 0),
+                        entry.get("recover_count", 0),
+                        entry.get("cached_devs", 0),
+                    )
+                )
+            for s_ent in binfo.get("spi", ()):
+                out_lines.append(
+                    "SPI{}: READY  SCK={} MOSI={} MISO={}  locks={}".format(
+                        s_ent.get("host", 0),
+                        s_ent.get("sck", -1),
+                        s_ent.get("mosi", -1),
+                        s_ent.get("miso", -1),
+                        s_ent.get("lock_count", 0),
+                    )
+                )
+            grv = binfo.get("grove", {})
+            if grv.get("present"):
+                out_lines.append(
+                    "Grove Port.A: I2C{} (SDA={}, SCL={})".format(
+                        grv.get("port", 0), grv.get("sda", -1), grv.get("scl", -1)
+                    )
+                )
+            sdc = binfo.get("sdcard", {})
+            if sdc.get("present"):
+                out_lines.append(
+                    "microSD: SPI{} CS=GPIO{}".format(sdc.get("spi_host", 0), sdc.get("cs", -1))
+                )
+            return ("\n".join(out_lines) if out_lines else "Bus telemetry unavailable.", None)
+        if sub == "recover":
+            rport = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+            ok = bool(hal.i2c_recover(rport)) if hasattr(hal, "i2c_recover") else False
+            return ("I2C{} recovery: {}".format(rport, "OK" if ok else "FAILED"), None)
+        if sub == "grove":
+            try:
+                bus = grove_i2c()
+                raw = bus.scan()
+                port = bus.port
+            except Exception as exc:
+                return ("Grove I2C error: {}".format(exc), None)
+        elif sub.isdigit():
+            port = int(sub)
+            raw = hal.i2c_scan(port) if hasattr(hal, "i2c_scan") else []
+        else:
+            return ("Usage: i2c [0 | 1 | grove | info | json | recover [0|1]]", None)
+        if not raw:
+            return ("No I2C devices detected on Port {}.".format(port), None)
+        board_id = hal.board_info().get("board_id", "") if hasattr(hal, "board_info") else ""
+        pmic = hal.power_status().get("pmic", "") if hasattr(hal, "power_status") else ""
+        return (
+            "\n".join(
+                "  0x{:02X}  {}".format(a, resolve_i2c_chip_name(a, board_id, pmic))
+                for a in raw
+            ),
+            None,
+        )
 
     if cmd == "wifi":
         sub = parts[1].lower() if len(parts) > 1 else "status"
