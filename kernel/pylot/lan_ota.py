@@ -29,6 +29,7 @@ import hal
 
 from pylot.config import cfg
 from pylot.ota import constant_time_eq, ota_mgr, random_hex, sha256_hex
+from pylot.ui import theme
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
@@ -40,6 +41,19 @@ _TOKEN_TTL_MS = 120000
 _MAX_NONCES = 8
 _MAX_HEADER_BYTES = 8192
 _PUSH_CHUNK_BYTES = 4096
+
+_REMOTE_KEYS = {
+    "up": theme.KEY_UP,
+    "down": theme.KEY_DOWN,
+    "left": theme.KEY_LEFT,
+    "right": theme.KEY_RIGHT,
+    "enter": theme.KEY_ENTER,
+    "ok": theme.KEY_ENTER,
+    "esc": theme.KEY_ESC,
+    "back": theme.KEY_ESC,
+    "home": theme.KEY_HOME,
+    "tab": theme.KEY_TAB,
+}
 
 _STATUS_TEXT = {
     200: "OK",
@@ -60,11 +74,27 @@ _CORS_HEADERS = (
     "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
     "Access-Control-Allow-Headers: Content-Type, X-Pylot-Token, X-Pylot-SHA256, "
     "X-Pylot-Board, X-Pylot-Version, X-Pylot-Auth, X-Pylot-Nonce\r\n"
+    "Access-Control-Expose-Headers: X-Pylot-Frame\r\n"
     "Access-Control-Allow-Private-Network: true\r\n"
     "Access-Control-Max-Age: 600\r\n"
     "Cache-Control: no-store\r\n"
     "Connection: close\r\n"
 )
+
+
+def _parse_query(qs):
+    params = {}
+    if not qs:
+        return params
+    for pair in str(qs).split("&"):
+        if not pair:
+            continue
+        if "=" in pair:
+            k, v = pair.split("=", 1)
+            params[k] = v
+        else:
+            params[pair] = ""
+    return params
 
 
 async def _sleep_ms(ms):
@@ -161,16 +191,18 @@ class LanOtaServer:
             return None
         return tok
 
-    async def _send_response(self, writer, status, body=b"", content_type="application/json"):
+    async def _send_response(
+        self, writer, status, body=b"", content_type="application/json", extra_headers=""
+    ):
         if isinstance(body, str):
             body = body.encode("utf-8")
         reason = _STATUS_TEXT.get(status, "OK")
         hdr = (
             "HTTP/1.1 {} {}\r\n"
-            "{}"
+            "{}{}"
             "Content-Type: {}\r\n"
             "Content-Length: {}\r\n\r\n"
-        ).format(status, reason, _CORS_HEADERS, content_type, len(body))
+        ).format(status, reason, _CORS_HEADERS, extra_headers, content_type, len(body))
         writer.write(hdr.encode("utf-8") + body)
         await writer.drain()
 
@@ -185,7 +217,7 @@ class LanOtaServer:
         while True:
             line = await reader.readline()
             if not line:
-                return None, None, {}
+                return None, None, "", {}
             total += len(line)
             if total > _MAX_HEADER_BYTES:
                 raise ValueError("HTTP headers too large")
@@ -194,18 +226,21 @@ class LanOtaServer:
             raw_lines.append(line.decode("utf-8", "ignore").rstrip("\r\n"))
 
         if not raw_lines:
-            return None, None, {}
+            return None, None, "", {}
         parts = raw_lines[0].split()
         if len(parts) < 2:
-            return None, None, {}
+            return None, None, "", {}
         method = parts[0].upper()
-        path = parts[1].split("?", 1)[0]
+        if "?" in parts[1]:
+            path, query_str = parts[1].split("?", 1)
+        else:
+            path, query_str = parts[1], ""
         headers = {}
         for hline in raw_lines[1:]:
             if ":" in hline:
                 k, v = hline.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
-        return method, path, headers
+        return method, path, query_str, headers
 
     async def _read_exact_bytes(self, reader, length):
         chunks = bytearray()
@@ -425,9 +460,76 @@ class LanOtaServer:
         except Exception as exc:
             await self._send_json(writer, 500, {"error": str(exc)})
 
+    async def _handle_display_frame(self, query_str, writer):
+        if self.shell is None or not getattr(self.shell.cv, "present", False):
+            await self._send_json(writer, 404, {"error": "No display available on this board"})
+            return
+
+        seq = int(getattr(self.shell.cv, "frame_seq", 0))
+        if self.ota.busy:
+            await self._send_response(
+                writer,
+                204,
+                b"",
+                content_type="text/plain",
+                extra_headers="X-Pylot-Frame: {}\r\n".format(seq),
+            )
+            return
+
+        params = _parse_query(query_str)
+        force = params.get("force") in ("1", "true", "yes")
+        since_raw = params.get("since", "")
+        if since_raw and not force and seq > 0:
+            try:
+                if int(since_raw) == seq:
+                    await self._send_response(
+                        writer,
+                        204,
+                        b"",
+                        content_type="text/plain",
+                        extra_headers="X-Pylot-Frame: {}\r\n".format(seq),
+                    )
+                    return
+            except ValueError:
+                pass
+
+        seq, _w, _h, payload = self.shell.encode_rle_frame()
+        await self._send_response(
+            writer,
+            200,
+            payload,
+            content_type="text/plain; charset=utf-8",
+            extra_headers="X-Pylot-Frame: {}\r\n".format(seq),
+        )
+
+    async def _handle_display_key(self, body, writer):
+        if self.ota.busy:
+            await self._send_json(writer, 409, {"error": "OTA update in progress"})
+            return
+        if self._confirming or (
+            self.shell is not None and getattr(self.shell, "_modal", None) is not None
+        ):
+            await self._send_json(
+                writer,
+                403,
+                {"error": "Remote keys disabled during on-device confirmation dialog"},
+            )
+            return
+        key = str(body.get("key", "") or "").strip().lower()
+        kcode = _REMOTE_KEYS.get(key)
+        if kcode is None:
+            await self._send_json(writer, 400, {"error": "Unknown key: " + key})
+            return
+        if self.shell is None or not self.shell.inject_key(kcode):
+            await self._send_json(writer, 404, {"error": "No interactive display available"})
+            return
+        self.shell.render_now()
+        seq = int(getattr(self.shell.cv, "frame_seq", 0))
+        await self._send_json(writer, 200, {"ok": True, "key": key, "frame": seq})
+
     async def _handle_client(self, reader, writer):
         try:
-            method, path, headers = await self._read_headers(reader)
+            method, path, query_str, headers = await self._read_headers(reader)
             if not method or not path:
                 return
 
@@ -455,14 +557,20 @@ class LanOtaServer:
                 await self._send_json(writer, 200, payload)
                 return
 
+            if method == "GET" and path == "/api/display/frame":
+                await self._handle_display_frame(query_str, writer)
+                return
+
             if method == "POST" and path == "/api/ota/identify":
                 if self.shell is not None and hasattr(self.shell, "show_identify"):
-                    self.shell.show_identify(2500)
+                    self.shell.show_identify(3500)
                 if hasattr(hal, "beep"):
                     try:
-                        hal.beep(1046, 100, 80)
-                        await _sleep_ms(30)
-                        hal.beep(1568, 120, 80)
+                        hal.beep(1046, 260, 90)
+                        await _sleep_ms(60)
+                        hal.beep(1318, 260, 90)
+                        await _sleep_ms(60)
+                        hal.beep(1568, 460, 90)
                     except Exception:
                         pass
                 await self._send_json(writer, 200, {"ok": True})
@@ -472,7 +580,11 @@ class LanOtaServer:
                 await self._handle_push(reader, writer, headers)
                 return
 
-            if method == "POST" and path in ("/api/ota/prepare", "/api/ota/pull"):
+            if method == "POST" and path in (
+                "/api/ota/prepare",
+                "/api/ota/pull",
+                "/api/display/key",
+            ):
                 clen = int(headers.get("content-length", "0") or 0)
                 if clen > 16384:
                     await self._send_json(writer, 413, {"error": "JSON body too large"})
@@ -488,8 +600,10 @@ class LanOtaServer:
                     return
                 if path == "/api/ota/prepare":
                     await self._handle_prepare(body, writer)
-                else:
+                elif path == "/api/ota/pull":
                     await self._handle_pull(body, writer, headers)
+                else:
+                    await self._handle_display_key(body, writer)
                 return
 
             await self._send_json(writer, 404, {"error": "Not found: " + path})

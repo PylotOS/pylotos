@@ -254,6 +254,9 @@ class OtaManager:
             "chip": desc.get("chip", ""),
             "hw_revision": desc.get("hw_revision", ""),
             "version": desc.get("kernel_version", "0.1.0"),
+            "display": (
+                hal.display_info() if hasattr(hal, "display_info") else {"present": False}
+            ),
             "ota": ota,
             "auth_mode": "key" if has_key else "confirm",
             "lan_ota": bool(cfg.get("lan_ota", True)),

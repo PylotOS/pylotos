@@ -342,6 +342,80 @@
     return resp.json();
   }
 
+  async function fetchDisplayFrame(device, opts) {
+    const options = opts || {};
+    const host = device._host || device.ip || device._query_host;
+    const port = device._port || DEFAULT_PORT;
+    const ms = options.timeoutMs || 3500;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    const outerSignal = options.signal;
+    const onOuterAbort = () => ctrl.abort();
+    if (outerSignal) {
+      if (outerSignal.aborted) {
+        clearTimeout(timer);
+        throw new Error("Aborted");
+      }
+      outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+    try {
+      let query = "";
+      if (options.force) {
+        query = "?force=1";
+      } else if (options.since !== undefined && options.since !== null && options.since !== "") {
+        query = "?since=" + encodeURIComponent(String(options.since));
+      }
+      const resp = await fetch(deviceBaseUrl(host, port) + "/api/display/frame" + query, {
+        method: "GET",
+        mode: "cors",
+        cache: "no-store",
+        targetAddressSpace: "local",
+        signal: ctrl.signal,
+      });
+      const seqHdr = resp.headers ? resp.headers.get("X-Pylot-Frame") : null;
+      const frameSeq = seqHdr && /^\d+$/.test(seqHdr) ? parseInt(seqHdr, 10) : null;
+      if (resp.status === 204) {
+        return { changed: false, frameSeq };
+      }
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({}));
+        throw new Error(errJson.error || "Display HTTP " + resp.status);
+      }
+      const text = await resp.text();
+      return { changed: true, frameSeq, text };
+    } catch (err) {
+      if (
+        err &&
+        err.name === "TypeError" &&
+        typeof global.location !== "undefined" &&
+        global.location.protocol === "https:"
+      ) {
+        err.likelyMixedContent = true;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (outerSignal) {
+        outerSignal.removeEventListener("abort", onOuterAbort);
+      }
+    }
+  }
+
+  async function sendDisplayKey(device, key) {
+    const host = device._host || device.ip || device._query_host;
+    const port = device._port || DEFAULT_PORT;
+    const resp = await fetch(deviceBaseUrl(host, port) + "/api/display/key", {
+      method: "POST",
+      mode: "cors",
+      headers: { "Content-Type": "application/json" },
+      targetAddressSpace: "local",
+      body: JSON.stringify({ key: String(key || "") }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || "Key HTTP " + resp.status);
+    return data;
+  }
+
   function pushBytesXhr(url, token, sha256, bytes, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -547,6 +621,8 @@
     probeDevice,
     scanSubnet,
     identifyDevice,
+    fetchDisplayFrame,
+    sendDisplayKey,
     uploadOtaToDevice,
     triggerPullOtaOnDevice,
     runFleetBatch,
