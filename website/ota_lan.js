@@ -220,13 +220,21 @@
     }
   }
 
+  function normalizeSubnetPrefix(prefix) {
+    let s = String(prefix || "").trim().replace(/\/\d+$/, "").replace(/\.$/, "");
+    const octets = s.split(".");
+    if (octets.length === 4 && octets.every((o) => /^\d+$/.test(o) && Number(o) >= 0 && Number(o) <= 255)) {
+      return octets.slice(0, 3).join(".");
+    }
+    if (octets.length === 3 && octets.every((o) => /^\d+$/.test(o) && Number(o) >= 0 && Number(o) <= 255)) {
+      return octets.join(".");
+    }
+    throw new Error("Enter a /24 subnet prefix like 192.168.1");
+  }
+
   async function scanSubnet(prefix, opts) {
     const options = opts || {};
-    const cleanPrefix = String(prefix || "").trim().replace(/\.$/, "");
-    const octets = cleanPrefix.split(".");
-    if (octets.length !== 3 || !octets.every((o) => /^\d+$/.test(o) && Number(o) >= 0 && Number(o) <= 255)) {
-      throw new Error("Enter a /24 subnet prefix like 192.168.1");
-    }
+    const cleanPrefix = normalizeSubnetPrefix(prefix);
     const port = options.port || DEFAULT_PORT;
     const concurrency = Math.max(1, Math.min(48, options.concurrency || 24));
     const timeoutMs = options.timeoutMs || 900;
@@ -470,6 +478,7 @@
     inferBoardFromFilename,
     defaultMdnsHosts,
     cleanHostInput,
+    normalizeSubnetPrefix,
     probeDevice,
     scanSubnet,
     identifyDevice,

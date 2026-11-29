@@ -1714,6 +1714,14 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       ttyScreen.textContent = ttyScreen.textContent.slice(-18000);
     }}
     ttyScreen.scrollTop = ttyScreen.scrollHeight;
+    const ipMatch = ttyScreen.textContent.slice(-1200).match(/IP=(\\d+\\.\\d+\\.\\d+\\.\\d+)/);
+    if (ipMatch) {{
+      const ip = ipMatch[1];
+      const subIn = document.getElementById('ota-subnet');
+      const hostIn = document.getElementById('ota-manual-host');
+      if (subIn) subIn.value = ip.split('.').slice(0, 3).join('.');
+      if (hostIn && !hostIn.value.trim()) hostIn.value = ip;
+    }}
   }}
 
   const streamSplitter = window.PylotFB
@@ -2229,7 +2237,9 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           }}
         }}));
 
-        const prefix = (otaSubnetIn && otaSubnetIn.value.trim()) || '192.168.1';
+        const rawPrefix = (otaSubnetIn && otaSubnetIn.value.trim()) || '192.168.1';
+        const prefix = window.PylotOTA.normalizeSubnetPrefix(rawPrefix);
+        if (otaSubnetIn) otaSubnetIn.value = prefix;
         if (!signal.aborted) {{
           await window.PylotOTA.scanSubnet(prefix, {{
             port: 8266,

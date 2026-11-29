@@ -86,7 +86,7 @@ def sha256_hex(data):
         data = data.encode("utf-8")
     h = hashlib.sha256()
     h.update(data)
-    return binascii.hexlify(h.digest()).decode("ascii").lower()
+    return binascii.hexlify(h.digest()).decode("utf-8").lower()
 
 
 def constant_time_eq(a, b):
@@ -107,7 +107,7 @@ def random_hex(nbytes=16):
     """Generate a hex token using OS/hardware entropy."""
     try:
         raw = os.urandom(nbytes)
-        return binascii.hexlify(raw).decode("ascii")
+        return binascii.hexlify(raw).decode("utf-8")
     except Exception:
         seed = "{}:{}:{}".format(_ticks_ms(), id(object()), hal.board_info().get("board_id", ""))
         return sha256_hex(seed)[: nbytes * 2]

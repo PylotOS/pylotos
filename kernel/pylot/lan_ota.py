@@ -32,6 +32,7 @@ from pylot.ota import constant_time_eq, ota_mgr, random_hex, sha256_hex
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
+_ticks_add = getattr(time, "ticks_add", lambda a, b: a + b)
 
 DEFAULT_LAN_OTA_PORT = 8266
 _NONCE_TTL_MS = 60000
@@ -138,7 +139,7 @@ class LanOtaServer:
             oldest = next(iter(self._nonces))
             self._nonces.pop(oldest, None)
         nonce = random_hex(16)
-        self._nonces[nonce] = now + _NONCE_TTL_MS
+        self._nonces[nonce] = _ticks_add(now, _NONCE_TTL_MS)
         return nonce
 
     def _consume_nonce(self, nonce):
@@ -170,9 +171,7 @@ class LanOtaServer:
             "Content-Type: {}\r\n"
             "Content-Length: {}\r\n\r\n"
         ).format(status, reason, _CORS_HEADERS, content_type, len(body))
-        writer.write(hdr.encode("ascii"))
-        if body:
-            writer.write(body)
+        writer.write(hdr.encode("utf-8") + body)
         await writer.drain()
 
     async def _send_json(self, writer, status, payload):
@@ -192,7 +191,7 @@ class LanOtaServer:
                 raise ValueError("HTTP headers too large")
             if line in (b"\r\n", b"\n"):
                 break
-            raw_lines.append(line.decode("latin-1").rstrip("\r\n"))
+            raw_lines.append(line.decode("utf-8", "ignore").rstrip("\r\n"))
 
         if not raw_lines:
             return None, None, {}
@@ -318,7 +317,7 @@ class LanOtaServer:
             "size": size,
             "board_id": board_id or hal.board_info().get("board_id", ""),
             "version": version,
-            "expires_ms": _ticks_ms() + _TOKEN_TTL_MS,
+            "expires_ms": _ticks_add(_ticks_ms(), _TOKEN_TTL_MS),
         }
         info = self.ota.info()
         await self._send_json(
@@ -502,6 +501,7 @@ class LanOtaServer:
                 pass
         finally:
             try:
+                await _sleep_ms(15)
                 writer.close()
                 if hasattr(writer, "wait_closed"):
                     await writer.wait_closed()
