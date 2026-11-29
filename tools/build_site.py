@@ -1123,15 +1123,11 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
               Discover PylotOS devices on your local Wi-Fi directly from your browser and update them individually or in parallel &mdash; preserving NVS Wi-Fi credentials and <code>/apps</code> user scripts.
             </p>
           </div>
-          <div class="tty-controls">
-            <button type="button" class="btn btn-primary btn-sm" id="ota-scan-btn">&#128269; Scan Local Network</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="ota-stop-btn" style="display:none;" disabled>Stop Scan</button>
-          </div>
         </div>
 
         <div class="ota-https-banner" id="ota-https-banner" style="display:none;">
           <span>
-            <strong>LAN Permission Needed:</strong> Chrome/Edge blocked <code>http://&lt;device-ip&gt;:8266</code> from <code>https://</code>. Open the address-bar site icon &rarr; allow <strong>Insecure content</strong> &amp; <strong>Local network access</strong>, then re-scan.
+            <strong>LAN Permission Needed:</strong> Chrome/Edge blocked <code>http://&lt;device-ip&gt;:8266</code> from <code>https://</code>. Open the address-bar site icon &rarr; allow <strong>Insecure content</strong> &amp; <strong>Local network access</strong>, then click Scan.
           </span>
           <button type="button" class="ota-banner-close" id="ota-banner-close" aria-label="Dismiss notice">&times;</button>
         </div>
@@ -1142,7 +1138,11 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
               <span>Subnet Prefix (/24)</span>
               <span class="ota-sub-tag" id="ota-subnet-hint"></span>
             </div>
-            <input id="ota-subnet" type="text" list="ota-subnet-presets" value="192.168.1" placeholder="192.168.1">
+            <div class="ota-input-row">
+              <input id="ota-subnet" type="text" list="ota-subnet-presets" value="192.168.1" placeholder="192.168.1">
+              <button type="button" class="btn btn-primary btn-sm" id="ota-scan-btn">&#128269; Scan</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="ota-stop-btn" style="display:none;" disabled>Stop</button>
+            </div>
             <datalist id="ota-subnet-presets">
               <option value="192.168.1"></option>
               <option value="192.168.0"></option>
@@ -1187,7 +1187,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         </div>
 
         <div class="ota-scan-bar">
-          <span id="ota-scan-status" class="ota-scan-status">Ready. Click "Scan Local Network" or add a device IP / <code>.local</code> hostname.</span>
+          <span id="ota-scan-status" class="ota-scan-status">Ready. Set subnet &amp; click <strong>Scan</strong>, or add a device IP / <code>.local</code>.</span>
           <div class="ota-bulk-actions">
             <button type="button" class="filter-btn" id="ota-sel-all">Select All</button>
             <button type="button" class="filter-btn" id="ota-sel-outdated">Select Outdated</button>
@@ -1217,7 +1217,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
               </tr>
             </thead>
             <tbody id="ota-fleet-tbody">
-              <tr><td colspan="7" class="ota-empty">No LAN devices discovered yet. Connect your boards to Wi-Fi and click <strong>Scan Local Network</strong>.</td></tr>
+              <tr><td colspan="7" class="ota-empty">No LAN devices discovered yet. Set subnet above and click <strong>Scan</strong>.</td></tr>
             </tbody>
           </table>
         </div>
@@ -2147,6 +2147,12 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         hadSavedSub = true;
       }}
     }} catch (_e) {{}}
+    otaSubnetIn.addEventListener('keydown', (ev) => {{
+      if (ev.key === 'Enter' && otaScanBtn) {{
+        ev.preventDefault();
+        otaScanBtn.click();
+      }}
+    }});
     otaSubnetIn.addEventListener('input', () => {{
       subnetTouchedByUser = true;
       const v = otaSubnetIn.value.trim();
@@ -2357,7 +2363,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     const devs = Array.from(fleetMap.values());
     if (devs.length === 0) {{
       otaFleetBody.innerHTML =
-        '<tr><td colspan="7" class="ota-empty">No LAN devices discovered yet. Connect your boards to Wi-Fi and click <strong>Scan Local Network</strong>.</td></tr>';
+        '<tr><td colspan="7" class="ota-empty">No LAN devices discovered yet. Set subnet above and click <strong>Scan</strong>.</td></tr>';
       updateBulkButton();
       return;
     }}
@@ -2539,6 +2545,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       scanAbortCtrl = new AbortController();
       const signal = scanAbortCtrl.signal;
       otaScanBtn.disabled = true;
+      otaScanBtn.style.display = 'none';
       if (otaStopBtn) {{
         otaStopBtn.disabled = false;
         otaStopBtn.style.display = '';
@@ -2592,6 +2599,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       }} finally {{
         if (mixedWarning) showMixedBannerIfBlocked();
         otaScanBtn.disabled = false;
+        otaScanBtn.style.display = '';
         if (otaStopBtn) {{
           otaStopBtn.disabled = true;
           otaStopBtn.style.display = 'none';
