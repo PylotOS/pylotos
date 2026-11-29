@@ -750,6 +750,88 @@ console.log("FB_WLAN_OK");
         assert "FB_WLAN_OK" in proc.stdout
 
 
+def test_wlan_live_stream_during_async_app(tmp_path: Path) -> None:
+    """Verify WLAN `/api/display/frame` and `/api/display/key` work while an async app runs."""
+    _install_ota_mocks(ota_key="")
+    os_mod = importlib.import_module("pylot.os")
+    ota_mod = importlib.import_module("pylot.ota")
+    lan_mod = importlib.import_module("pylot.lan_ota")
+
+    app_file = tmp_path / "hello_test.py"
+    app_file.write_text(
+        """
+import asyncio
+from pylot.ui import theme
+
+async def run(cv):
+    cv.render(lambda c: c.fill(theme.GOLD))
+    for _ in range(100):
+        evt = shell.poll_input()
+        if evt and evt[0] == theme.EVT_KEY_DOWN:
+            break
+        await asyncio.sleep(0.01)
+""",
+        encoding="utf-8",
+    )
+
+    async def _scenario() -> None:
+        shell = os_mod.PylotOSShell()
+        shell.open_screen("apps")
+        shell.render_now()
+        menu_seq = shell.cv.frame_seq
+
+        # Capture baseline menu frame
+        srv = lan_mod.LanOtaServer(shell=shell, port=0, ota_manager=ota_mod.ota_mgr)
+        await srv.start(host="127.0.0.1", port=0)
+        try:
+            _, _, menu_raw = await _http_call(srv.bound_port, "GET", "/api/display/frame")
+
+            # Launch cooperative async app
+            app_task = asyncio.create_task(
+                shell._screens["apps"]._exec_script_async(str(app_file), shell.cv)
+            )
+            for _ in range(30):
+                if shell.app_running and shell.cv.frame_seq > menu_seq:
+                    break
+                await asyncio.sleep(0.01)
+
+            assert shell.app_running is True
+            assert shell.cv.frame_seq > menu_seq
+
+            # WLAN stream serves the app's rendered frame (different from menu frame)
+            st_app, hdrs_app, app_raw = await _http_call(
+                srv.bound_port, "GET", "/api/display/frame"
+            )
+            assert st_app == 200
+            assert int(hdrs_app["x-pylot-frame"]) == shell.cv.frame_seq
+            assert app_raw != menu_raw
+            assert b"S,240,135" in app_raw
+            assert b"@@PYFB:R,240,135,0,0,240,16," in app_raw
+
+            # Pressing key over WLAN wakes and cleanly exits the running app
+            st_k, _, k_raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/display/key",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps({"key": "esc"}).encode(),
+            )
+            assert st_k == 200 and json.loads(k_raw)["ok"] is True
+            await asyncio.wait_for(app_task, timeout=2.0)
+            assert shell.app_running is False
+
+            # Restored frame returns cleanly to Apps menu
+            st_back, _, back_raw = await _http_call(
+                srv.bound_port, "GET", "/api/display/frame"
+            )
+            assert st_back == 200
+            assert back_raw == menu_raw
+        finally:
+            await srv.stop()
+
+    asyncio.run(_scenario())
+
+
 def test_js_ota_lan_helpers_match_python() -> None:
     """Verify `website/ota_lan.js` pure-JS SHA-256, auth digest, and header check."""
     node = shutil.which("node")

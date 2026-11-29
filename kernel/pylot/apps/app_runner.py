@@ -1,5 +1,10 @@
 """Dynamic `/apps/*.py` application launcher with crash isolation (`pylot.apps.app_runner`)."""
 
+try:
+    import asyncio
+except ImportError:
+    import uasyncio as asyncio  # type: ignore
+
 import gc
 import os
 import sys
@@ -8,6 +13,16 @@ import hal
 
 from pylot.ui import theme
 from pylot.ui.widgets import MenuList, draw_footer, draw_status_bar
+
+
+def _create_task(coro):
+    if hasattr(asyncio, "create_task"):
+        return asyncio.create_task(coro)
+    return asyncio.get_event_loop().create_task(coro)
+
+
+def _is_coro(obj):
+    return obj is not None and (hasattr(obj, "send") or hasattr(obj, "__next__"))
 
 
 class AppRunnerScreen:
@@ -31,26 +46,75 @@ class AppRunnerScreen:
             rows.append(("(Drop .py in /apps)", "", "__back__"))
         self.menu.set_items(rows)
 
-    def _exec_script(self, path, cv):
-        gc.collect()
-        self.error_msg = ""
-        try:
-            with open(path, "r") as fp:
-                src = fp.read()
-            ns = {"__name__": "__main__", "__file__": path, "cv": cv}
-            exec(src, ns)
-            if callable(ns.get("run")):
-                ns["run"](cv)
-            elif callable(ns.get("main")):
-                ns["main"]()
-        except Exception as exc:
-            sys.print_exception(exc)
-            self.error_msg = "{}: {}".format(type(exc).__name__, exc)
-        gc.collect()
-        # Drain any stale button releases before returning to menu
+    def _cleanup_after_app(self):
         if hasattr(hal, "input_poll"):
             while hal.input_poll() is not None:
                 pass
+        if hasattr(self.shell, "_remote_keys"):
+            self.shell._remote_keys.clear()
+        self.refresh()
+        self.shell.cv.invalidate()
+        self.shell.mark_dirty()
+        self.shell.render_now()
+        gc.collect()
+
+    def _exec_script(self, path, cv):
+        gc.collect()
+        self.error_msg = ""
+        self.shell.app_running = True
+        try:
+            with open(path, "r") as fp:
+                src = fp.read()
+            ns = {"__name__": "__main__", "__file__": path, "cv": cv, "shell": self.shell}
+            exec(src, ns)
+            if callable(ns.get("run")):
+                res = ns["run"](cv)
+                if _is_coro(res):
+                    try:
+                        asyncio.run(res)
+                    except RuntimeError:
+                        pass
+            elif callable(ns.get("main")):
+                res = ns["main"]()
+                if _is_coro(res):
+                    try:
+                        asyncio.run(res)
+                    except RuntimeError:
+                        pass
+        except Exception as exc:
+            if hasattr(sys, "print_exception"):
+                sys.print_exception(exc)
+            self.error_msg = "{}: {}".format(type(exc).__name__, exc)
+        finally:
+            self.shell.app_running = False
+            self._cleanup_after_app()
+
+    async def _exec_script_async(self, path, cv):
+        gc.collect()
+        self.error_msg = ""
+        self.shell.app_running = True
+        if hasattr(self.shell, "_remote_keys"):
+            self.shell._remote_keys.clear()
+        try:
+            with open(path, "r") as fp:
+                src = fp.read()
+            ns = {"__name__": "__main__", "__file__": path, "cv": cv, "shell": self.shell}
+            exec(src, ns)
+            if callable(ns.get("run")):
+                res = ns["run"](cv)
+                if _is_coro(res):
+                    await res
+            elif callable(ns.get("main")):
+                res = ns["main"]()
+                if _is_coro(res):
+                    await res
+        except Exception as exc:
+            if hasattr(sys, "print_exception"):
+                sys.print_exception(exc)
+            self.error_msg = "{}: {}".format(type(exc).__name__, exc)
+        finally:
+            self.shell.app_running = False
+            self._cleanup_after_app()
 
     def handle_event(self, evt, cv):
         if self.error_msg:
@@ -65,8 +129,13 @@ class AppRunnerScreen:
         if kind == "back" or act == "__back__":
             self.shell.open_screen("launcher")
         elif kind == "select" and isinstance(act, str) and act.startswith("/apps/"):
-            self._exec_script(act, cv)
-            self.refresh()
+            if not getattr(self.shell, "app_running", False):
+                self.shell.app_running = True
+                try:
+                    _create_task(self._exec_script_async(act, cv))
+                except RuntimeError:
+                    self.shell.app_running = False
+                    self._exec_script(act, cv)
 
     def draw(self, cv):
         if self.error_msg:
