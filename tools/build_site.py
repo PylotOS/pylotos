@@ -501,6 +501,7 @@ def render_navbar(root_prefix: str, active_nav: str) -> str:
     """Render the shared top navigation bar."""
     docs_cls = ' class="active"' if active_nav == "docs" else ""
     flash_cls = ' class="active"' if active_nav == "flash" else ""
+    apps_cls = ' class="active"' if active_nav == "apps" else ""
     return f"""<header class="site-header">
   <div class="nav-inner">
     <a class="brand-link" href="{root_prefix}index.html" aria-label="PylotOS Home">
@@ -510,6 +511,7 @@ def render_navbar(root_prefix: str, active_nav: str) -> str:
       <a href="{root_prefix}index.html#features">Architecture</a>
       <a href="{root_prefix}index.html#boards">Boards</a>
       <a href="{root_prefix}flash/index.html"{flash_cls}>Web Flasher</a>
+      <a href="{root_prefix}apps/index.html"{apps_cls}>App Manager</a>
       <a href="{root_prefix}docs/Home.html"{docs_cls}>Docs &amp; Tutorials</a>
       <a class="btn btn-secondary btn-sm" href="https://github.com/PylotOS/pylotos" target="_blank" rel="noopener noreferrer">GitHub</a>
     </nav>
@@ -527,6 +529,7 @@ def render_footer(root_prefix: str) -> str:
       </div>
       <div class="nav-links">
         <a href="{root_prefix}flash/index.html">Web Flasher</a>
+        <a href="{root_prefix}apps/index.html">App Manager</a>
         <a href="{root_prefix}docs/Getting-Started.html">Getting Started</a>
         <a href="{root_prefix}docs/Supported-Boards.html">Supported Boards</a>
         <a href="{root_prefix}docs/Porting-a-New-Board.html">Port a Board</a>
@@ -594,7 +597,8 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="./flash/index.html">&#9889; Web Flasher &rarr;</a>
-          <a class="btn btn-gold" href="./docs/Tutorial-First-Flash-Cardputer-ADV.html">Cardputer ADV Guide</a>
+          <a class="btn btn-gold" href="./apps/index.html">&#9881; App Manager</a>
+          <a class="btn btn-secondary" href="./docs/Tutorial-First-Flash-Cardputer-ADV.html">Cardputer ADV Guide</a>
           <a class="btn btn-secondary" href="./docs/Getting-Started.html">Get Started</a>
         </div>
         <div class="hero-stats">
@@ -2382,6 +2386,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       const tgtBadge = tgt.ready
         ? '<span class="ota-tgt">' + escHtml(tgt.label) + '</span>'
         : '<span class="ota-tgt muted">' + escHtml(tgt.label) + '</span>';
+      const runApp = dev.apps_summary && dev.apps_summary.running ? String(dev.apps_summary.running) : '';
+      const appBadge = runApp
+        ? ' &middot; <span class="apps-badge run">&#9654; ' + escHtml(runApp) + '</span>'
+        : '';
 
       return (
         '<tr data-dev="' + key + '">' +
@@ -2390,13 +2398,14 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         '<td><div class="ota-dev-name">' + escHtml(dev.hostname || dev.device_id) + '</div>' +
         '<div class="ota-dev-sub"><code>' + host + '</code> &middot; ' + escHtml(dev.mac || '') + '</div></td>' +
         '<td><div>' + escHtml(dev.board_name || dev.board_id) + '</div>' +
-        '<div class="ota-dev-sub"><code>' + escHtml(dev.board_id) + '</code> &middot; ' + escHtml((dev.chip || '').toUpperCase()) + '</div></td>' +
+        '<div class="ota-dev-sub"><code>' + escHtml(dev.board_id) + '</code> &middot; ' + escHtml((dev.chip || '').toUpperCase()) + appBadge + '</div></td>' +
         '<td><div><code>v' + escHtml(dev.version || '?') + '</code> &rarr; ' + tgtBadge + '</div>' +
         '<div class="ota-dev-sub">Slot: <code>' + slot + '</code> (' + escHtml((dev.ota && dev.ota.state) || 'valid') + ')</div></td>' +
         '<td><span class="' + authCls + '">' + authLbl + '</span></td>' +
         '<td><div class="ota-progress-wrap"><div class="ota-progress-bar ' + stateCls + '" style="width:' + (dev._pct || 0) + '%;"></div></div>' +
         '<div class="ota-row-msg ' + stateCls + '">' + escHtml(dev._msg || 'Online') + '</div></td>' +
         '<td><div style="display:flex;gap:6px;flex-wrap:nowrap;">' +
+        '<a class="btn btn-secondary btn-sm" href="../apps/index.html?device=' + encodeURIComponent(dev._host || dev.ip || dev._query_host || '') + '">Apps</a>' +
         '<button type="button" class="btn btn-secondary btn-sm ota-live-btn" data-dev="' + key + '"' +
         ((dev._busy || (dev.display && dev.display.present === false)) ? ' disabled' : '') + '>Live</button>' +
         '<button type="button" class="btn btn-secondary btn-sm ota-beep-btn" data-dev="' + key + '"' + (dev._busy ? ' disabled' : '') + '>Beep</button>' +
@@ -2712,6 +2721,286 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     return manifest_count
 
 
+def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
+    """Generate the dedicated ``apps/index.html`` LAN Fleet App & Config Studio (plus ``/app/`` alias)."""
+    apps_dir = output_dir / "apps"
+    apps_dir.mkdir(parents=True, exist_ok=True)
+    for asset_js in ("ota_lan.js", "fb_stream.js", "app_mgr.js", "apps_ui.js"):
+        src = WEBSITE_DIR / asset_js
+        if src.is_file():
+            shutil.copy2(src, apps_dir / asset_js)
+
+    board_list = [
+        {"board_id": b.board_id, "name": b.name, "chip": b.chip}
+        for b in boards
+    ]
+    board_json_safe = json.dumps(board_list).replace("</", "<\\/")
+
+    head = render_head(
+        "PylotOS App Manager — LAN Fleet /apps & Config Studio",
+        "Deploy Python /apps and per-device JSON configurations across your PylotOS LAN fleet, monitor live LCD & Wi-Fi logs, and toggle boot auto-start.",
+        "../",
+        extra_head=(
+            f'\n  <script>window.PYLOT_CATALOG_BOARDS = {board_json_safe};</script>'
+            '\n  <script defer src="./ota_lan.js"></script>'
+            '\n  <script defer src="./fb_stream.js"></script>'
+            '\n  <script defer src="./app_mgr.js"></script>'
+            '\n  <script defer src="./apps_ui.js"></script>'
+        ),
+    )
+    navbar = render_navbar("../", "apps")
+    footer = render_footer("../")
+
+    apps_html = f"""{head}
+<body>
+{navbar}
+
+<main class="container">
+  <section class="page-head">
+    <span class="eyebrow">Phase 6.2 &middot; Wireless Fleet /apps Studio (:8266)</span>
+    <h1>LAN Fleet App &amp; Config Manager</h1>
+    <p>
+      Deploy shared MicroPython code across your PylotOS fleet while resolving per-device JSON configurations (<code>/apps/&lt;app&gt;.json</code>), templates (<code>{{{{hostname}}}}</code>, <code>{{{{ip}}}}</code>), live Wi-Fi logs, and Live LCD stream &mdash; with zero USB cable.
+    </p>
+  </section>
+
+  <section class="ota-card" id="apps-fleet-card">
+    <div class="ota-https-banner" id="apps-https-banner" style="display:none;">
+      <span>
+        <strong>LAN Permission Needed:</strong> Chrome/Edge blocked <code>http://&lt;device-ip&gt;:8266</code> from <code>https://</code>. Click the address-bar site icon &rarr; allow <strong>Insecure content</strong> &amp; <strong>Local network access</strong>, then Scan again.
+      </span>
+      <button type="button" class="ota-banner-close" id="apps-banner-close" aria-label="Dismiss notice">&times;</button>
+    </div>
+
+    <div class="ota-toolbar">
+      <div class="prov-field">
+        <div class="ota-field-head">
+          <span>Subnet Prefix (/24)</span>
+          <span class="ota-sub-tag" id="apps-subnet-hint"></span>
+        </div>
+        <div class="ota-input-row">
+          <input id="apps-subnet" type="text" value="192.168.1" placeholder="192.168.1">
+          <button type="button" class="btn btn-primary btn-sm" id="apps-scan-btn">&#128269; Scan</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="apps-stop-btn" style="display:none;" disabled>Stop</button>
+        </div>
+      </div>
+      <label class="prov-field">
+        <span>Add Device IP or .local</span>
+        <div class="ota-input-row">
+          <input id="apps-manual-host" type="text" placeholder="192.168.1.42 or pylot-cardputer-adv.local">
+          <button type="button" class="btn btn-secondary btn-sm" id="apps-add-btn">Add</button>
+        </div>
+      </label>
+      <label class="prov-field">
+        <span>Fleet Key (if configured)</span>
+        <div class="ota-input-row">
+          <input id="apps-fleet-key" type="password" autocomplete="off" placeholder="Same as OTA Key">
+          <button type="button" class="btn btn-secondary btn-sm" id="apps-key-toggle">Show</button>
+        </div>
+      </label>
+    </div>
+
+    <div class="apps-group-bar">
+      <div class="apps-group-chips" id="apps-group-chips"></div>
+      <div class="ota-bulk-actions">
+        <span id="apps-scan-status" class="ota-scan-status">Auto-probing saved LAN boards&hellip;</span>
+        <button type="button" class="filter-btn" id="apps-sel-all">Select Visible</button>
+        <button type="button" class="filter-btn" id="apps-clear-btn">Clear</button>
+        <label class="ota-conc-lbl">Parallel
+          <select id="apps-concurrency" class="lcd-scale-select">
+            <option value="1">1</option>
+            <option value="3" selected>3</option>
+            <option value="5">5</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="ota-table" id="apps-fleet-table">
+        <thead>
+          <tr>
+            <th style="width:34px;"><input type="checkbox" id="apps-master-chk" aria-label="Toggle visible devices"></th>
+            <th>Device</th>
+            <th>Group</th>
+            <th>Running App / Space</th>
+            <th>Auth</th>
+            <th>Status</th>
+            <th style="width:190px;">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="apps-fleet-tbody">
+          <tr><td colspan="7" class="ota-empty">No LAN devices found yet. Set subnet above and click <strong>Scan</strong>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="apps-studio-grid">
+    <div class="studio-card">
+      <div class="studio-top-row">
+        <label class="prov-field">
+          <span>App Name (<code>/apps/&lt;name&gt;.py</code>)</span>
+          <input id="studio-app-name" type="text" placeholder="fleet_demo">
+        </label>
+        <label class="prov-field">
+          <span>Starter Template</span>
+          <div class="ota-input-row">
+            <select id="studio-template" class="lcd-scale-select" style="flex:1;">
+              <option value="fleet_telemetry_demo">Fleet Config + Telemetry Demo</option>
+              <option value="hello_pylot">Hello PylotOS Starter</option>
+            </select>
+            <button type="button" class="btn btn-secondary btn-sm" id="studio-load-tpl">Load</button>
+          </div>
+        </label>
+        <div class="ota-input-row" style="padding-bottom:2px;">
+          <input type="file" id="studio-file-in" multiple accept=".py,.json" style="display:none;">
+          <button type="button" class="btn btn-secondary btn-sm" id="studio-import-btn">Open / Bundle</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="studio-export-btn">Export</button>
+        </div>
+      </div>
+
+      <div class="studio-tabs" role="tablist">
+        <button type="button" class="filter-btn active" data-studio-tab="code">Python Code (.py)</button>
+        <button type="button" class="filter-btn" data-studio-tab="base">Base Config (.json)</button>
+        <button type="button" class="filter-btn" data-studio-tab="overrides">Per-Device Overrides</button>
+        <button type="button" class="filter-btn" data-studio-tab="preview">Resolved Preview</button>
+      </div>
+
+      <div id="studio-panel-code">
+        <div class="studio-file-tabs">
+          <div id="studio-file-tabs" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+          <button type="button" class="btn btn-secondary btn-sm" id="studio-add-file-btn">+ Module</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="studio-del-file-btn" title="Remove active module">&times;</button>
+        </div>
+        <textarea id="studio-code-editor" class="studio-editor" spellcheck="false" placeholder="# Write or drop MicroPython /apps/*.py script here (Ctrl+S to deploy)..."></textarea>
+      </div>
+
+      <div id="studio-panel-base" style="display:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <span class="ota-pill key" id="studio-base-valid">Valid JSON</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="studio-format-base">Format JSON</button>
+        </div>
+        <div class="var-chips" aria-label="Template Variables">
+          <button type="button" class="var-chip" data-var="{{{{hostname}}}}">{{{{hostname}}}}</button>
+          <button type="button" class="var-chip" data-var="{{{{ip}}}}">{{{{ip}}}}</button>
+          <button type="button" class="var-chip" data-var="{{{{mac}}}}">{{{{mac}}}}</button>
+          <button type="button" class="var-chip" data-var="{{{{board_id}}}}">{{{{board_id}}}}</button>
+          <button type="button" class="var-chip" data-var="{{{{index1}}}}">{{{{index1}}}}</button>
+        </div>
+        <textarea id="studio-base-editor" class="studio-editor" spellcheck="false"></textarea>
+      </div>
+
+      <div id="studio-panel-overrides" style="display:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+          <span style="font-size:0.82rem;color:var(--pylot-muted);">JSON keys here override Base Config per device during deploy.</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="studio-pull-all-cfg">Pull Live Configs</button>
+        </div>
+        <div id="studio-overrides-list"></div>
+      </div>
+
+      <div id="studio-panel-preview" style="display:none;">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
+          <span style="font-size:0.84rem;color:var(--pylot-muted);">Preview resolved <code>/apps/&lt;app&gt;.json</code> for:</span>
+          <select id="studio-preview-dev" class="lcd-scale-select" style="flex:1;"></select>
+        </div>
+        <pre id="studio-preview-json" class="app-log-console" style="min-height:240px;"></pre>
+      </div>
+
+      <div class="studio-deploy-bar">
+        <div class="studio-deploy-opts">
+          <select id="studio-deploy-mode" class="lcd-scale-select" aria-label="Deploy Mode">
+            <option value="code_merge">Code + Merge Config</option>
+            <option value="code_only">Code Only (Keep Device Config)</option>
+            <option value="config_only">Config Only</option>
+            <option value="code_replace">Code + Overwrite Config</option>
+          </select>
+          <label><input type="checkbox" id="studio-opt-run" checked> Run after deploy</label>
+          <label><input type="checkbox" id="studio-opt-guard" checked> 5s Crash Rollback</label>
+          <label><input type="checkbox" id="studio-opt-auto"> Boot Auto-Start</label>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-gold btn-sm" id="studio-deploy-btn" disabled>Deploy to Selected (0)</button>
+          <button type="button" class="btn btn-primary btn-sm" id="studio-run-sel-btn" disabled>Run</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="studio-stop-sel-btn" disabled>Stop</button>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:18px;">
+      <div class="studio-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <strong style="color:var(--pylot-white);">Device <code>/apps</code> Inspector</strong>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span class="ota-pill ask" id="insp-run-badge">IDLE</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="insp-refresh-btn">Refresh</button>
+          </div>
+        </div>
+        <select id="insp-device-sel" class="lcd-scale-select" style="width:100%;" aria-label="Inspected Device"></select>
+        <div class="storage-wrap"><div class="storage-bar" id="insp-storage-bar" style="width:0%;"></div></div>
+        <div id="insp-storage-lbl" style="font-size:0.76rem;color:var(--pylot-muted);margin-bottom:10px;">Select or scan a board</div>
+        <div class="table-wrap">
+          <table class="ota-table">
+            <tbody id="insp-apps-tbody">
+              <tr><td class="ota-empty">No device inspected yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="studio-card">
+        <div class="lcd-mirror-head">
+          <span class="lcd-mirror-title">Wi-Fi LCD &amp; App Logs</span>
+          <span class="lcd-badge" id="insp-lcd-badge">READY</span>
+        </div>
+        <div class="lcd-bezel">
+          <canvas id="insp-lcd-canvas" width="240" height="135"></canvas>
+        </div>
+        <div class="lcd-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="insp-lcd-stream-btn" style="flex:1;">Live Stream</button>
+          <button type="button" class="btn btn-gold btn-sm" id="insp-lcd-shot-btn" style="flex:1;">Snap LCD</button>
+        </div>
+        <div class="lcd-remotekeys">
+          <button type="button" class="filter-btn insp-key-btn" data-key="up">&#8593;</button>
+          <button type="button" class="filter-btn insp-key-btn" data-key="down">&#8595;</button>
+          <button type="button" class="filter-btn insp-key-btn" data-key="left">&#8592;</button>
+          <button type="button" class="filter-btn insp-key-btn" data-key="right">&#8594;</button>
+          <button type="button" class="filter-btn insp-key-btn" data-key="enter">Enter</button>
+          <button type="button" class="filter-btn insp-key-btn" data-key="esc">Esc</button>
+          <button type="button" class="filter-btn insp-key-btn" data-key="home">Home</button>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px;">
+          <label style="font-size:0.8rem;color:var(--pylot-text);"><input type="checkbox" id="insp-logs-poll-chk" checked> Live Wi-Fi <code>print()</code> Logs</label>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="insp-logs-refresh">Fetch</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="insp-logs-clear">Clear</button>
+          </div>
+        </div>
+        <pre id="insp-logs-pre" class="app-log-console"></pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+{footer}
+</body>
+</html>
+"""
+    (apps_dir / "index.html").write_text(apps_html, encoding="utf-8")
+
+    # Alias `/app/` -> `../apps/` preserving optional `?device=` query parameters
+    alias_dir = output_dir / "app"
+    alias_dir.mkdir(parents=True, exist_ok=True)
+    (alias_dir / "index.html").write_text(
+        '<!doctype html><meta charset="utf-8">'
+        '<meta http-equiv="refresh" content="0; url=../apps/index.html">'
+        '<link rel="canonical" href="../apps/index.html">'
+        "<script>window.location.replace('../apps/index.html'+window.location.search);</script>",
+        encoding="utf-8",
+    )
+
+
 def build_doc_page(
     slug: str,
     title: str,
@@ -2853,6 +3142,7 @@ def build_site(output_dir: Path, firmware_dir: Path | None = None) -> dict[str, 
         extra_files,
         ota_assets=ota_assets,
     )
+    write_app_manager_page(output_dir, boards)
 
     wiki_files = sorted(p for p in WIKI_DIR.glob("*.md") if not p.name.startswith("_"))
     known_slugs = {p.stem for p in wiki_files}

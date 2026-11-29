@@ -83,6 +83,17 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert "lcd-shot-btn" in flash_html
     assert (out_dir / "flash" / "fb_stream.js").is_file()
     assert (out_dir / "flash" / "ota_lan.js").is_file()
+    assert (out_dir / "apps" / "index.html").is_file()
+    assert (out_dir / "app" / "index.html").is_file()
+    assert (out_dir / "apps" / "app_mgr.js").is_file()
+    assert (out_dir / "apps" / "apps_ui.js").is_file()
+    assert (out_dir / "apps" / "ota_lan.js").is_file()
+    assert (out_dir / "apps" / "fb_stream.js").is_file()
+    assert "apps/index.html" in index_html
+    assert "../apps/index.html" in flash_html
+    apps_html = (out_dir / "apps" / "index.html").read_text(encoding="utf-8")
+    assert "studio-overrides-list" in apps_html
+    assert "insp-logs-pre" in apps_html
 
     manifest = json.loads((out_dir / "site.webmanifest").read_text(encoding="utf-8"))
     assert manifest["name"] == "PylotOS"
@@ -92,6 +103,7 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     for html_file in [
         out_dir / "index.html",
         out_dir / "flash" / "index.html",
+        out_dir / "apps" / "index.html",
         *(out_dir / "docs").glob("*.html"),
     ]:
         content = html_file.read_text(encoding="utf-8")
