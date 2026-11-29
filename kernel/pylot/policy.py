@@ -10,9 +10,11 @@ DENY = "deny"
 
 HARD_DENIED_KEYS = (
     "wifi_pass",
+    "wifi2_pass",
     "wifi_pass_2",
     "bridge_pin",
     "ota_token",
+    "ota_key",
 )
 
 _SECRET_SUFFIXES = ("_pass", "_password", "_secret", "_token", "_pin")
@@ -29,6 +31,8 @@ ALLOW_ACTIONS = (
     "wifi.scan",
     "apps.list",
     "config.public",
+    "ota.info",
+    "ota.identify",
 )
 
 ASK_ACTIONS = (

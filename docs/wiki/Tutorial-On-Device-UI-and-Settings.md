@@ -41,6 +41,7 @@ Open **Settings** from the PylotOS Home Launcher to configure:
 - **Brightness & System Sound:** Adjust backlight PWM / PMIC brightness (`20%..100%`) in real time and toggle system audio tones.
 - **Startup Mode:** Choose between `launcher` (default GUI), `app` (`/apps` runner), or `repl` (pure MicroPython `>>>` mode).
 - **Hostname & OTA Channel:** Customize the DHCP/mDNS hostname and switch between `stable`, `beta`, and `dev` release channels.
+- **LAN OTA & OTA Key:** Toggle the local network HTTP OTA service (`:8266`) and optionally set a Fleet OTA Key for SHA-256 challenge-response updates without on-device confirmation prompts.
 
 All settings are stored in the dedicated 24 KiB ESP-IDF `nvs` partition (`0x9000`, namespace `"pylotos"`, key `"cfg"`), surviving both soft reboots and Dual-OTA firmware upgrades.
 
@@ -50,7 +51,7 @@ All settings are stored in the dedicated 24 KiB ESP-IDF `nvs` partition (`0x9000
 
 Before flashing at **[https://pylotos.org/flash/](https://pylotos.org/flash/)**, click **Pre-Configure Wi-Fi & Device Settings**:
 
-1. Enter your **Primary Wi-Fi**, optional **Backup Hotspot**, **Hostname**, **Timezone**, and **Brightness**.
+1. Enter your **Primary Wi-Fi**, optional **Backup Hotspot**, **Hostname**, **Timezone**, **Brightness**, and optional **Fleet OTA Key**.
 2. Click **Apply Settings to Firmware**.
 3. `website/nvs_gen.js` builds a bit-exact 24 KiB ESP-IDF NVS v2 partition (`esp_rom_crc32_le` verified) **100% inside your browser's memory** and patches the `*-full.bin` image at `0x9000 - flash_offset`. Passwords never leave your computer!
 4. Click **Connect & Flash PylotOS** (or **Download Configured `*-full.bin`**). On first boot, your board automatically joins your Wi-Fi network!

@@ -44,6 +44,8 @@ def test_generate_and_parse_nvs_roundtrip() -> None:
             "brightness": 90,
             "sound": True,
             "boot_mode": "launcher",
+            "lan_ota": True,
+            "ota_key": "FleetSecret99",
         }
     )
     nvs_bin = generate_nvs_partition(payload)
@@ -91,6 +93,8 @@ def test_js_and_python_nvs_generators_are_bit_identical() -> None:
         "brightness": 80,
         "sound": True,
         "boot_mode": "launcher",
+        "lan_ota": False,
+        "ota_key": "MyFleetPass#1",
     }
     py_json = build_config_payload(fields)
     py_bytes = generate_nvs_partition(py_json)

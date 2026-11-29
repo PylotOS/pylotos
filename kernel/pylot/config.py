@@ -37,9 +37,11 @@ DEFAULTS = {
     "post_mode": "quick",     # "quick" | "full"
     "ota_repo": "PylotOS/pylotos",
     "ota_channel": "stable",  # "stable" | "beta" | "dev"
+    "lan_ota": True,
+    "ota_key": "",
 }
 
-SECRET_KEYS = ("wifi_pass", "wifi2_pass")
+SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key")
 
 
 def _default_hostname():

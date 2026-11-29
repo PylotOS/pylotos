@@ -227,7 +227,7 @@ def test_policy_engine_allow_ask_and_hard_deny() -> None:
         assert dec == pol_mod.ASK
 
     # Protected credentials are hard-denied remotely
-    for key in ("wifi_pass", "bridge_pin", "ota_token", "custom_secret"):
+    for key in ("wifi_pass", "wifi2_pass", "bridge_pin", "ota_token", "ota_key", "custom_secret"):
         dec, _ = eng.evaluate("nvs.get", target=key, source="lan")
         assert dec == pol_mod.DENY
 
@@ -236,6 +236,8 @@ def test_policy_engine_allow_ask_and_hard_deny() -> None:
     dec, _ = eng.evaluate("ota.flash", source="lan")
     assert dec == pol_mod.ALLOW
     dec, _ = eng.evaluate("nvs.get", target="wifi_pass", source="lan")
+    assert dec == pol_mod.DENY
+    dec, _ = eng.evaluate("nvs.get", target="ota_key", source="lan")
     assert dec == pol_mod.DENY
 
     # Local interactive UI is always allowed

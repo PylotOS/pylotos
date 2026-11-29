@@ -86,6 +86,8 @@
       "post_mode",
       "ota_repo",
       "ota_channel",
+      "lan_ota",
+      "ota_key",
     ];
     for (const k of keys) {
       const v = fields[k];

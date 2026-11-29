@@ -1274,6 +1274,234 @@ esp-web-install-button {
   border-color: transparent !important;
 }
 
+/* LAN Wireless OTA & Fleet Manager */
+.ota-section {
+  padding-bottom: 56px;
+}
+
+.ota-card {
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.94), rgba(7, 12, 23, 0.98));
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+}
+
+.ota-https-banner {
+  margin: 0 0 16px;
+  padding: 12px 15px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.11);
+  color: var(--pylot-gold-hi);
+  font-size: 0.85rem;
+}
+
+.ota-toolbar {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.7fr) minmax(240px, 1.15fr) minmax(240px, 1.15fr);
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.ota-source-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(11, 17, 32, 0.78);
+  border: 1px solid var(--pylot-border);
+  margin-bottom: 14px;
+}
+
+.ota-source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ota-src-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--pylot-border);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--pylot-text);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ota-src-tab.active {
+  border-color: var(--pylot-cyan);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--pylot-white);
+}
+
+.ota-custom-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(51, 65, 85, 0.55);
+}
+
+.ota-custom-info {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--pylot-muted);
+}
+
+.ota-custom-info.ok {
+  color: #6ee7b7;
+}
+
+.ota-custom-info.warn {
+  color: var(--pylot-gold-hi);
+}
+
+.ota-scan-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.ota-scan-status {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--pylot-cyan);
+}
+
+.ota-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ota-conc-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--pylot-muted);
+}
+
+.ota-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.ota-table th,
+.ota-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.65);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.ota-table th {
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--pylot-muted);
+}
+
+.ota-empty {
+  text-align: center !important;
+  color: var(--pylot-muted);
+  padding: 26px 14px !important;
+}
+
+.ota-dev-name {
+  font-weight: 700;
+  color: var(--pylot-white);
+}
+
+.ota-dev-sub {
+  font-size: 0.74rem;
+  color: var(--pylot-muted);
+  margin-top: 2px;
+}
+
+.ota-tgt {
+  color: #6ee7b7;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+}
+
+.ota-tgt.muted {
+  color: var(--pylot-gold-hi);
+}
+
+.ota-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.ota-pill.key {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+.ota-pill.ask {
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--pylot-gold-hi);
+}
+
+.ota-progress-wrap {
+  width: 100%;
+  min-width: 120px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.9);
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+
+.ota-progress-bar {
+  height: 100%;
+  background: var(--pylot-cyan);
+  transition: width 0.16s ease;
+}
+
+.ota-progress-bar.ok {
+  background: #10b981;
+}
+
+.ota-progress-bar.err {
+  background: #ef4444;
+}
+
+.ota-row-msg {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--pylot-muted);
+}
+
+.ota-row-msg.ok {
+  color: #6ee7b7;
+}
+
+.ota-row-msg.err {
+  color: #fca5a5;
+}
+
+.ota-row-msg.busy {
+  color: var(--pylot-cyan);
+}
+
 .footer-inner {
   display: flex;
   flex-wrap: wrap;
@@ -1292,6 +1520,7 @@ esp-web-install-button {
   .hero-inner,
   .flasher-panel,
   .flasher-layout,
+  .ota-toolbar,
   .tty-workspace,
   .docs-shell {
     grid-template-columns: 1fr;

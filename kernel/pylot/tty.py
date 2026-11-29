@@ -20,9 +20,11 @@ except ImportError:
     select = None
 
 import hal
+import sys_ota
 
 import pylot
 from pylot.config import cfg
+from pylot.ota import ota_mgr
 from pylot.post import format_tty_report, run_checks
 from pylot.ui import theme
 from pylot.wifi import wifi
@@ -59,6 +61,7 @@ PylotOS USB TTY Commands:
   set <key> <value>          Update an NVS setting (e.g. `set brightness 90`)
   reset-config               Restore factory NVS defaults
   apps                       List installed `/apps/*.py` scripts
+  ota [status|check|update|rollback]  Inspect or trigger OS Dual-OTA firmware updates
   beep [freq_hz]             Play a short diagnostic tone
   reboot                     Soft-reboot the microcontroller
   repl                       Exit `pylot>` shell to standard MicroPython `>>>` REPL"""
@@ -227,6 +230,42 @@ def execute_command(line, shell=None):
         except Exception:
             files = []
         return ("/apps: " + (", ".join(files) if files else "(empty)"), None)
+
+    if cmd == "ota":
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "status":
+            info = ota_mgr.info()
+            info["lan_port"] = 8266 if info.get("lan_ota") else None
+            return (json.dumps(info), None)
+        if sub == "check":
+            try:
+                rel = ota_mgr.check_github_update()
+                return (json.dumps(rel), None)
+            except Exception as exc:
+                return ("OTA check failed: {}".format(exc), None)
+        if sub == "update":
+            cv = shell.cv if shell is not None else None
+            try:
+                if len(parts) >= 3:
+                    url = parts[2]
+                    sha = parts[3] if len(parts) >= 4 else None
+                    out_sha = ota_mgr.pull_url(url, sha256=sha, cv=cv)
+                    return ("OTA complete (sha256={}). Rebooting...".format(out_sha), "reboot")
+                res = ota_mgr.update_from_github(force=False, cv=cv)
+                if not res["updated"]:
+                    return ("Already up to date ({}).".format(res["release"]["release_version"]), None)
+                return ("OTA updated to {} (sha256={}). Rebooting...".format(
+                    res["release"]["release_version"], res["sha256"]
+                ), "reboot")
+            except Exception as exc:
+                return ("OTA update failed: {}".format(exc), None)
+        if sub == "rollback":
+            try:
+                sys_ota.rollback()
+                return ("Rolling back...", "reboot")
+            except Exception as exc:
+                return ("OTA rollback failed: {}".format(exc), None)
+        return ("Usage: ota [status | check | update [url] [sha256] | rollback]", None)
 
     if cmd in ("screenshot", "snap", "shot"):
         if shell is None or not shell.cv.present:

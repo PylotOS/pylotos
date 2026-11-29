@@ -75,10 +75,14 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     flash_html = (out_dir / "flash" / "index.html").read_text(encoding="utf-8")
     assert "pylotos_flash_prov_v1" in flash_html
     assert "prov-remember" in flash_html
+    assert "prov-ota-key" in flash_html
+    assert "lan-ota" in flash_html
+    assert "ota-fleet-table" in flash_html
     assert "lcd-canvas" in flash_html
     assert "lcd-stream-btn" in flash_html
     assert "lcd-shot-btn" in flash_html
     assert (out_dir / "flash" / "fb_stream.js").is_file()
+    assert (out_dir / "flash" / "ota_lan.js").is_file()
 
     manifest = json.loads((out_dir / "site.webmanifest").read_text(encoding="utf-8"))
     assert manifest["name"] == "PylotOS"
@@ -115,6 +119,9 @@ def test_web_flasher_manifests_and_offsets(tmp_path: Path) -> None:
         art_dir = fw_dir / f"pylotos-{board_id}-firmware"
         art_dir.mkdir(parents=True)
         (art_dir / f"pylotos-{board_id}-0.1.0-test-full.bin").write_bytes(b"\xe9\x00\x00\x00" * 64)
+        (art_dir / f"pylotos-{board_id}-0.1.0-test-ota.bin").write_bytes(
+            (b"\xe9" + b"\x00" * 31 + b"\x32\x54\xcd\xab" + b"\x00" * 28) * 16
+        )
 
     out_dir = tmp_path / "_site"
     summary = build_site(out_dir, firmware_dir=fw_dir)
@@ -138,3 +145,9 @@ def test_web_flasher_manifests_and_offsets(tmp_path: Path) -> None:
     catalog = json.loads((out_dir / "flash" / "catalog.json").read_text(encoding="utf-8"))
     assert catalog["staged_boards"] == len(samples)
     assert catalog["release_version"] == "0.1.0-test"
+    ota_entries = [b for b in catalog["boards"] if b["ota_ready"]]
+    assert len(ota_entries) == len(samples)
+    for entry in ota_entries:
+        assert len(entry["ota_sha256"]) == 64
+        ota_path = out_dir / "flash" / entry["ota_download"].removeprefix("./")
+        assert ota_path.is_file()
