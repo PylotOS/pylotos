@@ -1,4 +1,4 @@
-"""Dynamic `/apps/*.py` application launcher with crash isolation (`pylot.apps.app_runner`)."""
+"""Dynamic `/apps/*.py` application launcher with lifecycle, logs, and Dev Hooks (`pylot.apps.app_runner`)."""
 
 try:
     import asyncio
@@ -6,13 +6,19 @@ except ImportError:
     import uasyncio as asyncio  # type: ignore
 
 import gc
-import os
+import io
 import sys
+import time
 
 import hal
 
+from pylot import app_config, app_store
+from pylot.config import cfg
 from pylot.ui import theme
 from pylot.ui.widgets import MenuList, draw_footer, draw_status_bar
+
+_ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
+_ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
 
 
 def _create_task(coro):
@@ -21,28 +27,105 @@ def _create_task(coro):
     return asyncio.get_event_loop().create_task(coro)
 
 
+async def _sleep_ms(ms):
+    if hasattr(asyncio, "sleep_ms"):
+        await asyncio.sleep_ms(ms)
+    else:
+        await asyncio.sleep(ms / 1000.0)
+
+
 def _is_coro(obj):
     return obj is not None and (hasattr(obj, "send") or hasattr(obj, "__next__"))
 
 
+def _current_heap_kb():
+    try:
+        if hasattr(hal, "mem_info"):
+            return int(hal.mem_info().get("heap_free_bytes", 0)) // 1024
+        if hasattr(hal, "describe"):
+            return int(hal.describe().get("memory", {}).get("heap_free_bytes", 0)) // 1024
+    except Exception:
+        pass
+    free_fn = getattr(gc, "mem_free", None)
+    if callable(free_fn):
+        try:
+            return int(free_fn()) // 1024
+        except Exception:
+            pass
+    return 0
+
+
+def _format_exception(exc):
+    if hasattr(sys, "print_exception"):
+        try:
+            buf = io.StringIO()
+            sys.print_exception(exc, buf)
+            txt = buf.getvalue()
+            if txt:
+                return txt
+        except Exception:
+            pass
+    try:
+        import traceback
+
+        return traceback.format_exc()
+    except Exception:
+        return "{}: {}".format(type(exc).__name__, exc)
+
+
+def _json_safe_value(val, depth=0):
+    if depth > 4:
+        return str(val)
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return val
+    if isinstance(val, dict):
+        out = {}
+        for k, v in val.items():
+            out[str(k)] = _json_safe_value(v, depth + 1)
+        return out
+    if isinstance(val, (list, tuple)):
+        return [_json_safe_value(x, depth + 1) for x in val]
+    return str(val)
+
+
 class AppRunnerScreen:
-    """Discovers and runs user Python scripts placed in `/apps/` on LittleFS."""
+    """Discovers, runs, monitors, and stops user Python scripts in `/apps/` on LittleFS."""
 
     def __init__(self, shell):
         self.shell = shell
         self.error_msg = ""
+        self.active_app = None
+        self.last_exit = "idle"
+        self.last_error = ""
+        self.started_ms = 0
+        self.heap_before_kb = 0
+        self.heap_after_kb = 0
+        self.heap_delta_kb = 0
+        self._app_task = None
+        self._app_ns = None
         self.menu = MenuList("Apps (/apps)", [], footer_hint="Enter:Run  Esc:Back")
         self.refresh()
 
     def refresh(self):
         rows = [("<- Back", "", "__back__")]
-        try:
-            files = sorted(f for f in os.listdir("/apps") if f.endswith(".py"))
-        except Exception:
-            files = []
-        for fname in files:
-            rows.append((fname[:-3], "Run", "/apps/" + fname))
-        if not files:
+        inv = app_store.list_apps(
+            active_app=self.active_app,
+            boot_app=cfg.get("boot_app", ""),
+            boot_mode=cfg.get("boot_mode", "launcher"),
+        )
+        apps = inv["apps"]
+        for item in apps:
+            tags = []
+            if item["running"]:
+                tags.append("RUN")
+            elif item["autostart"]:
+                tags.append("BOOT")
+            if item["has_config"]:
+                tags.append("CFG")
+            badge = " ".join(tags) if tags else "Run"
+            entry_abs = app_store.resolve_apps_path(item["entry"])[1]
+            rows.append((item["name"], badge, entry_abs))
+        if not apps:
             rows.append(("(Drop .py in /apps)", "", "__back__"))
         self.menu.set_items(rows)
 
@@ -58,14 +141,82 @@ class AppRunnerScreen:
         self.shell.render_now()
         gc.collect()
 
-    def _exec_script(self, path, cv):
+    def _build_namespace(self, app_name, path, cv):
+        def _app_print(*args, **kwargs):
+            sep = kwargs.get("sep", " ")
+            msg = sep.join(str(a) for a in args)
+            app_store.log_buf.append(msg, "stdout")
+            print(*args, **kwargs)
+
+        cfg_data = app_config.load(app_name=app_name)
+        return {
+            "__name__": "__main__",
+            "__file__": path,
+            "cv": cv,
+            "shell": self.shell,
+            "print": _app_print,
+            "APP_CONFIG": cfg_data,
+            "app_config": app_config.AppConfigHandle(app_name),
+            "should_stop": lambda: bool(getattr(self.shell, "app_stop_requested", False)),
+        }
+
+    def _handle_app_exception(self, app_name, exc, rollback_guard_ms=0):
+        tb = _format_exception(exc)
+        self.last_error = tb
+        self.error_msg = "{}: {}".format(type(exc).__name__, exc)
+        app_store.log_buf.append("[ERROR] " + self.error_msg, "error")
+        app_store.log_buf.append(tb.rstrip(), "error")
+        if hasattr(sys, "print_exception"):
+            sys.print_exception(exc)
+
+        elapsed_ms = _ticks_diff(_ticks_ms(), self.started_ms)
+        if rollback_guard_ms > 0 and elapsed_ms <= int(rollback_guard_ms):
+            if app_store.has_backup(app_name):
+                try:
+                    app_store.rollback_app(app_name)
+                    self.last_exit = "rolled_back"
+                    app_store.log_buf.append(
+                        "[ROLLBACK] Crash within {}ms; restored .bak for {}".format(
+                            rollback_guard_ms, app_name
+                        ),
+                        "warn",
+                    )
+                    return
+                except Exception:
+                    pass
+        self.last_exit = "error"
+
+    def _finalize_run(self, app_name):
+        app_config.set_active_app(None)
+        self._app_ns = None
+        self._app_task = None
+        self.active_app = None
+        self.shell.app_running = False
+        self.shell.app_stop_requested = False
         gc.collect()
+        self.heap_after_kb = _current_heap_kb()
+        self.heap_delta_kb = self.heap_after_kb - self.heap_before_kb
+        self._cleanup_after_app()
+
+    def _exec_script(self, path, cv, rollback_guard_ms=0):
+        gc.collect()
+        app_name = app_store.app_name_from_path(path)
         self.error_msg = ""
+        self.last_error = ""
+        self.active_app = app_name
+        self.last_exit = "running"
+        self.started_ms = _ticks_ms()
+        self.heap_before_kb = _current_heap_kb()
         self.shell.app_running = True
+        self.shell.app_stop_requested = False
+        app_config.set_active_app(app_name)
+        app_store.log_buf.append("[START] " + app_name, "info")
+
         try:
             with open(path, "r") as fp:
                 src = fp.read()
-            ns = {"__name__": "__main__", "__file__": path, "cv": cv, "shell": self.shell}
+            ns = self._build_namespace(app_name, path, cv)
+            self._app_ns = ns
             exec(src, ns)
             if callable(ns.get("run")):
                 res = ns["run"](cv)
@@ -81,24 +232,35 @@ class AppRunnerScreen:
                         asyncio.run(res)
                     except RuntimeError:
                         pass
+            self.last_exit = "stopped" if self.shell.app_stop_requested else "ok"
+            app_store.log_buf.append("[EXIT] {} ({})".format(app_name, self.last_exit), "info")
         except Exception as exc:
-            if hasattr(sys, "print_exception"):
-                sys.print_exception(exc)
-            self.error_msg = "{}: {}".format(type(exc).__name__, exc)
+            self._handle_app_exception(app_name, exc, rollback_guard_ms=rollback_guard_ms)
         finally:
-            self.shell.app_running = False
-            self._cleanup_after_app()
+            self._finalize_run(app_name)
 
-    async def _exec_script_async(self, path, cv):
+    async def _exec_script_async(self, path, cv, rollback_guard_ms=0):
         gc.collect()
+        app_name = app_store.app_name_from_path(path)
         self.error_msg = ""
+        self.last_error = ""
+        self.active_app = app_name
+        self.last_exit = "running"
+        self.started_ms = _ticks_ms()
+        self.heap_before_kb = _current_heap_kb()
         self.shell.app_running = True
+        self.shell.app_stop_requested = False
+        app_config.set_active_app(app_name)
+        app_store.log_buf.append("[START] " + app_name, "info")
         if hasattr(self.shell, "_remote_keys"):
             self.shell._remote_keys.clear()
+
+        cancelled_exc = getattr(asyncio, "CancelledError", BaseException)
         try:
             with open(path, "r") as fp:
                 src = fp.read()
-            ns = {"__name__": "__main__", "__file__": path, "cv": cv, "shell": self.shell}
+            ns = self._build_namespace(app_name, path, cv)
+            self._app_ns = ns
             exec(src, ns)
             if callable(ns.get("run")):
                 res = ns["run"](cv)
@@ -108,13 +270,120 @@ class AppRunnerScreen:
                 res = ns["main"]()
                 if _is_coro(res):
                     await res
+            self.last_exit = "stopped" if self.shell.app_stop_requested else "ok"
+            app_store.log_buf.append("[EXIT] {} ({})".format(app_name, self.last_exit), "info")
+        except cancelled_exc:
+            self.last_exit = "stopped"
+            app_store.log_buf.append("[STOPPED] " + app_name, "info")
         except Exception as exc:
-            if hasattr(sys, "print_exception"):
-                sys.print_exception(exc)
-            self.error_msg = "{}: {}".format(type(exc).__name__, exc)
+            self._handle_app_exception(app_name, exc, rollback_guard_ms=rollback_guard_ms)
         finally:
+            self._finalize_run(app_name)
+
+    async def stop_app(self):
+        """Cooperatively stop the currently running app and restore UI."""
+        if not self.shell.app_running and self._app_task is None:
+            return False
+        self.shell.app_stop_requested = True
+        task = self._app_task
+        if task is not None:
+            if hasattr(task, "cancel"):
+                try:
+                    task.cancel()
+                except Exception:
+                    pass
+            for _ in range(10):
+                if not self.shell.app_running and self._app_task is None:
+                    break
+                await _sleep_ms(20)
+        if self.shell.app_running:
+            self.last_exit = "stopped"
+            self._finalize_run(self.active_app or "")
+        return True
+
+    async def start_app_async(self, name_or_path, cv=None, rollback_guard_ms=0):
+        """Stop any running app, then start `name_or_path` asynchronously."""
+        app_name, _entry_rel, entry_abs, _is_pkg = app_store.app_entry_info(name_or_path)
+        if not app_store._exists(entry_abs):
+            raise OSError("App not found: " + app_name)
+        if self.shell.app_running or self._app_task is not None:
+            await self.stop_app()
+        target_cv = cv if cv is not None else self.shell.cv
+        self.shell.app_running = True
+        self.active_app = app_name
+        self._app_task = _create_task(
+            self._exec_script_async(entry_abs, target_cv, rollback_guard_ms=rollback_guard_ms)
+        )
+        return app_name
+
+    def start_app(self, name_or_path, cv=None, rollback_guard_ms=0):
+        """Synchronously schedule app startup when the async loop is running."""
+        app_name, _entry_rel, entry_abs, _is_pkg = app_store.app_entry_info(name_or_path)
+        if not app_store._exists(entry_abs):
+            raise OSError("App not found: " + app_name)
+        target_cv = cv if cv is not None else self.shell.cv
+        self.shell.app_running = True
+        self.active_app = app_name
+        try:
+            self._app_task = _create_task(
+                self._exec_script_async(entry_abs, target_cv, rollback_guard_ms=rollback_guard_ms)
+            )
+        except RuntimeError:
             self.shell.app_running = False
-            self._cleanup_after_app()
+            self._exec_script(entry_abs, target_cv, rollback_guard_ms=rollback_guard_ms)
+        return app_name
+
+    def get_app_state(self):
+        """Return live telemetry (`TELEMETRY`), available `ACTIONS`, and heap-delta stats."""
+        running = bool(self.shell.app_running)
+        heap_now = _current_heap_kb()
+        delta = (heap_now - self.heap_before_kb) if running else self.heap_delta_kb
+        telemetry = {}
+        actions = []
+        ns = self._app_ns
+        if isinstance(ns, dict):
+            raw_tel = ns.get("TELEMETRY")
+            if callable(raw_tel):
+                try:
+                    raw_tel = raw_tel()
+                except Exception as exc:
+                    raw_tel = {"_error": str(exc)}
+            if isinstance(raw_tel, dict):
+                telemetry = _json_safe_value(raw_tel)
+            raw_act = ns.get("ACTIONS")
+            if isinstance(raw_act, dict):
+                actions = sorted(str(k) for k, v in raw_act.items() if callable(v))
+        return {
+            "running": running,
+            "active_app": self.active_app,
+            "last_exit": self.last_exit,
+            "last_error": self.last_error,
+            "heap_before_kb": self.heap_before_kb,
+            "heap_now_kb": heap_now,
+            "heap_delta_kb": delta,
+            "telemetry": telemetry,
+            "actions": actions,
+        }
+
+    async def invoke_app_action(self, action_name, args=None):
+        """Invoke a named Dev Hook function from the running script's `ACTIONS` dict."""
+        ns = self._app_ns
+        if not self.shell.app_running or not isinstance(ns, dict):
+            raise OSError("No app is currently running")
+        actions = ns.get("ACTIONS")
+        if not isinstance(actions, dict) or action_name not in actions:
+            raise KeyError("Unknown app action: " + str(action_name))
+        fn = actions[action_name]
+        if not callable(fn):
+            raise ValueError("Action is not callable: " + str(action_name))
+        res = fn(args) if args is not None else fn()
+        if _is_coro(res):
+            res = await res
+        return {
+            "ok": True,
+            "action": str(action_name),
+            "result": _json_safe_value(res),
+        }
 
     def handle_event(self, evt, cv):
         if self.error_msg:
@@ -128,11 +397,11 @@ class AppRunnerScreen:
         kind, act = res
         if kind == "back" or act == "__back__":
             self.shell.open_screen("launcher")
-        elif kind == "select" and isinstance(act, str) and act.startswith("/apps/"):
+        elif kind == "select" and isinstance(act, str) and act != "__back__":
             if not getattr(self.shell, "app_running", False):
                 self.shell.app_running = True
                 try:
-                    _create_task(self._exec_script_async(act, cv))
+                    self._app_task = _create_task(self._exec_script_async(act, cv))
                 except RuntimeError:
                     self.shell.app_running = False
                     self._exec_script(act, cv)
@@ -141,7 +410,7 @@ class AppRunnerScreen:
         if self.error_msg:
             cv.fill(theme.BG_MIDNIGHT)
             draw_status_bar(cv, "App Crash Isolated")
-            draw_footer(cv, "See USB TTY  |  Any key:OK")
+            draw_footer(cv, "See USB/Wi-Fi Log | Key:OK")
             cv.text("Script raised exception:", 6, 24, theme.RED)
             cv.text(self.error_msg[:28], 6, 40, theme.WHITE)
             if len(self.error_msg) > 28:

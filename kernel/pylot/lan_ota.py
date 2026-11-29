@@ -27,6 +27,7 @@ import time
 
 import hal
 
+from pylot import app_store
 from pylot.config import cfg
 from pylot.ota import constant_time_eq, ota_mgr, random_hex, sha256_hex
 from pylot.ui import theme
@@ -38,9 +39,13 @@ _ticks_add = getattr(time, "ticks_add", lambda a, b: a + b)
 DEFAULT_LAN_OTA_PORT = 8266
 _NONCE_TTL_MS = 60000
 _TOKEN_TTL_MS = 120000
+_DEV_SESSION_TTL_MS = 1800000
 _MAX_NONCES = 8
+_MAX_DEV_SESSIONS = 4
 _MAX_HEADER_BYTES = 8192
 _PUSH_CHUNK_BYTES = 4096
+_APP_CHUNK_BYTES = 2048
+_MAX_APP_UPLOAD_BYTES = 524288
 
 _REMOTE_KEYS = {
     "up": theme.KEY_UP,
@@ -73,13 +78,35 @@ _CORS_HEADERS = (
     "Access-Control-Allow-Origin: *\r\n"
     "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
     "Access-Control-Allow-Headers: Content-Type, X-Pylot-Token, X-Pylot-SHA256, "
-    "X-Pylot-Board, X-Pylot-Version, X-Pylot-Auth, X-Pylot-Nonce\r\n"
-    "Access-Control-Expose-Headers: X-Pylot-Frame\r\n"
+    "X-Pylot-Board, X-Pylot-Version, X-Pylot-Auth, X-Pylot-Nonce, X-Pylot-Meta\r\n"
+    "Access-Control-Expose-Headers: X-Pylot-Frame, X-Pylot-SHA256\r\n"
     "Access-Control-Allow-Private-Network: true\r\n"
     "Access-Control-Max-Age: 600\r\n"
     "Cache-Control: no-store\r\n"
     "Connection: close\r\n"
 )
+
+
+def _url_decode(val):
+    raw = str(val or "").replace("+", " ")
+    if "%" not in raw:
+        return raw
+    out = bytearray()
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == "%" and i + 2 < n:
+            hx = raw[i + 1 : i + 3]
+            try:
+                out.append(int(hx, 16))
+                i += 3
+                continue
+            except ValueError:
+                pass
+        out.extend(ch.encode("utf-8"))
+        i += 1
+    return bytes(out).decode("utf-8", "ignore")
 
 
 def _parse_query(qs):
@@ -91,9 +118,9 @@ def _parse_query(qs):
             continue
         if "=" in pair:
             k, v = pair.split("=", 1)
-            params[k] = v
+            params[_url_decode(k)] = _url_decode(v)
         else:
-            params[pair] = ""
+            params[_url_decode(pair)] = ""
     return params
 
 
@@ -121,6 +148,7 @@ class LanOtaServer:
         self._reboot_fn = reboot_fn
         self._server = None
         self._nonces = {}
+        self._dev_sessions = {}
         self._active_token = None
         self._fail_count = 0
         self._confirming = False
@@ -152,6 +180,7 @@ class LanOtaServer:
         srv = self._server
         self._server = None
         self._nonces.clear()
+        self._dev_sessions.clear()
         self._active_token = None
         try:
             srv.close()
@@ -262,14 +291,45 @@ class LanOtaServer:
             pass
         return "LAN"
 
-    async def _authorize_request(self, body, writer):
+    def _issue_dev_session(self):
+        now = _ticks_ms()
+        expired = [k for k, exp in self._dev_sessions.items() if _ticks_diff(exp, now) <= 0]
+        for k in expired:
+            self._dev_sessions.pop(k, None)
+        while len(self._dev_sessions) >= _MAX_DEV_SESSIONS:
+            oldest = next(iter(self._dev_sessions))
+            self._dev_sessions.pop(oldest, None)
+        token = random_hex(16)
+        self._dev_sessions[token] = _ticks_add(now, _DEV_SESSION_TTL_MS)
+        return token
+
+    def _verify_dev_token(self, headers):
+        tok = headers.get("x-pylot-token", "")
+        if not tok:
+            return False
+        now = _ticks_ms()
+        expired = [k for k, exp in self._dev_sessions.items() if _ticks_diff(exp, now) <= 0]
+        for k in expired:
+            self._dev_sessions.pop(k, None)
+        for k in list(self._dev_sessions):
+            if constant_time_eq(tok, k):
+                self._dev_sessions[k] = _ticks_add(now, _DEV_SESSION_TTL_MS)
+                return True
+        return False
+
+    async def _authorize_request(
+        self, body, writer, action="ota.flash", target=None, fixed_subject=None
+    ):
         """Validate OTA key challenge-response OR request on-device ConfirmDialog."""
         ota_key = cfg.get("ota_key", "")
         if ota_key:
             nonce = str(body.get("nonce", "") or "")
             digest = str(body.get("auth_digest", "") or "").lower()
-            sha_sub = str(body.get("sha256", "") or "").strip().lower()
-            subject = sha_sub or str(body.get("url", "") or "").strip()
+            if fixed_subject is not None:
+                subject = fixed_subject
+            else:
+                sha_sub = str(body.get("sha256", "") or "").strip().lower()
+                subject = sha_sub or str(body.get("url", "") or "").strip()
             if not self._consume_nonce(nonce):
                 self._fail_count += 1
                 if self._fail_count >= 3:
@@ -292,12 +352,12 @@ class LanOtaServer:
 
         self._confirming = True
         state = {"approved": None}
-        ver = str(body.get("version", "") or "LAN OTA")
+        dlg_target = target if target is not None else str(body.get("version", "") or "LAN OTA")
         peer = self._peer_label(writer)
         try:
             self.shell.request_confirmation(
-                "ota.flash",
-                target=ver,
+                action,
+                target=dlg_target,
                 source=peer,
                 timeout_ms=30000,
                 on_result=lambda ok: state.__setitem__("approved", bool(ok)),
@@ -308,7 +368,7 @@ class LanOtaServer:
                 waited_ms += 50
             if state["approved"]:
                 return (True, 200, "confirmed_on_device")
-            return (False, 403, "OTA update denied or timed out on device")
+            return (False, 403, "Operation denied or timed out on device")
         finally:
             self._confirming = False
 
@@ -530,6 +590,312 @@ class LanOtaServer:
         seq = int(getattr(self.shell.cv, "frame_seq", 0))
         await self._send_json(writer, 200, {"ok": True, "key": key, "frame": seq})
 
+    def _apps_screen(self):
+        if self.shell is not None and hasattr(self.shell, "_screens"):
+            return self.shell._screens.get("apps")
+        return None
+
+    async def _handle_apps_auth(self, body, writer):
+        scope = str(body.get("scope", "LAN App Dev") or "LAN App Dev")
+        auth_ok, auth_code, auth_msg = await self._authorize_request(
+            body,
+            writer,
+            action="apps.write",
+            target=scope,
+            fixed_subject="apps-session",
+        )
+        if not auth_ok:
+            await self._send_json(writer, auth_code, {"error": auth_msg})
+            return
+        token = self._issue_dev_session()
+        await self._send_json(
+            writer,
+            200,
+            {
+                "authorized": True,
+                "token": token,
+                "ttl_sec": _DEV_SESSION_TTL_MS // 1000,
+            },
+        )
+
+    async def _handle_apps_list(self, writer):
+        apps_scr = self._apps_screen()
+        active = getattr(apps_scr, "active_app", None)
+        inv = app_store.list_apps(
+            active_app=active,
+            boot_app=cfg.get("boot_app", ""),
+            boot_mode=cfg.get("boot_mode", "launcher"),
+        )
+        st = apps_scr.get_app_state() if apps_scr is not None else {}
+        inv["nonce"] = self._issue_nonce()
+        inv["auth_mode"] = "key" if cfg.get("ota_key", "") else "confirm"
+        inv["running"] = bool(st.get("running", False))
+        inv["active_app"] = active
+        inv["last_exit"] = st.get("last_exit", "idle")
+        inv["last_error"] = st.get("last_error", "")
+        inv["heap_delta_kb"] = st.get("heap_delta_kb", 0)
+        await self._send_json(writer, 200, inv)
+
+    async def _handle_apps_read(self, query_str, headers, writer):
+        if not self._verify_dev_token(headers):
+            await self._send_json(writer, 401, {"error": "Missing or expired dev session token"})
+            return
+        params = _parse_query(query_str)
+        try:
+            clean_rel, data, digest = app_store.read_file_bytes(params.get("path", ""))
+        except ValueError as exc:
+            await self._send_json(writer, 400, {"error": str(exc)})
+            return
+        except OSError as exc:
+            await self._send_json(writer, 404, {"error": str(exc)})
+            return
+        ctype = (
+            "application/json; charset=utf-8"
+            if clean_rel.endswith(".json")
+            else ("text/plain; charset=utf-8" if clean_rel.endswith(".py") else "application/octet-stream")
+        )
+        await self._send_response(
+            writer,
+            200,
+            data,
+            content_type=ctype,
+            extra_headers="X-Pylot-SHA256: {}\r\n".format(digest),
+        )
+
+    async def _handle_apps_upload(self, reader, writer, query_str, headers):
+        if not self._verify_dev_token(headers):
+            await self._send_json(writer, 401, {"error": "Missing or expired dev session token"})
+            return
+        if self.ota.busy:
+            await self._send_json(writer, 409, {"error": "OS OTA update in progress"})
+            return
+
+        params = _parse_query(query_str)
+        raw_path = params.get("path", "")
+        try:
+            clean_rel, _abs_path = app_store.resolve_apps_path(raw_path)
+            app_name = app_store.app_name_from_path(clean_rel)
+        except ValueError as exc:
+            await self._send_json(writer, 400, {"error": str(exc)})
+            return
+
+        try:
+            content_len = int(headers.get("content-length", "-1"))
+        except ValueError:
+            content_len = -1
+        if content_len < 0 or content_len > _MAX_APP_UPLOAD_BYTES:
+            await self._send_json(writer, 400, {"error": "Invalid Content-Length for /apps file"})
+            return
+
+        expected_sha = headers.get("x-pylot-sha256", "").strip().lower()
+        if expected_sha and (
+            len(expected_sha) != 64 or not all(c in "0123456789abcdef" for c in expected_sha)
+        ):
+            await self._send_json(writer, 400, {"error": "X-Pylot-SHA256 must be 64-char hex"})
+            return
+
+        meta_obj = None
+        raw_meta = headers.get("x-pylot-meta", "").strip()
+        if raw_meta:
+            try:
+                parsed_meta = json.loads(raw_meta)
+                if isinstance(parsed_meta, dict):
+                    meta_obj = parsed_meta
+            except Exception:
+                await self._send_json(writer, 400, {"error": "Invalid X-Pylot-Meta JSON header"})
+                return
+
+        apps_scr = self._apps_screen()
+        if (
+            apps_scr is not None
+            and getattr(self.shell, "app_running", False)
+            and apps_scr.active_app == app_name
+            and clean_rel.endswith(".py")
+        ):
+            await self.shell.stop_app()
+
+        file_writer = app_store.AtomicFileWriter()
+        try:
+            gc.collect()
+            file_writer.begin(clean_rel, expected_sha256=expected_sha or None, make_backup=True)
+            rem = content_len
+            while rem > 0:
+                chunk = await reader.read(min(_APP_CHUNK_BYTES, rem))
+                if not chunk:
+                    raise ValueError("Connection closed before full app file received")
+                file_writer.write(chunk)
+                rem -= len(chunk)
+            res = file_writer.finish()
+        except ValueError as exc:
+            file_writer.abort()
+            await self._send_json(writer, 422, {"error": str(exc)})
+            return
+        except Exception as exc:
+            file_writer.abort()
+            await self._send_json(writer, 500, {"error": str(exc)})
+            return
+
+        if meta_obj is not None:
+            app_store.write_app_meta(app_name, meta_obj)
+
+        if params.get("autostart") in ("1", "true", "yes"):
+            cfg.update({"boot_app": app_name, "boot_mode": "app"}, save=True)
+
+        started = False
+        if params.get("run") in ("1", "true", "yes") and self.shell is not None:
+            guard_ms = 5000 if params.get("rollback_guard") in ("1", "true", "yes") else 0
+            try:
+                await self.shell.start_app_async(app_name, rollback_guard_ms=guard_ms)
+                started = True
+            except Exception as exc:
+                await self._send_json(writer, 500, {"error": "Uploaded but failed to run: " + str(exc)})
+                return
+
+        if apps_scr is not None:
+            apps_scr.refresh()
+            if self.shell.active_name == "apps" and not getattr(self.shell, "app_running", False):
+                self.shell.mark_dirty()
+
+        await self._send_json(
+            writer,
+            200,
+            {
+                "ok": True,
+                "app": app_name,
+                "path": res["path"],
+                "size": res["size"],
+                "sha256": res["sha256"],
+                "backed_up": res["backed_up"],
+                "started": started,
+            },
+        )
+
+    async def _handle_apps_json(self, path, body, headers, writer):
+        if not self._verify_dev_token(headers):
+            await self._send_json(writer, 401, {"error": "Missing or expired dev session token"})
+            return
+
+        apps_scr = self._apps_screen()
+
+        if path == "/api/apps/stop":
+            stopped = await self.shell.stop_app() if self.shell is not None else False
+            await self._send_json(writer, 200, {"ok": True, "stopped": bool(stopped)})
+            return
+
+        if path == "/api/apps/autostart":
+            raw_app = str(body.get("app", "") or "").strip()
+            if not raw_app:
+                cfg.update({"boot_app": "", "boot_mode": "launcher"}, save=True)
+                if apps_scr is not None:
+                    apps_scr.refresh()
+                await self._send_json(writer, 200, {"ok": True, "boot_app": "", "boot_mode": "launcher"})
+                return
+            try:
+                app_name = app_store.normalize_app_name(raw_app)
+            except ValueError as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+                return
+            cfg.update({"boot_app": app_name, "boot_mode": "app"}, save=True)
+            if apps_scr is not None:
+                apps_scr.refresh()
+            await self._send_json(writer, 200, {"ok": True, "boot_app": app_name, "boot_mode": "app"})
+            return
+
+        if path == "/api/apps/action":
+            if apps_scr is None:
+                await self._send_json(writer, 404, {"error": "App runner unavailable"})
+                return
+            act = str(body.get("action", "") or "").strip()
+            if not act:
+                await self._send_json(writer, 400, {"error": "action is required"})
+                return
+            try:
+                res = await apps_scr.invoke_app_action(act, body.get("args"))
+                await self._send_json(writer, 200, res)
+            except KeyError as exc:
+                await self._send_json(writer, 404, {"error": str(exc)})
+            except OSError as exc:
+                await self._send_json(writer, 409, {"error": str(exc)})
+            except Exception as exc:
+                await self._send_json(writer, 500, {"error": str(exc)})
+            return
+
+        try:
+            app_name = app_store.normalize_app_name(body.get("app", ""))
+        except ValueError as exc:
+            await self._send_json(writer, 400, {"error": str(exc)})
+            return
+
+        if path == "/api/apps/config":
+            cfg_patch = body.get("config")
+            mode = str(body.get("mode", "merge") or "merge").lower()
+            if not isinstance(cfg_patch, dict):
+                await self._send_json(writer, 400, {"error": "config must be a JSON object"})
+                return
+            try:
+                merged = app_store.update_app_config(app_name, cfg_patch, mode=mode)
+            except ValueError as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+                return
+            restarted = False
+            if body.get("restart") and self.shell is not None:
+                try:
+                    await self.shell.start_app_async(app_name)
+                    restarted = True
+                except OSError:
+                    pass
+            if apps_scr is not None:
+                apps_scr.refresh()
+            await self._send_json(
+                writer, 200, {"ok": True, "app": app_name, "config": merged, "restarted": restarted}
+            )
+            return
+
+        if path == "/api/apps/run":
+            if self.shell is None:
+                await self._send_json(writer, 404, {"error": "No interactive shell available"})
+                return
+            guard_ms = int(body.get("rollback_guard_ms", 0) or 0)
+            try:
+                await self.shell.start_app_async(app_name, rollback_guard_ms=guard_ms)
+            except OSError as exc:
+                await self._send_json(writer, 404, {"error": str(exc)})
+                return
+            await self._send_json(writer, 200, {"ok": True, "app": app_name, "running": True})
+            return
+
+        if path == "/api/apps/rollback":
+            if apps_scr is not None and getattr(self.shell, "app_running", False) and apps_scr.active_app == app_name:
+                await self.shell.stop_app()
+            try:
+                res = app_store.rollback_app(app_name)
+            except ValueError as exc:
+                await self._send_json(writer, 404, {"error": str(exc)})
+                return
+            restarted = False
+            if body.get("restart") and self.shell is not None:
+                await self.shell.start_app_async(app_name)
+                restarted = True
+            if apps_scr is not None:
+                apps_scr.refresh()
+            res["restarted"] = restarted
+            await self._send_json(writer, 200, res)
+            return
+
+        if path == "/api/apps/delete":
+            if apps_scr is not None and getattr(self.shell, "app_running", False) and apps_scr.active_app == app_name:
+                await self.shell.stop_app()
+            deleted = app_store.delete_app(app_name, include_config=bool(body.get("include_config", False)))
+            if not deleted:
+                await self._send_json(writer, 404, {"error": "App not found: " + app_name})
+                return
+            if cfg.get("boot_app", "") == app_name:
+                cfg.update({"boot_app": "", "boot_mode": "launcher"}, save=True)
+            if apps_scr is not None:
+                apps_scr.refresh()
+                self.shell.mark_dirty()
+            await self._send_json(writer, 200, {"ok": True, "deleted": app_name})
+
     async def _handle_client(self, reader, writer):
         try:
             method, path, query_str, headers = await self._read_headers(reader)
@@ -556,12 +922,56 @@ class LanOtaServer:
 
             if method == "GET" and path == "/api/ota/info":
                 payload = self.ota.info()
+                apps_scr = self._apps_screen()
+                if "apps_summary" in payload and apps_scr is not None:
+                    payload["apps_summary"]["running"] = apps_scr.active_app
                 payload["nonce"] = self._issue_nonce()
                 await self._send_json(writer, 200, payload)
                 return
 
             if method == "GET" and path == "/api/display/frame":
                 await self._handle_display_frame(query_str, writer)
+                return
+
+            if method == "GET" and path == "/api/apps/list":
+                await self._handle_apps_list(writer)
+                return
+
+            if method == "GET" and path == "/api/apps/read":
+                await self._handle_apps_read(query_str, headers, writer)
+                return
+
+            if method == "GET" and path == "/api/apps/logs":
+                if not self._verify_dev_token(headers):
+                    await self._send_json(
+                        writer, 401, {"error": "Missing or expired dev session token"}
+                    )
+                    return
+                since = int(_parse_query(query_str).get("since", "0") or 0)
+                out = app_store.log_buf.read_since(since)
+                apps_scr = self._apps_screen()
+                st = apps_scr.get_app_state() if apps_scr is not None else {}
+                out["running"] = bool(st.get("running", False))
+                out["active_app"] = st.get("active_app")
+                out["last_exit"] = st.get("last_exit", "idle")
+                out["last_error"] = st.get("last_error", "")
+                out["heap_delta_kb"] = st.get("heap_delta_kb", 0)
+                await self._send_json(writer, 200, out)
+                return
+
+            if method == "GET" and path == "/api/apps/state":
+                if not self._verify_dev_token(headers):
+                    await self._send_json(
+                        writer, 401, {"error": "Missing or expired dev session token"}
+                    )
+                    return
+                apps_scr = self._apps_screen()
+                st = apps_scr.get_app_state() if apps_scr is not None else {"running": False}
+                await self._send_json(writer, 200, st)
+                return
+
+            if method == "POST" and path == "/api/apps/upload":
+                await self._handle_apps_upload(reader, writer, query_str, headers)
                 return
 
             if method == "POST" and path == "/api/ota/identify":
@@ -587,9 +997,17 @@ class LanOtaServer:
                 "/api/ota/prepare",
                 "/api/ota/pull",
                 "/api/display/key",
+                "/api/apps/auth",
+                "/api/apps/config",
+                "/api/apps/run",
+                "/api/apps/stop",
+                "/api/apps/rollback",
+                "/api/apps/autostart",
+                "/api/apps/delete",
+                "/api/apps/action",
             ):
                 clen = int(headers.get("content-length", "0") or 0)
-                if clen > 16384:
+                if clen > 32768:
                     await self._send_json(writer, 413, {"error": "JSON body too large"})
                     return
                 raw = await self._read_exact_bytes(reader, clen) if clen > 0 else b"{}"
@@ -605,8 +1023,12 @@ class LanOtaServer:
                     await self._handle_prepare(body, writer)
                 elif path == "/api/ota/pull":
                     await self._handle_pull(body, writer, headers)
-                else:
+                elif path == "/api/display/key":
                     await self._handle_display_key(body, writer)
+                elif path == "/api/apps/auth":
+                    await self._handle_apps_auth(body, writer)
+                else:
+                    await self._handle_apps_json(path, body, headers, writer)
                 return
 
             await self._send_json(writer, 404, {"error": "Not found: " + path})

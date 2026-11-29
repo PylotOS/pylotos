@@ -30,6 +30,7 @@ ALLOW_ACTIONS = (
     "wifi.status",
     "wifi.scan",
     "apps.list",
+    "apps.logs",
     "config.public",
     "ota.info",
     "ota.identify",
@@ -42,8 +43,14 @@ ASK_ACTIONS = (
     "nvs.reset",
     "wifi.set",
     "power.off",
+    "apps.read",
     "apps.write",
     "apps.delete",
+    "apps.run",
+    "apps.stop",
+    "apps.rollback",
+    "apps.autostart",
+    "apps.action",
     "sys.reboot",
 )
 
