@@ -11,6 +11,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PARTITIONS_DIR = REPO_ROOT / "partitions"
 BOARDS_DIR = REPO_ROOT / "boards"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+ALL_BOARDS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build-all-boards.yml"
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 
 PARTITION_EXPECTATIONS = [
     ("partitions_16MiB_ota.csv", 16 * 1024 * 1024),
@@ -79,8 +81,13 @@ def test_dual_ota_partition_layout(filename: str, expected_total: int) -> None:
 
 
 def test_board_manifests_and_ci_coverage() -> None:
-    """Validate every board directory under boards/ has complete files and CI coverage."""
+    """Validate every board directory under boards/ has complete files and workflow coverage."""
     ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    all_boards_text = ALL_BOARDS_WORKFLOW.read_text(encoding="utf-8")
+    release_text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    assert "- m5stack_cardputer_adv" in ci_text, (
+        "Active reference board m5stack_cardputer_adv missing from .github/workflows/ci.yml"
+    )
     board_dirs = sorted(
         d for d in BOARDS_DIR.iterdir() if d.is_dir() and d.name != "common"
     )
@@ -109,5 +116,10 @@ def test_board_manifests_and_ci_coverage() -> None:
             f"Board {bdir.name} flash_mb={meta['flash_mb']} != partition size {total_mb} MiB"
         )
 
-        # Every board profile must be built in CI matrix
-        assert f"- {bdir.name}" in ci_text, f"Board {bdir.name} missing from .github/workflows/ci.yml"
+        # Every board profile must be built in the full-portfolio and release matrices
+        assert f"- {bdir.name}" in all_boards_text, (
+            f"Board {bdir.name} missing from .github/workflows/build-all-boards.yml"
+        )
+        assert f"- {bdir.name}" in release_text, (
+            f"Board {bdir.name} missing from .github/workflows/release.yml"
+        )
