@@ -1177,6 +1177,17 @@ esp-web-install-button {
   gap: 8px;
 }
 
+.lcd-source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lcd-source-row select {
+  flex: 1;
+  min-width: 0;
+}
+
 .lcd-mirror-title {
   font-size: 0.85rem;
   font-weight: 700;
@@ -1298,9 +1309,39 @@ esp-web-install-button {
 
 .ota-toolbar {
   display: grid;
-  grid-template-columns: minmax(150px, 0.7fr) minmax(240px, 1.15fr) minmax(240px, 1.15fr);
+  grid-template-columns: minmax(175px, 0.8fr) minmax(240px, 1.1fr) minmax(240px, 1.1fr);
   gap: 12px;
   margin-bottom: 14px;
+}
+
+.ota-sub-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.ota-sub-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--pylot-border);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--pylot-muted);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+
+.ota-sub-chip:hover {
+  border-color: var(--pylot-cyan);
+  color: var(--pylot-white);
+}
+
+.ota-sub-hint {
+  margin-top: 4px;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: var(--pylot-muted);
 }
 
 .ota-source-bar {

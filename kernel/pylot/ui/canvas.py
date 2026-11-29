@@ -53,6 +53,7 @@ class Canvas:
         self._mv = None
         self.fb = None
         self._band_hashes = []
+        self.frame_seq = 0
         self.stats = {
             "frames": 0,
             "pushed": 0,
@@ -148,6 +149,34 @@ class Canvas:
         self.stats["pushed"] += pushed
         self.stats["skipped"] += skipped
         self.stats["last_ms"] = max(0, _ticks_diff(_ticks_ms(), t0))
+        if pushed > 0 or self.frame_seq == 0:
+            self.frame_seq += 1
+
+    def capture_bands(self, draw_fn, on_band):
+        """Draw without LCD DMA writes and invoke `on_band(mv, x, y, w, h)` per band."""
+        if not self.present or self.fb is None:
+            return False
+        row_bytes = self.width * 2
+        strip_h = self._strip_h
+        if self._band_h == self.height:
+            self._y_off = 0
+            draw_fn(self)
+            y0 = 0
+            while y0 < self.height:
+                sh = min(strip_h, self.height - y0)
+                off = y0 * row_bytes
+                on_band(self._mv[off : off + sh * row_bytes], 0, y0, self.width, sh)
+                y0 += strip_h
+        else:
+            y0 = 0
+            while y0 < self.height:
+                sh = min(self._band_h, self.height - y0)
+                self._y_off = y0
+                draw_fn(self)
+                on_band(self._mv[0 : sh * row_bytes], 0, y0, self.width, sh)
+                y0 += self._band_h
+            self._y_off = 0
+        return True
 
     def fill(self, col=theme.BG_MIDNIGHT):
         """Fill the active frame/band with `col`."""

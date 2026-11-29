@@ -5,6 +5,11 @@ try:
 except ImportError:
     import uasyncio as asyncio  # type: ignore
 
+try:
+    import binascii
+except ImportError:
+    import ubinascii as binascii  # type: ignore
+
 import time
 
 import hal
@@ -27,6 +32,44 @@ from pylot.wifi import wifi
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
 _ticks_add = getattr(time, "ticks_add", lambda a, b: a + b)
+
+
+def _encode_rle_band_py(scr_w, scr_h, x, y, w, h, buf):
+    """Pure-Python RLE-565 + Base64 fallback matching `panel_mipi_spi.c`."""
+    mv = memoryview(buf)
+    total = w * h
+    out = bytearray()
+    i = 0
+    while i < total:
+        lo0 = mv[i * 2]
+        hi0 = mv[i * 2 + 1]
+        run = 1
+        while run < 128 and (i + run) < total:
+            off = (i + run) * 2
+            if mv[off] != lo0 or mv[off + 1] != hi0:
+                break
+            run += 1
+        if run >= 2:
+            out.append(0x80 | (run - 1))
+            out.append(lo0)
+            out.append(hi0)
+            i += run
+        else:
+            lit = 1
+            while lit < 128 and (i + lit) < total:
+                off = (i + lit) * 2
+                if (i + lit + 1) < total and mv[off] == mv[off + 2] and mv[off + 1] == mv[off + 3]:
+                    break
+                lit += 1
+            out.append(lit - 1)
+            end = i + lit
+            while i < end:
+                out.append(mv[i * 2])
+                out.append(mv[i * 2 + 1])
+                i += 1
+    b64 = binascii.b2a_base64(bytes(out)).strip()
+    hdr = "@@PYFB:R,{},{},{},{},{},{},".format(scr_w, scr_h, x, y, w, h).encode("utf-8")
+    return hdr + b64 + b"\r\n"
 
 
 class PylotOSShell:
@@ -144,6 +187,33 @@ class PylotOSShell:
         if hasattr(hal, "display_emit_snap"):
             hal.display_emit_snap()
         return True
+
+    def render_now(self):
+        """Synchronously flush dirty UI state to LCD when OTA overlay is not active."""
+        if self.cv.present and not (ota_mgr.busy or ota_mgr.stage == "rebooting"):
+            self._dirty = False
+            self.cv.render(self._draw_active)
+
+    def encode_rle_frame(self):
+        """Render active UI bands to an RLE-565 + Base64 byte payload for WLAN streaming."""
+        if not self.cv.present:
+            return (0, 0, 0, b"")
+        parts = []
+        enc_fn = getattr(hal, "display_encode_rle", None)
+        scr_w = self.cv.width
+        scr_h = self.cv.height
+
+        def _on_band(mv, x, y, w, h):
+            if enc_fn is not None:
+                parts.append(enc_fn(mv, x, y, w, h))
+            else:
+                parts.append(_encode_rle_band_py(scr_w, scr_h, x, y, w, h, mv))
+
+        self.cv.capture_bands(self._draw_active, _on_band)
+        parts.append("@@PYFB:S,{},{}\r\n".format(scr_w, scr_h).encode("utf-8"))
+        if self.cv.frame_seq == 0:
+            self.cv.frame_seq = 1
+        return (int(self.cv.frame_seq), scr_w, scr_h, b"".join(parts))
 
     def inject_key(self, key_code):
         """Inject a synthetic navigation key event into the active UI screen."""

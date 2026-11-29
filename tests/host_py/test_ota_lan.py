@@ -167,10 +167,18 @@ def _install_ota_mocks(
             self.h = h
 
         def fill(self, _c):
-            pass
+            px = struct.pack("<H", int(_c) & 0xFFFF)
+            self.buf[:] = px * (len(self.buf) // 2)
 
-        def fill_rect(self, *_a):
-            pass
+        def fill_rect(self, x, y, w, h, c):
+            px = struct.pack("<H", int(c) & 0xFFFF)
+            x0, y0 = max(0, int(x)), max(0, int(y))
+            x1, y1 = min(self.w, int(x + w)), min(self.h, int(y + h))
+            if x1 > x0 and y1 > y0:
+                row = px * (x1 - x0)
+                for py in range(y0, y1):
+                    off = (py * self.w + x0) * 2
+                    self.buf[off : off + len(row)] = row
 
         def rect(self, *_a):
             pass
@@ -302,10 +310,11 @@ def test_lan_ota_server_key_auth_push_and_pull() -> None:
             assert hdrs.get("access-control-allow-origin") == "*"
             assert hdrs.get("access-control-allow-private-network") == "true"
 
-            # 2. Identify device beeps (two-tone chime)
+            # 2. Identify device beeps (prominent 3-tone chime)
             st, _, raw = await _http_call(srv.bound_port, "POST", "/api/ota/identify")
             assert st == 200 and json.loads(raw)["ok"] is True
-            assert len(state["beeps"]) == 2
+            assert len(state["beeps"]) == 3
+            assert sum(ms for _f, ms, _v in state["beeps"]) >= 900
 
             # 3. Get /api/ota/info + nonce
             st, _, raw = await _http_call(srv.bound_port, "GET", "/api/ota/info")
@@ -313,6 +322,7 @@ def test_lan_ota_server_key_auth_push_and_pull() -> None:
             info = json.loads(raw)
             assert info["auth_mode"] == "key"
             assert info["board_id"] == "m5stack_cardputer_adv"
+            assert info["display"]["present"] is True
             nonce = info["nonce"]
 
             fw = _make_valid_ota_image(8192)
@@ -637,6 +647,109 @@ def test_micropython_no_unsupported_encodings() -> None:
         assert "latin-1" not in content
 
 
+def test_lan_wlan_display_stream_and_remote_keys() -> None:
+    """Verify WLAN `/api/display/frame` RLE-565 stream, 204 ETag caching, and `/api/display/key`."""
+    _install_ota_mocks(ota_key="HangarSecret!26")
+    os_mod = importlib.import_module("pylot.os")
+    ota_mod = importlib.import_module("pylot.ota")
+    lan_mod = importlib.import_module("pylot.lan_ota")
+
+    async def _scenario() -> tuple[int, bytes]:
+        shell = os_mod.PylotOSShell()
+        shell.render_now()
+        srv = lan_mod.LanOtaServer(shell=shell, port=0, ota_manager=ota_mod.ota_mgr)
+        await srv.start(host="127.0.0.1", port=0)
+        try:
+            # 1. Full RLE-565 + @@PYFB:S frame over HTTP
+            st, hdrs, raw = await _http_call(srv.bound_port, "GET", "/api/display/frame")
+            assert st == 200
+            assert "x-pylot-frame" in hdrs
+            assert "x-pylot-frame" in hdrs.get("access-control-expose-headers", "").lower()
+            seq1 = int(hdrs["x-pylot-frame"])
+            assert seq1 >= 1
+            text = raw.decode("utf-8")
+            assert "@@PYFB:R,240,135,0,0,240,16," in text
+            assert "@@PYFB:S,240,135" in text
+
+            # 2. Unchanged ?since=<seq1> returns 204 No Content
+            st204, hdrs204, raw204 = await _http_call(
+                srv.bound_port, "GET", f"/api/display/frame?since={seq1}"
+            )
+            assert st204 == 204
+            assert raw204 == b""
+            assert int(hdrs204["x-pylot-frame"]) == seq1
+
+            # 3. ?force=1 still returns full frame
+            st_force, _, raw_force = await _http_call(
+                srv.bound_port, "GET", f"/api/display/frame?since={seq1}&force=1"
+            )
+            assert st_force == 200 and b"@@PYFB:S,240,135" in raw_force
+
+            # 4. Invalid key returns 400
+            st_bad, _, _ = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/display/key",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps({"key": "poweroff"}).encode(),
+            )
+            assert st_bad == 400
+
+            # 5. Remote navigation key advances frame_seq
+            st_key, _, raw_key = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/display/key",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps({"key": "down"}).encode(),
+            )
+            assert st_key == 200
+            kdata = json.loads(raw_key)
+            assert kdata["ok"] is True
+            assert kdata["frame"] > seq1
+
+            # 6. Modal confirmation blocks remote keys (403 security guard)
+            shell.request_confirmation("ota.flash", target="0.2.0", source="10.0.0.5")
+            st_blk, _, _ = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/display/key",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps({"key": "enter"}).encode(),
+            )
+            assert st_blk == 403
+            return seq1, raw
+        finally:
+            await srv.stop()
+
+    _seq, frame_bytes = asyncio.run(_scenario())
+
+    node = shutil.which("node")
+    if node:
+        fb_js = (REPO_ROOT / "website" / "fb_stream.js").as_posix()
+        script = f"""
+const fb = require({json.dumps(fb_js)});
+const lines = {json.dumps(frame_bytes.decode("utf-8"))}.split(/\\r?\\n/).filter(Boolean);
+let rects = 0;
+let snaps = 0;
+for (const l of lines) {{
+  const pkt = fb.parsePacketLine(l);
+  if (!pkt) throw new Error("Failed to parse packet line: " + l);
+  if (pkt.type === "R") {{
+    if (pkt.rgba.length !== pkt.w * pkt.h * 4) throw new Error("RGBA length mismatch");
+    rects++;
+  }} else if (pkt.type === "S") {{
+    if (pkt.scrW !== 240 || pkt.scrH !== 135) throw new Error("Wrong snap dims");
+    snaps++;
+  }}
+}}
+if (rects !== 9 || snaps !== 1) throw new Error("Expected 9 bands + 1 snap, got " + rects + "/" + snaps);
+console.log("FB_WLAN_OK");
+"""
+        proc = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
+        assert "FB_WLAN_OK" in proc.stdout
+
+
 def test_js_ota_lan_helpers_match_python() -> None:
     """Verify `website/ota_lan.js` pure-JS SHA-256, auth digest, and header check."""
     node = shutil.which("node")
@@ -686,6 +799,9 @@ const ota = require({json.dumps(ota_js)});
   }}
   if (ota.extractPrivateSubnetFromSdp("a=candidate:1 1 udp 2122260223 8.8.8.8 54321 typ srflx") !== "") {{
     throw new Error("Should ignore public IPv4 in SDP");
+  }}
+  if (typeof ota.fetchDisplayFrame !== "function" || typeof ota.sendDisplayKey !== "function") {{
+    throw new Error("Missing WLAN display stream helpers on PylotOTA");
   }}
   console.log("OTA_JS_OK");
 }})().catch((err) => {{ console.error(err); process.exit(1); }});

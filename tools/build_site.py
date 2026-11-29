@@ -1134,14 +1134,20 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         </div>
 
         <div class="ota-toolbar">
-          <label class="prov-field">
+          <div class="prov-field">
             <span>Subnet Prefix (/24)</span>
             <input id="ota-subnet" type="text" value="192.168.1" placeholder="192.168.1">
-          </label>
+            <div class="ota-sub-chips" role="group" aria-label="Quick subnet prefixes">
+              <button type="button" class="ota-sub-chip" data-subnet="192.168.1">192.168.1</button>
+              <button type="button" class="ota-sub-chip" data-subnet="192.168.0">192.168.0</button>
+              <button type="button" class="ota-sub-chip" data-subnet="10.0.0">10.0.0</button>
+            </div>
+            <div class="ota-sub-hint" id="ota-subnet-hint">Auto-fills from saved / .local devices or USB TTY</div>
+          </div>
           <label class="prov-field">
             <span>Add Device IP or .local</span>
             <div style="display:flex;gap:6px;">
-              <input id="ota-manual-host" type="text" placeholder="192.168.1.42 or pylot-core2.local">
+              <input id="ota-manual-host" type="text" placeholder="192.168.1.42 or pylot-cardputer-adv.local">
               <button type="button" class="btn btn-secondary btn-sm" id="ota-add-btn">Add</button>
             </div>
           </label>
@@ -1202,7 +1208,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
                 <th>Firmware &amp; Slot</th>
                 <th>Auth</th>
                 <th>Progress / Status</th>
-                <th style="width:170px;">Actions</th>
+                <th style="width:225px;">Actions</th>
               </tr>
             </thead>
             <tbody id="ota-fleet-tbody">
@@ -1217,10 +1223,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       <div class="tty-card">
         <div class="tty-header">
           <div>
-            <span class="eyebrow">WebSerial USB Console &middot; Live Display Stream &middot; 115200 8N1</span>
-            <h2 class="section-title" style="font-size:1.4rem;margin:8px 0 4px;">Live LCD Mirror, Screenshots &amp; <code>pylot&gt;</code> TTY</h2>
+            <span class="eyebrow">USB WebSerial &amp; Wi-Fi :8266 &middot; Live Display Stream</span>
+            <h2 class="section-title" style="font-size:1.4rem;margin:8px 0 4px;">Live LCD Mirror (USB &amp; Wi-Fi), Screenshots &amp; <code>pylot&gt;</code> TTY</h2>
             <p style="margin:0;font-size:0.88rem;color:var(--pylot-muted);">
-              Connect after rebooting your board to mirror the LCD live over USB, capture crisp PNG screenshots, inspect POST &amp; Wi-Fi, or enter the MicroPython REPL.
+              Mirror your board&rsquo;s LCD live over <strong>Wi-Fi</strong> (click <em>Live</em> in Fleet Manager or pick below) or <strong>USB-C</strong>, capture crisp PNG screenshots, or send remote navigation keys.
             </p>
           </div>
           <div class="tty-controls">
@@ -1232,8 +1238,13 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         <div class="tty-workspace">
           <div class="lcd-mirror-card">
             <div class="lcd-mirror-head">
-              <span class="lcd-mirror-title">Live USB Display</span>
+              <span class="lcd-mirror-title" id="lcd-mirror-title">Live Display</span>
               <span class="lcd-badge" id="lcd-badge">OFFLINE</span>
+            </div>
+            <div class="lcd-source-row">
+              <select id="lcd-wlan-select" class="lcd-scale-select" aria-label="LCD Mirror Source">
+                <option value="usb">USB Serial (Connect USB TTY above)</option>
+              </select>
             </div>
             <div class="lcd-bezel" id="lcd-bezel">
               <canvas id="lcd-canvas" width="240" height="135"></canvas>
@@ -1573,14 +1584,28 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     }});
   }});
 
-  // --- Built-In WebSerial USB TTY Console & Live LCD Mirror ---
+  // --- Built-In WebSerial USB TTY Console & Live LCD Mirror (USB + WLAN) ---
   let ttyPort = null;
   let ttyReader = null;
   let ttyWriter = null;
+  let lcdSource = 'none'; // 'none' | 'usb' | 'wlan'
   let lcdStreamActive = false;
   let lcdHasFrame = false;
   let pendingAutoShot = false;
   let frameTimestamps = [];
+
+  const OTA_DEVICES_KEY = 'pylotos_lan_devices_v1';
+  const OTA_SUBNET_KEY = 'pylotos_lan_subnet_v1';
+  const fleetMap = new Map();
+  const otaCache = new Map();
+  let customOtaFile = null;
+  let scanAbortCtrl = null;
+  let subnetTouchedByUser = false;
+  let activeWlanKey = '';
+  let wlanPollTimer = null;
+  let wlanPollAbort = null;
+  let wlanFrameSeq = null;
+  let wlanErrCount = 0;
 
   const ttyScreen = document.getElementById('tty-screen');
   const ttyConnectBtn = document.getElementById('tty-connect-btn');
@@ -1589,6 +1614,8 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   const lcdCanvas = document.getElementById('lcd-canvas');
   const lcdCtx = lcdCanvas ? lcdCanvas.getContext('2d') : null;
   const lcdBezel = document.getElementById('lcd-bezel');
+  const lcdMirrorTitle = document.getElementById('lcd-mirror-title');
+  const lcdWlanSelect = document.getElementById('lcd-wlan-select');
   const lcdBadge = document.getElementById('lcd-badge');
   const lcdStreamBtn = document.getElementById('lcd-stream-btn');
   const lcdShotBtn = document.getElementById('lcd-shot-btn');
@@ -1605,18 +1632,21 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     lcdCtx.fillStyle = '#38BDF8';
     lcdCtx.font = 'bold 12px monospace';
     lcdCtx.textAlign = 'center';
-    lcdCtx.fillText('PylotOS USB LCD Mirror', lcdCanvas.width / 2, lcdCanvas.height / 2 - 8);
+    lcdCtx.fillText('PylotOS USB & Wi-Fi Mirror', lcdCanvas.width / 2, lcdCanvas.height / 2 - 8);
     lcdCtx.fillStyle = '#94A3B8';
     lcdCtx.font = '10px monospace';
-    lcdCtx.fillText('Connect USB -> Live Stream / Screenshot', lcdCanvas.width / 2, lcdCanvas.height / 2 + 12);
+    lcdCtx.fillText('Click Live on a LAN card or Connect USB', lcdCanvas.width / 2, lcdCanvas.height / 2 + 12);
   }}
   drawLcdPlaceholder();
 
-  function setLcdControlsConnected(connected) {{
-    if (lcdStreamBtn) lcdStreamBtn.disabled = !connected;
-    if (lcdShotBtn) lcdShotBtn.disabled = !connected;
-    lcdKeyBtns.forEach((b) => {{ b.disabled = !connected; }});
-    if (!connected) {{
+  function setLcdControlsReady(ready, modeLabel) {{
+    if (lcdStreamBtn) lcdStreamBtn.disabled = !ready;
+    if (lcdShotBtn) lcdShotBtn.disabled = !ready;
+    lcdKeyBtns.forEach((b) => {{ b.disabled = !ready; }});
+    if (lcdMirrorTitle && modeLabel) {{
+      lcdMirrorTitle.textContent = modeLabel;
+    }}
+    if (!ready) {{
       lcdStreamActive = false;
       pendingAutoShot = false;
       if (lcdStreamBtn) {{
@@ -1627,7 +1657,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         lcdBadge.textContent = lcdHasFrame ? 'SAVED FRAME' : 'OFFLINE';
         lcdBadge.className = lcdHasFrame ? 'lcd-badge snap' : 'lcd-badge';
       }}
-    }} else if (lcdBadge) {{
+    }} else if (lcdBadge && !lcdStreamActive) {{
       lcdBadge.textContent = 'READY';
       lcdBadge.className = 'lcd-badge snap';
     }}
@@ -1647,7 +1677,9 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     const stamp =
       now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' +
       pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
-    const bid = (activeEntry && activeEntry.board_id) ? activeEntry.board_id.replace('m5stack_', '') : 'device';
+    const wDev = (lcdSource === 'wlan' && activeWlanKey) ? fleetMap.get(activeWlanKey) : null;
+    const srcBoard = (wDev && wDev.board_id) || (activeEntry && activeEntry.board_id) || 'device';
+    const bid = srcBoard.replace('m5stack_', '');
     const a = document.createElement('a');
     a.download = 'pylotos-' + bid + '-' + stamp + '.png';
     a.href = out.toDataURL('image/png');
@@ -1679,9 +1711,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           frameTimestamps.shift();
         }}
         if (lcdBadge) {{
+          const tag = lcdSource === 'wlan' ? 'WIFI' : 'LIVE';
           if (lcdStreamActive) {{
             const fps = (frameTimestamps.length / 2).toFixed(1);
-            lcdBadge.textContent = 'LIVE · ' + pkt.scrW + 'x' + pkt.scrH + ' · ' + fps + ' fps';
+            lcdBadge.textContent = tag + ' · ' + pkt.scrW + 'x' + pkt.scrH + ' · ' + fps + ' fps';
             lcdBadge.className = 'lcd-badge live';
           }} else {{
             lcdBadge.textContent = 'FRAME · ' + pkt.scrW + 'x' + pkt.scrH;
@@ -1720,9 +1753,13 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     const ipMatch = ttyScreen.textContent.slice(-1200).match(/IP=(\\d+\\.\\d+\\.\\d+\\.\\d+)/);
     if (ipMatch) {{
       const ip = ipMatch[1];
+      const sub = ip.split('.').slice(0, 3).join('.');
       const subIn = document.getElementById('ota-subnet');
       const hostIn = document.getElementById('ota-manual-host');
-      if (subIn) subIn.value = ip.split('.').slice(0, 3).join('.');
+      const subHint = document.getElementById('ota-subnet-hint');
+      if (subIn) subIn.value = sub;
+      try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
+      if (subHint) subHint.textContent = 'Auto-filled from USB TTY (' + ip + ')';
       if (hostIn && !hostIn.value.trim()) hostIn.value = ip;
     }}
   }}
@@ -1739,6 +1776,143 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     await ttyWriter.write(new TextEncoder().encode(str));
   }}
 
+  function stopWlanStream() {{
+    if (wlanPollTimer) {{
+      clearTimeout(wlanPollTimer);
+      wlanPollTimer = null;
+    }}
+    if (wlanPollAbort) {{
+      wlanPollAbort.abort();
+      wlanPollAbort = null;
+    }}
+    if (lcdSource === 'wlan') {{
+      lcdStreamActive = false;
+      if (lcdStreamBtn) {{
+        lcdStreamBtn.textContent = 'Live Stream';
+        lcdStreamBtn.classList.remove('btn-live-on');
+      }}
+      if (lcdBadge) {{
+        lcdBadge.textContent = lcdHasFrame ? 'PAUSED' : 'READY';
+        lcdBadge.className = 'lcd-badge snap';
+      }}
+    }}
+  }}
+
+  function applyWlanPayloadText(text) {{
+    if (!text || !window.PylotFB) return;
+    const lines = String(text).split(/\\r?\\n/);
+    for (const line of lines) {{
+      const s = line.trim();
+      if (!s) continue;
+      const pkt = window.PylotFB.parsePacketLine(s);
+      if (pkt) handleFramePacket(pkt);
+    }}
+  }}
+
+  async function fetchWlanFrameOnce(dev, force) {{
+    if (!window.PylotOTA || !dev) return false;
+    if (wlanPollAbort) wlanPollAbort.abort();
+    wlanPollAbort = new AbortController();
+    const res = await window.PylotOTA.fetchDisplayFrame(dev, {{
+      since: wlanFrameSeq,
+      force: Boolean(force),
+      timeoutMs: 3500,
+      signal: wlanPollAbort.signal,
+    }});
+    if (res.frameSeq !== null && res.frameSeq !== undefined) {{
+      wlanFrameSeq = res.frameSeq;
+    }}
+    if (res.changed && res.text) {{
+      applyWlanPayloadText(res.text);
+    }}
+    wlanErrCount = 0;
+    return true;
+  }}
+
+  async function wlanPollLoop() {{
+    if (!lcdStreamActive || lcdSource !== 'wlan') return;
+    const dev = fleetMap.get(activeWlanKey);
+    if (!dev || dev._busy) {{
+      stopWlanStream();
+      return;
+    }}
+    let delayMs = 190;
+    try {{
+      await fetchWlanFrameOnce(dev, wlanFrameSeq === null);
+    }} catch (err) {{
+      if (err && err.name === 'AbortError') return;
+      wlanErrCount++;
+      delayMs = 850;
+      if (wlanErrCount >= 6) {{
+        stopWlanStream();
+        if (lcdBadge) {{
+          lcdBadge.textContent = 'WIFI OFFLINE';
+          lcdBadge.className = 'lcd-badge';
+        }}
+        return;
+      }}
+    }}
+    if (lcdStreamActive && lcdSource === 'wlan') {{
+      wlanPollTimer = setTimeout(wlanPollLoop, delayMs);
+    }}
+  }}
+
+  async function startWlanMirror(dev, autoStream) {{
+    if (!dev) return;
+    if (lcdSource === 'usb' && lcdStreamActive && ttyWriter) {{
+      try {{ await sendTtyRaw('stream off\\r\\n'); }} catch (_e) {{}}
+    }}
+    stopWlanStream();
+    lcdSource = 'wlan';
+    activeWlanKey = deviceKey(dev);
+    wlanFrameSeq = null;
+    wlanErrCount = 0;
+    frameTimestamps = [];
+    if (lcdWlanSelect) lcdWlanSelect.value = activeWlanKey;
+    const devLabel = dev.hostname || dev.ip || dev._host || 'Device';
+    lcdStreamActive = Boolean(autoStream);
+    setLcdControlsReady(true, 'Wi-Fi · ' + devLabel);
+    if (lcdStreamActive) {{
+      if (lcdStreamBtn) {{
+        lcdStreamBtn.textContent = 'Stop Stream';
+        lcdStreamBtn.classList.add('btn-live-on');
+      }}
+      if (lcdBadge) {{
+        lcdBadge.textContent = 'WIFI · CONNECTING';
+        lcdBadge.className = 'lcd-badge live';
+      }}
+      wlanPollLoop();
+    }} else {{
+      try {{
+        await fetchWlanFrameOnce(dev, true);
+      }} catch (err) {{
+        if (lcdBadge) {{
+          lcdBadge.textContent = 'ERR: ' + (err.message || 'Fetch failed').slice(0, 18);
+          lcdBadge.className = 'lcd-badge';
+        }}
+      }}
+    }}
+  }}
+
+  if (lcdWlanSelect) {{
+    lcdWlanSelect.addEventListener('change', async () => {{
+      const val = lcdWlanSelect.value;
+      if (val === 'usb') {{
+        stopWlanStream();
+        if (ttyWriter) {{
+          lcdSource = 'usb';
+          setLcdControlsReady(true, 'Live USB Display');
+        }} else {{
+          lcdSource = 'none';
+          setLcdControlsReady(false, 'Live Display');
+        }}
+        return;
+      }}
+      const dev = fleetMap.get(val);
+      if (dev) await startWlanMirror(dev, true);
+    }});
+  }}
+
   ttyConnectBtn.addEventListener('click', async () => {{
     if (!('serial' in navigator)) {{
       appendTty('\\n[WebSerial requires desktop Chrome, Edge, or Opera]\\n');
@@ -1752,9 +1926,12 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       }} catch (_sigErr) {{}}
       ttyWriter = ttyPort.writable.getWriter();
       streamSplitter.reset();
+      stopWlanStream();
+      lcdSource = 'usb';
+      if (lcdWlanSelect) lcdWlanSelect.value = 'usb';
       ttyConnectBtn.disabled = true;
       ttyDisconnectBtn.disabled = false;
-      setLcdControlsConnected(true);
+      setLcdControlsReady(true, 'Live USB Display');
       ttyScreen.textContent = '[Connected at 115200 baud — requesting PylotOS status...]\\n';
       await sendTtyRaw('\\r\\nstatus\\r\\n');
       const decoder = new TextDecoder();
@@ -1775,13 +1952,16 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       appendTty('\\n[Serial status: ' + err.message + ']\\n');
       ttyConnectBtn.disabled = false;
       ttyDisconnectBtn.disabled = true;
-      setLcdControlsConnected(false);
+      if (lcdSource === 'usb') {{
+        lcdSource = 'none';
+        setLcdControlsReady(false, 'Live Display');
+      }}
     }}
   }});
 
   ttyDisconnectBtn.addEventListener('click', async () => {{
     try {{
-      if (lcdStreamActive && ttyWriter) {{
+      if (lcdSource === 'usb' && lcdStreamActive && ttyWriter) {{
         await sendTtyRaw('stream off\\r\\n');
       }}
       if (ttyReader) await ttyReader.cancel();
@@ -1790,12 +1970,35 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     }} catch (_e) {{}}
     ttyConnectBtn.disabled = false;
     ttyDisconnectBtn.disabled = true;
-    setLcdControlsConnected(false);
+    if (lcdSource === 'usb') {{
+      lcdSource = 'none';
+      setLcdControlsReady(false, 'Live Display');
+    }}
     appendTty('\\n[Disconnected]\\n');
   }});
 
   if (lcdStreamBtn) {{
     lcdStreamBtn.addEventListener('click', async () => {{
+      if (lcdSource === 'wlan') {{
+        const dev = fleetMap.get(activeWlanKey);
+        if (!dev) return;
+        lcdStreamActive = !lcdStreamActive;
+        frameTimestamps = [];
+        if (lcdStreamActive) {{
+          lcdStreamBtn.textContent = 'Stop Stream';
+          lcdStreamBtn.classList.add('btn-live-on');
+          if (lcdBadge) {{
+            lcdBadge.textContent = 'WIFI · CONNECTING';
+            lcdBadge.className = 'lcd-badge live';
+          }}
+          wlanPollLoop();
+        }} else {{
+          stopWlanStream();
+        }}
+        return;
+      }}
+
+      if (lcdSource !== 'usb') return;
       lcdStreamActive = !lcdStreamActive;
       frameTimestamps = [];
       if (lcdStreamActive) {{
@@ -1821,7 +2024,22 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   if (lcdShotBtn) {{
     lcdShotBtn.addEventListener('click', async () => {{
       pendingAutoShot = true;
-      await sendTtyRaw('screenshot\\r\\n');
+      if (lcdSource === 'wlan') {{
+        const dev = fleetMap.get(activeWlanKey);
+        if (!dev) {{
+          pendingAutoShot = false;
+          return;
+        }}
+        try {{
+          await fetchWlanFrameOnce(dev, true);
+        }} catch (_e) {{
+          pendingAutoShot = false;
+        }}
+      }} else if (lcdSource === 'usb') {{
+        await sendTtyRaw('screenshot\\r\\n');
+      }} else {{
+        pendingAutoShot = false;
+      }}
     }});
   }}
 
@@ -1830,7 +2048,19 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   }}
 
   lcdKeyBtns.forEach((btn) => {{
-    btn.addEventListener('click', () => sendTtyRaw('key ' + btn.dataset.key + '\\r\\n'));
+    btn.addEventListener('click', async () => {{
+      const key = btn.dataset.key;
+      if (lcdSource === 'wlan') {{
+        const dev = fleetMap.get(activeWlanKey);
+        if (!dev || !window.PylotOTA) return;
+        try {{
+          await window.PylotOTA.sendDisplayKey(dev, key);
+          await fetchWlanFrameOnce(dev, true);
+        }} catch (_e) {{}}
+      }} else if (lcdSource === 'usb') {{
+        await sendTtyRaw('key ' + key + '\\r\\n');
+      }}
+    }});
   }});
 
   document.getElementById('tty-form').addEventListener('submit', async (ev) => {{
@@ -1858,17 +2088,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   }}
 
   // --- LAN Wireless OTA Discovery & Bulk Fleet Manager ---
-  const OTA_DEVICES_KEY = 'pylotos_lan_devices_v1';
-  const OTA_SUBNET_KEY = 'pylotos_lan_subnet_v1';
-  const fleetMap = new Map();
-  const otaCache = new Map();
-  let customOtaFile = null;
-  let scanAbortCtrl = null;
-  let subnetTouchedByUser = false;
-
   const otaScanBtn = document.getElementById('ota-scan-btn');
   const otaStopBtn = document.getElementById('ota-stop-btn');
   const otaSubnetIn = document.getElementById('ota-subnet');
+  const otaSubnetHint = document.getElementById('ota-subnet-hint');
   const otaManualIn = document.getElementById('ota-manual-host');
   const otaAddBtn = document.getElementById('ota-add-btn');
   const otaKeyIn = document.getElementById('ota-fleet-key');
@@ -1884,19 +2107,37 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   const otaCustomInfo = document.getElementById('ota-custom-info');
 
   if (otaSubnetIn) {{
+    let hadSavedSub = false;
     try {{
       const savedSub = localStorage.getItem(OTA_SUBNET_KEY);
-      if (savedSub) otaSubnetIn.value = savedSub;
+      if (savedSub) {{
+        otaSubnetIn.value = savedSub;
+        hadSavedSub = true;
+      }}
     }} catch (_e) {{}}
     otaSubnetIn.addEventListener('input', () => {{
       subnetTouchedByUser = true;
       try {{ localStorage.setItem(OTA_SUBNET_KEY, otaSubnetIn.value.trim()); }} catch (_e) {{}}
+    }});
+    document.querySelectorAll('.ota-sub-chip').forEach((chip) => {{
+      chip.addEventListener('click', () => {{
+        const sub = chip.dataset.subnet;
+        if (!sub) return;
+        subnetTouchedByUser = true;
+        otaSubnetIn.value = sub;
+        try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
+        if (otaSubnetHint) otaSubnetHint.textContent = 'Selected subnet ' + sub + '.0/24';
+      }});
     }});
     if (window.PylotOTA && typeof window.PylotOTA.detectLocalSubnetViaWebRtc === 'function') {{
       window.PylotOTA.detectLocalSubnetViaWebRtc(1200).then((sub) => {{
         if (sub && !subnetTouchedByUser && fleetMap.size === 0) {{
           otaSubnetIn.value = sub;
           try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
+          if (otaSubnetHint) otaSubnetHint.textContent = 'Detected PC subnet ' + sub + '.0/24';
+        }} else if (!sub && !hadSavedSub && fleetMap.size === 0 && otaSubnetHint) {{
+          otaSubnetHint.textContent =
+            'Browser privacy hides PC IP — pick a chip or enter a device IP once.';
         }}
       }});
     }}
@@ -2015,6 +2256,24 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     return dev.device_id || dev.mac || dev._host || dev.ip;
   }}
 
+  function refreshWlanSourceSelect() {{
+    if (!lcdWlanSelect) return;
+    const prev = lcdWlanSelect.value;
+    lcdWlanSelect.innerHTML = '<option value="usb">USB Serial (Connect USB TTY above)</option>';
+    fleetMap.forEach((dev, key) => {{
+      if (dev.display && dev.display.present === false) return;
+      const opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = 'Wi-Fi · ' + (dev.hostname || dev.board_id) + ' (' + (dev.ip || dev._host || '?') + ')';
+      lcdWlanSelect.appendChild(opt);
+    }});
+    if (activeWlanKey && fleetMap.has(activeWlanKey) && lcdSource === 'wlan') {{
+      lcdWlanSelect.value = activeWlanKey;
+    }} else if (prev === 'usb') {{
+      lcdWlanSelect.value = 'usb';
+    }}
+  }}
+
   function upsertDevice(info) {{
     const key = deviceKey(info);
     const prev = fleetMap.get(key);
@@ -2030,8 +2289,12 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       const sub = info.ip.split('.').slice(0, 3).join('.');
       otaSubnetIn.value = sub;
       try {{ localStorage.setItem(OTA_SUBNET_KEY, sub); }} catch (_e) {{}}
+      if (otaSubnetHint) {{
+        otaSubnetHint.textContent = 'Auto-filled from ' + (info.hostname || info.ip);
+      }}
     }}
     saveFleetHosts();
+    refreshWlanSourceSelect();
     renderFleetTable();
     return merged;
   }}
@@ -2110,7 +2373,9 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         '<td><span class="' + authCls + '">' + authLbl + '</span></td>' +
         '<td><div class="ota-progress-wrap"><div class="ota-progress-bar ' + stateCls + '" style="width:' + (dev._pct || 0) + '%;"></div></div>' +
         '<div class="ota-row-msg ' + stateCls + '">' + escHtml(dev._msg || 'Online') + '</div></td>' +
-        '<td><div style="display:flex;gap:6px;">' +
+        '<td><div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+        '<button type="button" class="btn btn-secondary btn-sm ota-live-btn" data-dev="' + key + '"' +
+        ((dev._busy || (dev.display && dev.display.present === false)) ? ' disabled' : '') + '>Live</button>' +
         '<button type="button" class="btn btn-secondary btn-sm ota-beep-btn" data-dev="' + key + '"' + (dev._busy ? ' disabled' : '') + '>Beep</button>' +
         '<button type="button" class="btn btn-primary btn-sm ota-up-btn" data-dev="' + key + '"' + (dev._busy || !tgt.ready ? ' disabled' : '') + '>Update</button>' +
         '</div></td>' +
@@ -2123,6 +2388,18 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         const d = fleetMap.get(chk.dataset.dev);
         if (d) d._selected = chk.checked;
         updateBulkButton();
+      }});
+    }});
+
+    otaFleetBody.querySelectorAll('.ota-live-btn').forEach((btn) => {{
+      btn.addEventListener('click', async () => {{
+        const d = fleetMap.get(btn.dataset.dev);
+        if (!d) return;
+        const ttyCard = document.getElementById('web-tty');
+        if (ttyCard && typeof ttyCard.scrollIntoView === 'function') {{
+          ttyCard.scrollIntoView({{ behavior: 'smooth', block: 'nearest' }});
+        }}
+        await startWlanMirror(d, true);
       }});
     }});
 
@@ -2182,6 +2459,9 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       return;
     }}
 
+    if (lcdSource === 'wlan' && activeWlanKey === deviceKey(dev)) {{
+      stopWlanStream();
+    }}
     dev._busy = true;
     dev._state = 'busy';
     dev._pct = 4;
@@ -2305,7 +2585,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   }}
 
   if (otaAddBtn && otaManualIn) {{
-    otaAddBtn.addEventListener('click', async () => {{
+    const addManualHost = async () => {{
       if (!window.PylotOTA) return;
       const parsed = window.PylotOTA.cleanHostInput(otaManualIn.value);
       if (!parsed.host) return;
@@ -2318,6 +2598,13 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       }} catch (err) {{
         if (err && err.likelyMixedContent && otaHttpsBanner) otaHttpsBanner.style.display = 'block';
         otaScanStatus.textContent = 'Could not reach ' + parsed.host + ': ' + err.message;
+      }}
+    }};
+    otaAddBtn.addEventListener('click', addManualHost);
+    otaManualIn.addEventListener('keydown', (ev) => {{
+      if (ev.key === 'Enter') {{
+        ev.preventDefault();
+        addManualHost();
       }}
     }});
   }}
@@ -2339,8 +2626,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     renderFleetTable();
   }});
   document.getElementById('ota-clear-btn').addEventListener('click', () => {{
+    stopWlanStream();
     fleetMap.clear();
     saveFleetHosts();
+    refreshWlanSourceSelect();
     renderFleetTable();
   }});
 
@@ -2359,6 +2648,29 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       otaScanStatus.textContent =
         'Bulk OTA finished: ' + okCount + '/' + targets.length + ' device(s) updated.';
       updateBulkButton();
+    }});
+  }}
+
+  // Quiet background auto-probe on page load (saved devices + .local mDNS) to pre-populate Fleet & subnet
+  if (window.PylotOTA) {{
+    const autoSaved = loadSavedHosts().map((h) => h.host);
+    const autoMdns = window.PylotOTA.defaultMdnsHosts(catalog);
+    const provHnEl = document.getElementById('prov-hostname');
+    if (provHnEl && provHnEl.value.trim()) {{
+      const hn = provHnEl.value.trim();
+      autoMdns.unshift(hn.endsWith('.local') ? hn : hn + '.local');
+    }}
+    const autoHosts = Array.from(new Set([...autoSaved, ...autoMdns]));
+    Promise.all(autoHosts.map(async (h) => {{
+      try {{
+        const info = await window.PylotOTA.probeDevice(h, 8266, 900);
+        upsertDevice(info);
+      }} catch (_e) {{}}
+    }})).then(() => {{
+      if (fleetMap.size > 0 && otaScanStatus) {{
+        otaScanStatus.textContent =
+          'Auto-discovered ' + fleetMap.size + ' PylotOS device(s) on LAN.';
+      }}
     }});
   }}
 }})();
