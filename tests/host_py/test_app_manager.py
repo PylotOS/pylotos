@@ -7,11 +7,17 @@ import hashlib
 import importlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 import types
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _install_app_mgr_mocks(
@@ -466,3 +472,72 @@ def test_confirm_dialog_session_boot_escape_and_tty(tmp_path: Path) -> None:
     out_rm, _ = tty_mod.execute_command("apps rm demo_safe", shell2)
     assert "Removed" in out_rm
     assert app_store.list_apps()["apps"] == []
+
+
+def test_js_app_mgr_templates_bundles_and_syntax() -> None:
+    """Verify `website/app_mgr.js` & `apps_ui.js` syntax, 3-layer config merge, and bundles."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js not installed")
+
+    app_mgr_js = (REPO_ROOT / "website" / "app_mgr.js").as_posix()
+    apps_ui_js = (REPO_ROOT / "website" / "apps_ui.js").as_posix()
+
+    subprocess.run([node, "--check", app_mgr_js], check=True)
+    subprocess.run([node, "--check", apps_ui_js], check=True)
+
+    script = f"""
+const Apps = require({json.dumps(app_mgr_js)});
+if (!Apps.validateAppName("sensor_node-1").ok) throw new Error("valid name rejected");
+if (Apps.validateAppName("../bad").ok) throw new Error("traversal accepted");
+
+const merged = Apps.deepMerge(
+  {{ room: "Default", net: {{ topic: "lab/a", qos: 0 }}, pins: [1, 2] }},
+  {{ net: {{ topic: "lab/b" }} }}
+);
+if (merged.net.topic !== "lab/b" || merged.net.qos !== 0 || merged.room !== "Default") {{
+  throw new Error("deepMerge failed: " + JSON.stringify(merged));
+}}
+
+const baseCfg = {{
+  node: "{{{{hostname}}}}",
+  endpoint: "mqtt://10.0.0.1/pylot/{{{{ip}}}}",
+  slot: {{ "$int": "{{{{index1}}}}" }},
+  enabled: {{ "$bool": "true" }},
+  thresholds: {{ warn: 30, crit: 50 }},
+}};
+const overrides = {{
+  "pylot-core2-01": {{
+    role: "gateway",
+    thresholds: {{ crit: 75 }},
+  }},
+}};
+const dev = {{
+  device_id: "m5stack_core2-aabbcc",
+  hostname: "pylot-core2-01",
+  ip: "10.189.20.42",
+  mac: "AA:BB:CC:11:22:33",
+  board_id: "m5stack_core2",
+}};
+const resolved = Apps.resolveConfigForDevice(baseCfg, overrides, dev, 2);
+if (resolved.node !== "pylot-core2-01") throw new Error("hostname template failed");
+if (resolved.endpoint !== "mqtt://10.0.0.1/pylot/10.189.20.42") throw new Error("ip template failed");
+if (resolved.slot !== 3) throw new Error("expected integer slot 3, got " + typeof resolved.slot + ":" + resolved.slot);
+if (resolved.enabled !== true) throw new Error("bool template failed");
+if (resolved.role !== "gateway" || resolved.thresholds.warn !== 30 || resolved.thresholds.crit !== 75) {{
+  throw new Error("override deep-merge failed: " + JSON.stringify(resolved));
+}}
+
+const bundle = Apps.exportAppBundle({{
+  app_name: "sensor",
+  files: [{{ path: "sensor.py", content: "print('hi')\\n" }}],
+  base_config: baseCfg,
+  device_overrides: overrides,
+  deploy_mode: "code_merge",
+}});
+const roundtrip = Apps.importAppBundle(JSON.stringify(bundle));
+if (roundtrip.app_name !== "sensor" || roundtrip.files[0].path !== "sensor.py") {{
+  throw new Error("bundle roundtrip failed");
+}}
+"""
+    subprocess.run([node, "-e", script], check=True)
