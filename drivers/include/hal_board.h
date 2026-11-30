@@ -77,6 +77,10 @@ typedef struct {
     int8_t sd_spi_host;
     /** Active-low CS GPIO wired to the microSD slot (`-1` if absent). */
     int8_t sd_cs_gpio;
+    /** Optional dedicated SD SPI pins (all `0` / `-1` when sharing the LCD SPI host). */
+    int8_t sd_sck_gpio;
+    int8_t sd_mosi_gpio;
+    int8_t sd_miso_gpio;
 } hal_board_desc_t;
 
 /**

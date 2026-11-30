@@ -34,6 +34,7 @@
 #include "hal_bus.h"
 #include "hal_input.h"
 #include "hal_panel_cfg.h"
+#include "hal_sdcard.h"
 #include "py/misc.h"
 #include "py/mperrno.h"
 #include "py/mphal.h"
@@ -851,6 +852,89 @@ static mp_obj_t hal_py_nvs_erase(mp_obj_t ns_obj, mp_obj_t key_obj) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(hal_py_nvs_erase_obj, hal_py_nvs_erase);
 
+/* --- Thread-Safe SPI microSD Block Device Bindings --- */
+
+static mp_obj_t hal_sd_info_to_dict(const hal_sdcard_info_t *info) {
+    mp_obj_t d = mp_obj_new_dict(8);
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_supported), mp_obj_new_bool(info->supported));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_ready), mp_obj_new_bool(info->ready));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_spi_host), MP_OBJ_NEW_SMALL_INT(info->spi_host));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_cs), MP_OBJ_NEW_SMALL_INT(info->cs_gpio));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_sector_size),
+        mp_obj_new_int_from_uint(info->sector_size));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_sector_count),
+        mp_obj_new_int_from_uint(info->sector_count));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_size_mb),
+        mp_obj_new_int_from_uint(info->size_mb));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_name),
+        mp_obj_new_str(info->name, strlen(info->name)));
+    return d;
+}
+
+static mp_obj_t hal_py_sd_init(size_t n_args, const mp_obj_t *args) {
+    int freq_khz = (n_args >= 1) ? mp_obj_get_int(args[0]) : 16000;
+    esp_err_t err = hal_sdcard_init(freq_khz);
+    if (err == ESP_ERR_NOT_SUPPORTED) {
+        mp_raise_OSError(MP_ENODEV);
+    }
+    if (err != ESP_OK) {
+        mp_raise_OSError(MP_EIO);
+    }
+    hal_sdcard_info_t info;
+    hal_sdcard_get_info(&info);
+    return hal_sd_info_to_dict(&info);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_sd_init_obj, 0, 1, hal_py_sd_init);
+
+static mp_obj_t hal_py_sd_deinit(void) {
+    hal_sdcard_deinit();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_sd_deinit_obj, hal_py_sd_deinit);
+
+static mp_obj_t hal_py_sd_info(void) {
+    hal_sdcard_info_t info;
+    hal_sdcard_get_info(&info);
+    return hal_sd_info_to_dict(&info);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_sd_info_obj, hal_py_sd_info);
+
+static mp_obj_t hal_py_sd_readblocks(mp_obj_t blk_obj, mp_obj_t buf_obj) {
+    mp_int_t blk = mp_obj_get_int(blk_obj);
+    if (blk < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("block_num < 0"));
+    }
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(buf_obj, &bufinfo, MP_BUFFER_WRITE);
+    esp_err_t err = hal_sdcard_readblocks((uint32_t)blk, (uint8_t *)bufinfo.buf, bufinfo.len);
+    if (err == ESP_ERR_INVALID_ARG) {
+        mp_raise_ValueError(MP_ERROR_TEXT("buffer not multiple of sector size"));
+    }
+    if (err != ESP_OK) {
+        mp_raise_OSError(MP_EIO);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(hal_py_sd_readblocks_obj, hal_py_sd_readblocks);
+
+static mp_obj_t hal_py_sd_writeblocks(mp_obj_t blk_obj, mp_obj_t buf_obj) {
+    mp_int_t blk = mp_obj_get_int(blk_obj);
+    if (blk < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("block_num < 0"));
+    }
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(buf_obj, &bufinfo, MP_BUFFER_READ);
+    esp_err_t err = hal_sdcard_writeblocks((uint32_t)blk, (const uint8_t *)bufinfo.buf, bufinfo.len);
+    if (err == ESP_ERR_INVALID_ARG) {
+        mp_raise_ValueError(MP_ERROR_TEXT("buffer not multiple of sector size"));
+    }
+    if (err != ESP_OK) {
+        mp_raise_OSError(MP_EIO);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(hal_py_sd_writeblocks_obj, hal_py_sd_writeblocks);
+
 static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),          MP_ROM_QSTR(MP_QSTR_hal) },
     { MP_ROM_QSTR(MP_QSTR_board_info),        MP_ROM_PTR(&hal_py_board_info_obj) },
@@ -889,6 +973,11 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_nvs_get_str),       MP_ROM_PTR(&hal_py_nvs_get_str_obj) },
     { MP_ROM_QSTR(MP_QSTR_nvs_set_str),       MP_ROM_PTR(&hal_py_nvs_set_str_obj) },
     { MP_ROM_QSTR(MP_QSTR_nvs_erase),         MP_ROM_PTR(&hal_py_nvs_erase_obj) },
+    { MP_ROM_QSTR(MP_QSTR_sd_init),           MP_ROM_PTR(&hal_py_sd_init_obj) },
+    { MP_ROM_QSTR(MP_QSTR_sd_deinit),         MP_ROM_PTR(&hal_py_sd_deinit_obj) },
+    { MP_ROM_QSTR(MP_QSTR_sd_info),           MP_ROM_PTR(&hal_py_sd_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_sd_readblocks),     MP_ROM_PTR(&hal_py_sd_readblocks_obj) },
+    { MP_ROM_QSTR(MP_QSTR_sd_writeblocks),    MP_ROM_PTR(&hal_py_sd_writeblocks_obj) },
 };
 static MP_DEFINE_CONST_DICT(hal_module_globals, hal_module_globals_table);
 

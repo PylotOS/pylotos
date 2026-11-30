@@ -18,6 +18,7 @@ list(APPEND IDF_COMPONENTS
     esp_lcd
     esp_adc
     nvs_flash
+    sdmmc
 )
 
 # Apply common PylotOS sdkconfig defaults (Dual-OTA rollback, TLS CRT bundle, HTTPS)
@@ -45,4 +46,5 @@ list(APPEND MICROPY_SOURCE_BOARD
     ${PYLOTOS_ROOT}/drivers/display/boot_splash.c
     ${PYLOTOS_ROOT}/drivers/input/hal_input.c
     ${PYLOTOS_ROOT}/drivers/audio/hal_tone.c
+    ${PYLOTOS_ROOT}/drivers/storage/hal_sdcard.c
 )

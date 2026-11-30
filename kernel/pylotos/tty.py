@@ -55,6 +55,7 @@ PylotOS USB TTY Commands:
   i2c [0|1|grove|info|recover]  Scan/inspect/recover shared I2C buses
   imu [json]                 Read onboard 6-axis IMU (BMI270 / MPU6886 / QMI8658)
   time [status|json|sync]    Show local/UTC clock & BM8563 RTC or sync via NTP
+  sd [status|json|mount|umount|ls [path]]  Mount/browse microSD (`/sd`) & `/sd/apps`
   screenshot                 Capture current LCD frame over USB (RLE-565)
   stream [on | off | status] Toggle live real-time USB display mirroring
   key <up|down|left|right|enter|esc|home>  Send remote navigation key to UI
@@ -316,13 +317,16 @@ def execute_command(line, shell=None):
         apps_scr = shell._screens.get("apps") if shell is not None else None
         active = getattr(apps_scr, "active_app", None)
         if sub in ("list", "ls"):
+            from pylotos import storage
+
             inv = app_store.list_apps(
                 active_app=active,
                 boot_app=cfg.get("boot_app", ""),
                 boot_mode=cfg.get("boot_mode", "launcher"),
             )
             items = inv["apps"]
-            if not items:
+            sd_items = storage.list_sd_apps(active_app=active)
+            if not items and not sd_items:
                 return ("/apps: (empty)", None)
             lines = []
             for it in items:
@@ -337,6 +341,9 @@ def execute_command(line, shell=None):
                     tags.append("BAK")
                 tag_str = " [{}]".format(",".join(tags)) if tags else ""
                 lines.append("  {:<18} {:>5} B{}".format(it["entry"], it["size"], tag_str))
+            for sit in sd_items:
+                tag_str = " [RUN,SD]" if sit["running"] else " [SD]"
+                lines.append("  {:<18} {:>5} B{}".format(sit["name"], sit["size"], tag_str))
             st = inv["storage"]
             if st.get("total_kb", 0) > 0:
                 lines.append(
@@ -748,6 +755,71 @@ def execute_command(line, shell=None):
             "HW RTC:  {}".format(hw_str),
         ]
         return ("\n".join(lines), None)
+
+    if cmd == "sd":
+        from pylotos import storage
+
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "json":
+            return (json.dumps(storage.status()), None)
+        if sub == "status":
+            st = storage.status()
+            if not st["supported"]:
+                return ("microSD slot not present on this board.", None)
+            if not st["mounted"]:
+                return (
+                    "microSD: unmounted (SPI{} CS=GPIO{}). Run `sd mount`.".format(
+                        st["spi_host"], st["cs"]
+                    ),
+                    None,
+                )
+            return (
+                "microSD: mounted at {} | {} ({} MB) | {} KB free / {} KB total".format(
+                    st["mount_point"],
+                    st["name"] or "SD",
+                    st["size_mb"],
+                    st["free_kb"],
+                    st["total_kb"],
+                ),
+                None,
+            )
+        if sub == "mount":
+            try:
+                st = storage.mount_sd()
+                apps_scr = shell._screens.get("apps") if shell is not None else None
+                if apps_scr is not None:
+                    apps_scr.refresh()
+                return (
+                    "Mounted microSD at {} ({} MB, {} KB free).".format(
+                        st["mount_point"], st["size_mb"], st["free_kb"]
+                    ),
+                    None,
+                )
+            except Exception as exc:
+                return ("microSD mount failed: {}".format(exc), None)
+        if sub in ("umount", "unmount", "eject"):
+            storage.umount_sd()
+            apps_scr = shell._screens.get("apps") if shell is not None else None
+            if apps_scr is not None:
+                apps_scr.refresh()
+            return ("Unmounted microSD.", None)
+        if sub == "ls":
+            target = parts[2] if len(parts) > 2 else None
+            try:
+                items = storage.list_dir(target)
+            except Exception as exc:
+                return ("SD ls failed: {}".format(exc), None)
+            if not items:
+                return ("(empty)", None)
+            out_lines = [
+                "  {:<22} {}".format(
+                    it["name"] + ("/" if it["is_dir"] else ""),
+                    "<DIR>" if it["is_dir"] else "{} B".format(it["size"]),
+                )
+                for it in items
+            ]
+            return ("\n".join(out_lines), None)
+        return ("Usage: sd [status | json | mount | umount | ls [path]]", None)
 
     return ("Unknown command '{}'. Type 'help' or 'repl'.".format(cmd), None)
 

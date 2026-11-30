@@ -28,6 +28,9 @@ static hal_board_desc_t s_desc = {
     .grove_scl_gpio = CYD_I2C0_SCL_GPIO,
     .sd_spi_host = CYD_SD_HOST,
     .sd_cs_gpio = CYD_SD_CS_GPIO,
+    .sd_sck_gpio = CYD_SD_SCLK_GPIO,
+    .sd_mosi_gpio = CYD_SD_MOSI_GPIO,
+    .sd_miso_gpio = CYD_SD_MISO_GPIO,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {

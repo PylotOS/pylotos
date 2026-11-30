@@ -19,6 +19,9 @@
 
 #define TEMBED_SD_HOST        (2)  /* SPI3_HOST */
 #define TEMBED_SD_CS_GPIO     (39)
+#define TEMBED_SD_SCLK_GPIO   (40)
+#define TEMBED_SD_MOSI_GPIO   (41)
+#define TEMBED_SD_MISO_GPIO   (38)
 
 #define TEMBED_ENC_A_GPIO     (2)
 #define TEMBED_ENC_B_GPIO     (1)
