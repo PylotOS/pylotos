@@ -18,8 +18,9 @@ extern "C" {
 /** Supported SPI display controller families across the PylotOS board matrix. */
 typedef enum {
     HAL_PANEL_NONE = 0,
-    HAL_PANEL_ST7789V2, /**< Cardputer ADV / Cardputer (240x135) & StickC Plus2 (135x240) */
+    HAL_PANEL_ST7789V2, /**< Cardputer ADV / Cardputer / Feather TFT / T-Embed / T-Deck / Waveshare */
     HAL_PANEL_ILI9342C, /**< M5Stack Core2, CoreS3, Core Basic, Fire (320x240) */
+    HAL_PANEL_ILI9341,  /**< Sunton CYD ESP32-2432S028 & standard 2.4"/2.8" SPI TFTs (320x240) */
     HAL_PANEL_GC9107,   /**< M5Stack AtomS3 & AtomS3R (128x128) */
     HAL_PANEL_GC9A01,   /**< M5Stack Dial circular TFT (240x240) */
 } hal_panel_kind_t;

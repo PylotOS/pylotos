@@ -45,15 +45,24 @@ typedef enum {
 /** Keyboard hardware backend type. */
 typedef enum {
     HAL_KBD_NONE = 0,
-    HAL_KBD_TCA8418, /**< Cardputer ADV I2C `0x34` 7x8 matrix controller */
-    HAL_KBD_74HC138, /**< Original Cardputer 3-to-8 decoder + 7 GPIO columns */
+    HAL_KBD_TCA8418,   /**< Cardputer ADV I2C `0x34` 7x8 matrix controller */
+    HAL_KBD_74HC138,   /**< Original Cardputer 3-to-8 decoder + 7 GPIO columns */
+    HAL_KBD_TDECK_I2C, /**< LilyGO T-Deck ESP32-C3 I2C `0x55` ASCII keyboard coprocessor */
 } hal_kbd_kind_t;
+
+/** Touch controller backend type (zero-init defaults to FT6336U/FT3267 when `touch_i2c_addr != 0`). */
+typedef enum {
+    HAL_TOUCH_FT6336 = 0, /**< FocalTech FT6336U / FT3267 I2C (`0x38`) */
+    HAL_TOUCH_CST816,     /**< Hynitron CST816S / CST816D I2C (`0x15`) */
+    HAL_TOUCH_GT911,      /**< Goodix GT911 I2C (`0x5D` / `0x14`) */
+    HAL_TOUCH_XPT2046,    /**< Resistive XPT2046 bit-banged SPI touch (Sunton CYD) */
+} hal_touch_kind_t;
 
 /** Declarative input wiring passed by `boards/<board>/board_init.c`. */
 typedef struct {
     hal_kbd_kind_t kbd_kind;
-    int i2c_port;             /**< Shared I2C port for TCA8418 / FT6336U (`-1` if unused) */
-    uint8_t kbd_i2c_addr;     /**< `0x34` for TCA8418 */
+    int i2c_port;             /**< Shared I2C port for keyboard / touch (`-1` if unused) */
+    uint8_t kbd_i2c_addr;     /**< `0x34` for TCA8418, `0x55` for LilyGO T-Deck */
     int kbd_irq_gpio;         /**< `GPIO11` on Cardputer ADV (`-1` if polled) */
 
     /* 74HC138 matrix pins (Original Cardputer only) */
@@ -62,15 +71,29 @@ typedef struct {
     int dec_a2_gpio;
     int col_gpios[7];
 
-    /* Capacitive touch (`FT6336U` / `FT3267` at `0x38`) */
-    uint8_t touch_i2c_addr;   /**< `0x38` if touch present, `0` otherwise */
+    /* Touch controller (`FT6336U`, `CST816`, `GT911`, or `XPT2046`) */
+    hal_touch_kind_t touch_kind;
+    uint8_t touch_i2c_addr;   /**< `0x38` FT6336, `0x15` CST816, `0x5D` GT911, `0` if absent */
     int touch_irq_gpio;
+    uint16_t touch_width;     /**< Logical display width for XPT2046 scaling (`0` -> 320) */
+    uint16_t touch_height;    /**< Logical display height for XPT2046 scaling (`0` -> 240) */
+    int xpt_sclk_gpio;        /**< XPT2046 SPI clock GPIO (unused if `touch_kind != HAL_TOUCH_XPT2046`) */
+    int xpt_mosi_gpio;
+    int xpt_miso_gpio;
+    int xpt_cs_gpio;
 
-    /* Quadrature rotary encoder (M5Stack Dial) */
+    /* Quadrature rotary encoder (M5Stack Dial / LilyGO T-Embed) */
     int enc_a_gpio;           /**< `-1` if absent */
     int enc_b_gpio;           /**< `-1` if absent */
 
-    /* Up to 4 discrete active-low buttons: [0]=Select/G0/BtnA, [1]=Down/BtnB, [2]=Up/Back/BtnC */
+    /* 4-way Hall-effect trackball (LilyGO T-Deck: UP, DOWN, LEFT, RIGHT GPIOs) */
+    bool trackball_enabled;
+    int tb_up_gpio;
+    int tb_down_gpio;
+    int tb_left_gpio;
+    int tb_right_gpio;
+
+    /* Up to 3 discrete active-low buttons: [0]=Select/G0/BtnA, [1]=Down/BtnB, [2]=Up/Back/BtnC */
     int btn_gpios[3];
     bool single_btn_nav;      /**< True on 1-button boards (AtomS3/Lite/NanoC6): short=DOWN, long=ENTER */
 } hal_input_cfg_t;

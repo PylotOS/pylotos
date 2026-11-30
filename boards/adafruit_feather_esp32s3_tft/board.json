@@ -1,0 +1,14 @@
+{
+  "board_id": "adafruit_feather_esp32s3_tft",
+  "board_name": "Adafruit Feather ESP32-S3 TFT",
+  "vendor": "Adafruit",
+  "category": "compact",
+  "chip": "esp32s3",
+  "flash_mb": 4,
+  "psram_mb": 2,
+  "display": "240x135 ST7789V2",
+  "partition_table": "partitions/partitions_4MiB_ota.csv",
+  "min_kernel_version": "0.1.0",
+  "flash_offset": "0x0",
+  "boot_hint": "Hold the D0 / BOOT (GPIO0) button, tap RESET, wait 1 second, then release BOOT to enter ESP32-S3 ROM download mode."
+}

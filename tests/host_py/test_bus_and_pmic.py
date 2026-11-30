@@ -397,7 +397,7 @@ def test_board_c_profiles_enforce_sd_cs_and_axp_variants() -> None:
     assert "drivers/pmic/axp2101.c" in cmake_text
 
     board_inits = sorted((REPO_ROOT / "boards").glob("*/board_init.c"))
-    assert len(board_inits) >= 22
+    assert len(board_inits) >= 28
 
     for init_file in board_inits:
         src = init_file.read_text("utf-8")
