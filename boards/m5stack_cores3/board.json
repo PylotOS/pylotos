@@ -1,6 +1,8 @@
 {
   "board_id": "m5stack_cores3",
   "board_name": "M5Stack CoreS3 / CoreS3 SE",
+  "vendor": "M5Stack",
+  "category": "core",
   "chip": "esp32s3",
   "flash_mb": 16,
   "psram_mb": 8,

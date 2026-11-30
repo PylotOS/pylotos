@@ -85,21 +85,36 @@ def test_board_manifests_and_ci_coverage() -> None:
     ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
     all_boards_text = ALL_BOARDS_WORKFLOW.read_text(encoding="utf-8")
     release_text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    assert "- m5stack_cardputer_adv" in ci_text, (
-        "Active reference board m5stack_cardputer_adv missing from .github/workflows/ci.yml"
-    )
+    for req_ci_board in (
+        "m5stack_cardputer_adv",
+        "generic_esp32",
+        "generic_esp32s3",
+        "generic_esp32c3",
+        "generic_esp32c6",
+    ):
+        assert f"- {req_ci_board}" in ci_text, (
+            f"Core CI board {req_ci_board} missing from .github/workflows/ci.yml"
+        )
+    all_boards_dynamic = "fromJson(needs.discover.outputs.boards)" in all_boards_text
+    release_dynamic = "fromJson(needs.prepare.outputs.boards)" in release_text
+
     board_dirs = sorted(
         d for d in BOARDS_DIR.iterdir() if d.is_dir() and d.name != "common"
     )
-    assert len(board_dirs) >= 12, f"Expected full M5Stack portfolio, found {len(board_dirs)}"
+    assert len(board_dirs) >= 16, f"Expected M5Stack + Generic ESP32 portfolio, found {len(board_dirs)}"
 
+    seen_chips: set[str] = set()
+    seen_vendors: set[str] = set()
     for bdir in board_dirs:
         for req_file in REQUIRED_BOARD_FILES:
             assert (bdir / req_file).is_file(), f"Board {bdir.name} missing {req_file}"
 
         meta = json.loads((bdir / "board.json").read_text(encoding="utf-8"))
         assert meta["board_id"] == bdir.name
+        assert meta.get("vendor"), f"Board {bdir.name} missing vendor field"
         assert meta["chip"] in {"esp32", "esp32s3", "esp32c3", "esp32c6", "esp32p4"}
+        seen_chips.add(meta["chip"])
+        seen_vendors.add(meta["vendor"])
 
         # Verify bootloader offset matches Espressif chip convention
         expected_offset = "0x1000" if meta["chip"] == "esp32" else "0x0"
@@ -117,9 +132,12 @@ def test_board_manifests_and_ci_coverage() -> None:
         )
 
         # Every board profile must be built in the full-portfolio and release matrices
-        assert f"- {bdir.name}" in all_boards_text, (
+        assert all_boards_dynamic or f"- {bdir.name}" in all_boards_text, (
             f"Board {bdir.name} missing from .github/workflows/build-all-boards.yml"
         )
-        assert f"- {bdir.name}" in release_text, (
+        assert release_dynamic or f"- {bdir.name}" in release_text, (
             f"Board {bdir.name} missing from .github/workflows/release.yml"
         )
+
+    assert {"esp32", "esp32s3", "esp32c3", "esp32c6"}.issubset(seen_chips)
+    assert {"M5Stack", "Generic"}.issubset(seen_vendors)

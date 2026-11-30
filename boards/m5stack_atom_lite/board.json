@@ -1,6 +1,8 @@
 {
   "board_id": "m5stack_atom_lite",
   "board_name": "M5Stack Atom Lite / Matrix",
+  "vendor": "M5Stack",
+  "category": "headless",
   "chip": "esp32",
   "flash_mb": 4,
   "psram_mb": 0,

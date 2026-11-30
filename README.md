@@ -12,11 +12,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://pylotos.org/"><img src="https://img.shields.io/badge/Website-pylotos.org-38BDF8.svg" alt="Website & Docs"></a>
   <a href="https://pylotos.org/flash/"><img src="https://img.shields.io/badge/Web_Flasher-1--Click_USB-F59E0B.svg" alt="Web Flasher"></a>
+  <a href="https://github.com/sponsors/PylotOS"><img src="https://img.shields.io/badge/Sponsor-GitHub-EA4AAA.svg" alt="GitHub Sponsors"></a>
+  <a href="https://www.patreon.com/PylotOS"><img src="https://img.shields.io/badge/Support-Patreon-FF424D.svg" alt="Patreon"></a>
 </p>
 
-**PylotOS** ([pylotos.org](https://pylotos.org/) · [1-Click Web Flasher](https://pylotos.org/flash/)) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates** and a **cloud-free LAN Developer & AI Bridge**.
+**PylotOS** ([pylotos.org](https://pylotos.org/) · [1-Click Web Flasher](https://pylotos.org/flash/)) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates**, **live USB/WLAN display mirroring & PNG screenshots**, and **in-browser Wi-Fi NVS pre-configuration**.
 
-> **Status:** Active development — **12 M5Stack ESP32/S3/C6 boards** build in CI on every PR; live website and 1-click browser Web Flasher are live at **[pylotos.org/flash](https://pylotos.org/flash/)**.
+> **Status:** Active development — **16 ESP32 boards** (**12 M5Stack** + **4 Generic ESP32 / S3 / C3 / C6**) are supported; live website, Web Flasher, App Studio, and USB/WLAN Terminal are live at **[pylotos.org/flash](https://pylotos.org/flash/)**.
 
 ---
 
@@ -30,9 +32,20 @@
 
 ---
 
-## Supported Boards (M5Stack Portfolio & ESP32 Family)
+## Supported Boards (Generic ESP32 & M5Stack Portfolio)
 
-PylotOS is vendor-neutral and targets the broader ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`, `ESP32-P4`). All **12 M5Stack board profiles** below compile in CI on every Pull Request:
+PylotOS targets the entire ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`, and future `ESP32-P4`). All **16 board profiles** below are discovered dynamically by our full-portfolio and release workflows:
+
+### Generic ESP32 Line (DevKitC, SuperMini, WROOM, N8/N16)
+
+| Board ID | MCU | Flash / PSRAM | Partition Profile | USB Offset | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `generic_esp32` | `esp32` | 4 MiB / – | `4MiB-ota` | `0x1000` | **CI Verified** |
+| `generic_esp32s3` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified** |
+| `generic_esp32c3` | `esp32c3` | 4 MiB / – | `4MiB-ota` | `0x0` | **CI Verified** |
+| `generic_esp32c6` | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` | **CI Verified** |
+
+### M5Stack Portfolio (12 Boards)
 
 | Board ID | MCU | Flash / PSRAM | Partition Profile | USB Offset | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |

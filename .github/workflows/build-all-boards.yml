@@ -14,27 +14,32 @@ permissions:
   contents: read
 
 jobs:
+  discover:
+    name: Discover Board Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      boards: ${{ steps.list.outputs.boards }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Discover all boards/*/board.json profiles
+        id: list
+        run: |
+          BOARDS_JSON=$(python3 -c 'import json; from pathlib import Path; print(json.dumps(sorted(p.parent.name for p in Path("boards").glob("*/board.json"))))')
+          echo "Discovered full-portfolio boards: $BOARDS_JSON"
+          echo "boards=$BOARDS_JSON" >> "$GITHUB_OUTPUT"
+
   build-firmware:
     name: Build Firmware (${{ matrix.board }})
     runs-on: ubuntu-latest
+    needs: discover
     container:
       image: espressif/idf:v5.5.2
     strategy:
       fail-fast: false
       matrix:
-        board:
-          - m5stack_core2
-          - m5stack_cardputer_adv
-          - m5stack_cardputer
-          - m5stack_cores3
-          - m5stack_core_basic
-          - m5stack_fire
-          - m5stack_stickc_plus2
-          - m5stack_atoms3
-          - m5stack_atoms3r
-          - m5stack_atom_lite
-          - m5stack_dial
-          - m5stack_nanoc6
+        board: ${{ fromJson(needs.discover.outputs.boards) }}
     steps:
       - name: Configure git safe directories
         run: |

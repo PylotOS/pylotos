@@ -1,6 +1,8 @@
 {
   "board_id": "m5stack_fire",
   "board_name": "M5Stack Fire (v2.6 / v2.7)",
+  "vendor": "M5Stack",
+  "category": "core",
   "chip": "esp32",
   "flash_mb": 16,
   "psram_mb": 8,

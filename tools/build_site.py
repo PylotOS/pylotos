@@ -88,12 +88,15 @@ class BoardRecord:
 
     board_id: str
     name: str
+    vendor: str
+    category: str
     chip: str
     flash_mib: int
     psram_mib: int
     partition_profile: str
     flash_offset: str
     is_reference: bool
+    boot_hint_override: str = ""
 
     @property
     def chip_family(self) -> str:
@@ -108,6 +111,8 @@ class BoardRecord:
     @property
     def boot_hint(self) -> str:
         """Return hardware-specific USB download mode instructions."""
+        if self.boot_hint_override:
+            return self.boot_hint_override
         return BOARD_BOOT_HINTS.get(self.board_id, DEFAULT_ESP32_BOOT_HINT)
 
 
@@ -158,10 +163,13 @@ def load_boards(boards_dir: Path = BOARDS_DIR) -> list[BoardRecord]:
     for manifest_path in sorted(boards_dir.glob("*/board.json")):
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
         board_id = data["board_id"]
+        default_vendor = "Generic" if board_id.startswith("generic_") else "M5Stack"
         records.append(
             BoardRecord(
                 board_id=board_id,
                 name=data.get("board_name") or data.get("name") or board_id,
+                vendor=str(data.get("vendor") or default_vendor),
+                category=str(data.get("category") or "board"),
                 chip=data["chip"],
                 flash_mib=int(data.get("flash_mb", data.get("flash_mib", 4))),
                 psram_mib=int(data.get("psram_mb", data.get("psram_mib", 0))),
@@ -170,10 +178,11 @@ def load_boards(boards_dir: Path = BOARDS_DIR) -> list[BoardRecord]:
                 ),
                 flash_offset=data["flash_offset"],
                 is_reference=board_id in REFERENCE_BOARDS,
+                boot_hint_override=str(data.get("boot_hint") or ""),
             )
         )
 
-    records.sort(key=lambda r: (0 if r.is_reference else 1, r.board_id))
+    records.sort(key=lambda r: (0 if r.is_reference else (1 if r.vendor == "Generic" else 2), r.vendor, r.board_id))
     return records
 
 
@@ -534,6 +543,8 @@ def render_footer(root_prefix: str) -> str:
         <a href="{root_prefix}docs/Supported-Boards.html">Supported Boards</a>
         <a href="{root_prefix}docs/Porting-a-New-Board.html">Port a Board</a>
         <a href="https://github.com/PylotOS/pylotos" target="_blank" rel="noopener noreferrer">Repository</a>
+        <a href="https://github.com/sponsors/PylotOS" target="_blank" rel="noopener noreferrer">GitHub Sponsors</a>
+        <a href="https://www.patreon.com/PylotOS" target="_blank" rel="noopener noreferrer">Patreon</a>
       </div>
     </div>
     <p class="footer-disclaimer">
@@ -558,10 +569,11 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
             else "./docs/Supported-Boards.html"
         )
         rows_html.append(
-            f'<tr data-chip="{html.escape(board.chip)}">'
+            f'<tr data-chip="{html.escape(board.chip)}" data-vendor="{html.escape(board.vendor)}">'
             f"<td><code>{html.escape(board.board_id)}</code>{ref_html}</td>"
+            f'<td><span class="vendor-tag">{html.escape(board.vendor)}</span></td>'
             f"<td>{html.escape(board.name)}</td>"
-            f'<td><span class="chip-tag {chip_cls}">{html.escape(board.chip.upper())}</span></td>'
+            f'<td><span class="chip-tag {chip_cls}">{html.escape(board.chip_family)}</span></td>'
             f"<td>{board.flash_mib} MiB / {psram_str}</td>"
             f"<td><code>{html.escape(board.flash_offset)}</code></td>"
             f'<td><a href="./flash/index.html?board={html.escape(board.board_id)}">Flash &rarr;</a>'
@@ -569,9 +581,15 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
             "</tr>"
         )
 
-    s3_count = sum(1 for b in boards if b.chip == "esp32s3")
-    esp32_count = sum(1 for b in boards if b.chip == "esp32")
-    c6_count = sum(1 for b in boards if b.chip == "esp32c6")
+    chip_order = ["esp32s3", "esp32", "esp32c3", "esp32c6", "esp32s2", "esp32p4"]
+    chip_filter_btns = [f'<button class="filter-btn active" type="button" data-filter="all">All ({len(boards)})</button>']
+    for chip_key in chip_order:
+        cnt = sum(1 for b in boards if b.chip == chip_key)
+        if cnt > 0:
+            label = CHIP_FAMILY_MAP.get(chip_key, chip_key.upper())
+            chip_filter_btns.append(
+                f'<button class="filter-btn" type="button" data-filter="{chip_key}">{html.escape(label)} ({cnt})</button>'
+            )
 
     head = render_head(
         "PylotOS — Modular ESP32 MicroPython OS & Dual-OTA Kernel",
@@ -603,7 +621,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
         </div>
         <div class="hero-stats">
           <span class="stat-pill"><strong>{len(boards)}</strong> CI-Verified Boards</span>
-          <span class="stat-pill"><strong>ESP32 / S3 / C6</strong> Architectures</span>
+          <span class="stat-pill"><strong>ESP32 / S3 / C3 / C6</strong> Architectures</span>
           <span class="stat-pill"><strong>1-Click</strong> Browser WebSerial</span>
         </div>
       </div>
@@ -673,10 +691,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
       </div>
 
       <div class="filter-bar" role="group" aria-label="Filter boards by chip family">
-        <button class="filter-btn active" type="button" data-filter="all">All ({len(boards)})</button>
-        <button class="filter-btn" type="button" data-filter="esp32s3">ESP32-S3 ({s3_count})</button>
-        <button class="filter-btn" type="button" data-filter="esp32">ESP32 ({esp32_count})</button>
-        <button class="filter-btn" type="button" data-filter="esp32c6">ESP32-C6 RISC-V ({c6_count})</button>
+        {"".join(chip_filter_btns)}
       </div>
 
       <div class="table-wrap">
@@ -684,6 +699,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
           <thead>
             <tr>
               <th>Board ID</th>
+              <th>Brand</th>
               <th>Hardware Name</th>
               <th>SoC</th>
               <th>Flash / PSRAM</th>
@@ -832,6 +848,8 @@ def write_web_flasher(
         entry = {
             "board_id": board.board_id,
             "name": board.name,
+            "vendor": board.vendor,
+            "category": board.category,
             "chip": board.chip,
             "chip_family": board.chip_family,
             "flash_mib": board.flash_mib,
@@ -861,12 +879,19 @@ def write_web_flasher(
         status_cls = "status-dot" if fw is not None else "status-dot offline"
         status_txt = "Ready" if fw is not None else "CI Only"
         ref_badge = '<span class="ref-badge">Ref</span>' if board.is_reference else ""
+        search_blob = f"{board.board_id} {board.name} {board.vendor} {board.chip} {board.chip_family}".lower()
 
         board_cards_html.append(
             f'<button type="button" class="board-card{selected_cls}" '
-            f'data-board="{html.escape(board.board_id)}" data-chip="{html.escape(board.chip)}">'
+            f'data-board="{html.escape(board.board_id)}" '
+            f'data-chip="{html.escape(board.chip)}" '
+            f'data-vendor="{html.escape(board.vendor)}" '
+            f'data-search="{html.escape(search_blob)}">'
             f'<div class="board-card-top">'
+            f'<div class="board-card-tags">'
+            f'<span class="vendor-tag">{html.escape(board.vendor)}</span>'
             f'<span class="chip-tag {chip_cls}">{html.escape(board.chip_family)}</span>'
+            f"</div>"
             f'<span class="{status_cls}">{status_txt}</span>'
             f"</div>"
             f'<div class="board-card-title">{html.escape(board.name)}{ref_badge}</div>'
@@ -887,9 +912,34 @@ def write_web_flasher(
         encoding="utf-8",
     )
 
-    s3_count = sum(1 for b in boards if b.chip == "esp32s3")
-    esp32_count = sum(1 for b in boards if b.chip == "esp32")
-    c6_count = sum(1 for b in boards if b.chip == "esp32c6")
+    vendor_counts: dict[str, int] = {}
+    for b in boards:
+        vendor_counts[b.vendor] = vendor_counts.get(b.vendor, 0) + 1
+    vendor_order = sorted(
+        vendor_counts.keys(),
+        key=lambda v: (0 if v == "M5Stack" else (1 if v == "Generic" else 2), v),
+    )
+    vendor_filter_btns = [
+        f'<button class="filter-btn active" type="button" data-vendor-filter="all">All Brands ({len(boards)})</button>'
+    ]
+    for vendor_name in vendor_order:
+        vendor_filter_btns.append(
+            f'<button class="filter-btn" type="button" data-vendor-filter="{html.escape(vendor_name)}">'
+            f"{html.escape(vendor_name)} ({vendor_counts[vendor_name]})</button>"
+        )
+
+    chip_order = ["esp32s3", "esp32", "esp32c3", "esp32c6", "esp32s2", "esp32p4"]
+    soc_filter_btns = [
+        '<button class="filter-btn active" type="button" data-chip-filter="all">All SoCs</button>'
+    ]
+    for chip_key in chip_order:
+        cnt = sum(1 for b in boards if b.chip == chip_key)
+        if cnt > 0:
+            label = CHIP_FAMILY_MAP.get(chip_key, chip_key.upper())
+            soc_filter_btns.append(
+                f'<button class="filter-btn" type="button" data-chip-filter="{chip_key}">'
+                f"{html.escape(label)} ({cnt})</button>"
+            )
 
     default_entry = catalog_entries[0]
     default_manifest_attr = (
@@ -907,7 +957,7 @@ def write_web_flasher(
     )
     head = render_head(
         "PylotOS Web Flasher — 1-Click USB Installer for ESP32 & M5Stack",
-        "Flash PylotOS directly from Chrome or Edge over USB-C onto 12 M5Stack ESP32, ESP32-S3, and ESP32-C6 boards with built-in MicroPython REPL console.",
+        "Flash PylotOS directly from Chrome or Edge over USB-C onto Generic ESP32 / S3 / C3 / C6 and M5Stack boards with Wi-Fi pre-configuration and live USB display streaming.",
         "../",
         extra_head=esp_script,
     )
@@ -942,11 +992,14 @@ def write_web_flasher(
   <section class="container">
     <div class="flasher-layout">
       <div>
-        <div class="filter-bar" role="group" aria-label="Filter flasher boards by SoC">
-          <button class="filter-btn active" type="button" data-filter="all">All ({len(boards)})</button>
-          <button class="filter-btn" type="button" data-filter="esp32s3">ESP32-S3 ({s3_count})</button>
-          <button class="filter-btn" type="button" data-filter="esp32">ESP32 ({esp32_count})</button>
-          <button class="filter-btn" type="button" data-filter="esp32c6">ESP32-C6 ({c6_count})</button>
+        <div class="flasher-filters">
+          <input id="board-search" class="board-search-input" type="search" autocomplete="off" placeholder="Search boards by brand, name, or SoC (e.g. Generic, Cardputer, C3, Core2)...">
+          <div class="filter-bar" id="vendor-filter-bar" role="group" aria-label="Filter flasher boards by brand">
+            {"".join(vendor_filter_btns)}
+          </div>
+          <div class="filter-bar" id="soc-filter-bar" role="group" aria-label="Filter flasher boards by SoC">
+            {"".join(soc_filter_btns)}
+          </div>
         </div>
 
         <div class="board-picker-grid" id="board-picker">
@@ -955,7 +1008,7 @@ def write_web_flasher(
       </div>
 
       <aside class="flash-station" aria-live="polite">
-        <span class="eyebrow" id="sel-chip-badge">{html.escape(str(default_entry["chip_family"]))}</span>
+        <span class="eyebrow" id="sel-chip-badge">{html.escape(str(default_entry["vendor"]))} &middot; {html.escape(str(default_entry["chip_family"]))}</span>
         <h2 id="sel-name">{html.escape(str(default_entry["name"]))}</h2>
         <div class="board-card-meta" id="sel-board-id"><code>{html.escape(str(default_entry["board_id"]))}</code></div>
 
@@ -1315,11 +1368,14 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   const catalog = {catalog_json_safe};
   const byId = Object.fromEntries(catalog.map((b) => [b.board_id, b]));
   const cards = document.querySelectorAll('.board-card');
-  const filterBtns = document.querySelectorAll('#board-picker, .flasher-layout .filter-btn');
-  const socFilterBtns = document.querySelectorAll('.flasher-layout .filter-btn');
+  const vendorFilterBtns = document.querySelectorAll('#vendor-filter-bar .filter-btn');
+  const socFilterBtns = document.querySelectorAll('#soc-filter-bar .filter-btn');
+  const boardSearchInput = document.getElementById('board-search');
   const installBtn = document.getElementById('install-btn');
   const notStaged = document.getElementById('not-staged-msg');
 
+  let activeVendorFilter = 'all';
+  let activeChipFilter = 'all';
   let activeEntry = catalog[0];
   let activeBlobUrls = [];
   let customSettingsActive = false;
@@ -1527,7 +1583,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       card.classList.toggle('selected', card.dataset.board === entry.board_id);
     }});
 
-    document.getElementById('sel-chip-badge').textContent = entry.chip_family;
+    document.getElementById('sel-chip-badge').textContent = entry.vendor + ' · ' + entry.chip_family;
     document.getElementById('sel-name').textContent = entry.name;
     document.getElementById('sel-board-id').innerHTML = '<code>' + entry.board_id + '</code>';
     document.getElementById('sel-version').textContent = entry.version;
@@ -1582,16 +1638,37 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     card.addEventListener('click', () => selectBoard(card.dataset.board, true));
   }});
 
+  function applyBoardFilters() {{
+    const q = (boardSearchInput ? boardSearchInput.value : '').trim().toLowerCase();
+    cards.forEach((card) => {{
+      const okVendor = (activeVendorFilter === 'all' || card.dataset.vendor === activeVendorFilter);
+      const okChip = (activeChipFilter === 'all' || card.dataset.chip === activeChipFilter);
+      const okSearch = (!q || (card.dataset.search || '').includes(q));
+      card.style.display = (okVendor && okChip && okSearch) ? '' : 'none';
+    }});
+  }}
+
+  vendorFilterBtns.forEach((btn) => {{
+    btn.addEventListener('click', () => {{
+      vendorFilterBtns.forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      activeVendorFilter = btn.dataset.vendorFilter || 'all';
+      applyBoardFilters();
+    }});
+  }});
+
   socFilterBtns.forEach((btn) => {{
     btn.addEventListener('click', () => {{
       socFilterBtns.forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
-      const chip = btn.dataset.filter;
-      cards.forEach((card) => {{
-        card.style.display = (chip === 'all' || card.dataset.chip === chip) ? '' : 'none';
-      }});
+      activeChipFilter = btn.dataset.chipFilter || 'all';
+      applyBoardFilters();
     }});
   }});
+
+  if (boardSearchInput) {{
+    boardSearchInput.addEventListener('input', applyBoardFilters);
+  }}
 
   // --- Built-In WebSerial USB TTY Console & Live LCD Mirror (USB + WLAN) ---
   let ttyPort = null;

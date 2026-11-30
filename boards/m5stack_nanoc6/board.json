@@ -1,6 +1,8 @@
 {
   "board_id": "m5stack_nanoc6",
   "board_name": "M5Stack NanoC6",
+  "vendor": "M5Stack",
+  "category": "headless",
   "chip": "esp32c6",
   "flash_mb": 4,
   "psram_mb": 0,
