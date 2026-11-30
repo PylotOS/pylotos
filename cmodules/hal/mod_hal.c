@@ -309,13 +309,18 @@ static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_describe_obj, hal_py_describe);
 
 static mp_obj_t hal_py_display_info(void) {
     const hal_board_desc_t *desc = hal_board_get_desc();
-    mp_obj_t d = mp_obj_new_dict(4);
+    mp_obj_t d = mp_obj_new_dict(6);
     bool present = (desc->display != NULL);
     const char *ctrl = present ? desc->display->name : "NONE";
+    const char *color_mode = !present ? "none" : (strcmp(ctrl, "SSD1306") == 0 ? "mono" : "rgb565");
+    const char *shape = (present && strcmp(ctrl, "GC9A01") == 0) ? "round" : "rect";
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(present));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_controller), mp_obj_new_str(ctrl, strlen(ctrl)));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_width), MP_OBJ_NEW_SMALL_INT(desc->display_width));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_height), MP_OBJ_NEW_SMALL_INT(desc->display_height));
+    mp_obj_dict_store(d, mp_obj_new_str("color_mode", 10),
+        mp_obj_new_str(color_mode, strlen(color_mode)));
+    mp_obj_dict_store(d, mp_obj_new_str("shape", 5), mp_obj_new_str(shape, strlen(shape)));
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_display_info_obj, hal_py_display_info);
@@ -747,6 +752,20 @@ static mp_obj_t hal_py_input_matrix(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_input_matrix_obj, hal_py_input_matrix);
 
+static mp_obj_t hal_py_input_info(void) {
+    hal_input_caps_t caps;
+    hal_input_get_caps(&caps);
+    mp_obj_t d = mp_obj_new_dict(6);
+    mp_obj_dict_store(d, mp_obj_new_str("keyboard", 8), mp_obj_new_bool(caps.keyboard));
+    mp_obj_dict_store(d, mp_obj_new_str("touch", 5), mp_obj_new_bool(caps.touch));
+    mp_obj_dict_store(d, mp_obj_new_str("encoder", 7), mp_obj_new_bool(caps.encoder));
+    mp_obj_dict_store(d, mp_obj_new_str("trackball", 9), mp_obj_new_bool(caps.trackball));
+    mp_obj_dict_store(d, mp_obj_new_str("buttons", 7), MP_OBJ_NEW_SMALL_INT(caps.buttons));
+    mp_obj_dict_store(d, mp_obj_new_str("single_btn", 10), mp_obj_new_bool(caps.single_btn));
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_input_info_obj, hal_py_input_info);
+
 static mp_obj_t hal_py_boot_btn_pressed(void) {
     return mp_obj_new_bool(hal_input_is_boot_btn_pressed());
 }
@@ -864,6 +883,7 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_i2c_readfrom_mem),  MP_ROM_PTR(&hal_py_i2c_readfrom_mem_obj) },
     { MP_ROM_QSTR(MP_QSTR_input_poll),        MP_ROM_PTR(&hal_py_input_poll_obj) },
     { MP_ROM_QSTR(MP_QSTR_input_matrix),      MP_ROM_PTR(&hal_py_input_matrix_obj) },
+    { MP_ROM_QSTR(MP_QSTR_input_info),        MP_ROM_PTR(&hal_py_input_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_boot_btn_pressed),  MP_ROM_PTR(&hal_py_boot_btn_pressed_obj) },
     { MP_ROM_QSTR(MP_QSTR_beep),              MP_ROM_PTR(&hal_py_beep_obj) },
     { MP_ROM_QSTR(MP_QSTR_nvs_get_str),       MP_ROM_PTR(&hal_py_nvs_get_str_obj) },

@@ -108,13 +108,19 @@ static uint64_t s_matrix_bits = 0;
 static uint8_t s_modifiers = 0; /* bit0=Shift, bit1=Ctrl, bit2=Alt, bit3=Fn, bit4=Opt */
 static bool s_caps_lock = false;
 
-/* Button debounce & long-press state */
+/* Button debounce, long-press, and 1-button multi-click state */
 static bool s_btn_prev[3] = { false, false, false };
 static int64_t s_btn_down_us[3] = { 0, 0, 0 };
 static bool s_btn_long_fired[3] = { false, false, false };
+static uint8_t s_sbtn_clicks = 0;
+static int64_t s_sbtn_last_up_us = 0;
 
-/* Touch state */
+/* Touch state (tap, drag >= 4 px, swipe >= 24 px) */
 static bool s_touch_down = false;
+static int16_t s_touch_start_x = 0;
+static int16_t s_touch_start_y = 0;
+static int16_t s_touch_last_x = 0;
+static int16_t s_touch_last_y = 0;
 
 /* Rotary encoder previous AB state */
 static uint8_t s_enc_prev = 0x03;
@@ -329,6 +335,17 @@ static void poll_gpio_buttons(void) {
     int64_t now_us = esp_timer_get_time();
     const uint16_t btn_codes[3] = { HAL_KEY_ENTER, HAL_KEY_DOWN, HAL_KEY_UP };
 
+    /* Flush pending 1-button multi-click once 240 ms double-click window expires */
+    if (s_cfg.single_btn_nav && s_sbtn_clicks > 0 && !s_btn_prev[0] &&
+        (now_us - s_sbtn_last_up_us) > 240000) {
+        uint16_t code = (s_sbtn_clicks >= 3) ? HAL_KEY_HOME
+                      : (s_sbtn_clicks == 2) ? HAL_KEY_ESC
+                                             : HAL_KEY_DOWN;
+        s_sbtn_clicks = 0;
+        hal_input_event_t evt = { .type = HAL_EVT_KEY_DOWN, .code = code, .x = 0 };
+        push_event(&evt);
+    }
+
     for (int i = 0; i < 3; ++i) {
         int pin = s_cfg.btn_gpios[i];
         if (pin < 0) {
@@ -339,8 +356,12 @@ static void poll_gpio_buttons(void) {
             s_btn_down_us[i] = now_us;
             s_btn_long_fired[i] = false;
         } else if (down && s_btn_prev[i] && !s_btn_long_fired[i]) {
-            if ((now_us - s_btn_down_us[i]) > 600000) { /* 600 ms long press -> ENTER (1-btn) or ESC */
+            int64_t hold_thresh = s_cfg.single_btn_nav ? 550000 : 600000;
+            if ((now_us - s_btn_down_us[i]) > hold_thresh) {
                 s_btn_long_fired[i] = true;
+                if (s_cfg.single_btn_nav && i == 0) {
+                    s_sbtn_clicks = 0;
+                }
                 hal_input_event_t evt = {
                     .type = HAL_EVT_KEY_DOWN,
                     .code = s_cfg.single_btn_nav ? HAL_KEY_ENTER : HAL_KEY_ESC,
@@ -350,12 +371,24 @@ static void poll_gpio_buttons(void) {
             }
         } else if (!down && s_btn_prev[i]) {
             if (!s_btn_long_fired[i] && (now_us - s_btn_down_us[i]) > 25000) {
-                hal_input_event_t evt = {
-                    .type = HAL_EVT_KEY_DOWN,
-                    .code = s_cfg.single_btn_nav ? HAL_KEY_DOWN : btn_codes[i],
-                    .x = (int16_t)i,
-                };
-                push_event(&evt);
+                if (s_cfg.single_btn_nav && i == 0) {
+                    s_sbtn_clicks++;
+                    s_sbtn_last_up_us = now_us;
+                    if (s_sbtn_clicks >= 3) {
+                        s_sbtn_clicks = 0;
+                        hal_input_event_t evt = {
+                            .type = HAL_EVT_KEY_DOWN, .code = HAL_KEY_HOME, .x = 0
+                        };
+                        push_event(&evt);
+                    }
+                } else {
+                    hal_input_event_t evt = {
+                        .type = HAL_EVT_KEY_DOWN,
+                        .code = btn_codes[i],
+                        .x = (int16_t)i,
+                    };
+                    push_event(&evt);
+                }
             }
         }
         s_btn_prev[i] = down;
@@ -457,18 +490,66 @@ static uint16_t xpt2046_xfer12(uint8_t cmd) {
     return (uint16_t)((val >> 3) & 0x0FFFu);
 }
 
+static void touch_emit_point(int16_t tx, int16_t ty) {
+    if (!s_touch_down) {
+        s_touch_down = true;
+        s_touch_start_x = tx;
+        s_touch_start_y = ty;
+        s_touch_last_x = tx;
+        s_touch_last_y = ty;
+        hal_input_event_t tevt = {
+            .type = HAL_EVT_TOUCH, .code = HAL_KEY_ENTER, .x = tx, .y = ty
+        };
+        push_event(&tevt);
+    } else {
+        int dx = (int)tx - (int)s_touch_last_x;
+        int dy = (int)ty - (int)s_touch_last_y;
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        if (dx >= 4 || dy >= 4) {
+            s_touch_last_x = tx;
+            s_touch_last_y = ty;
+            hal_input_event_t mevt = {
+                .type = HAL_EVT_TOUCH_MOVE, .code = HAL_KEY_NONE, .x = tx, .y = ty
+            };
+            push_event(&mevt);
+        }
+    }
+}
+
+static void touch_emit_release(void) {
+    if (!s_touch_down) {
+        return;
+    }
+    s_touch_down = false;
+    int dx = (int)s_touch_last_x - (int)s_touch_start_x;
+    int dy = (int)s_touch_last_y - (int)s_touch_start_y;
+    int adx = (dx < 0) ? -dx : dx;
+    int ady = (dy < 0) ? -dy : dy;
+    uint16_t swipe = HAL_KEY_NONE;
+    if (adx >= 24 && adx >= ady) {
+        swipe = (dx > 0) ? HAL_KEY_RIGHT : HAL_KEY_LEFT;
+    } else if (ady >= 24) {
+        swipe = (dy > 0) ? HAL_KEY_DOWN : HAL_KEY_UP;
+    }
+    hal_input_event_t uevt = {
+        .type = HAL_EVT_TOUCH_UP, .code = swipe, .x = s_touch_last_x, .y = s_touch_last_y
+    };
+    push_event(&uevt);
+}
+
 static void poll_touch_xpt2046(void) {
     if (s_cfg.xpt_cs_gpio < 0 || s_cfg.xpt_sclk_gpio < 0 ||
         s_cfg.xpt_mosi_gpio < 0 || s_cfg.xpt_miso_gpio < 0) {
         return;
     }
     if (s_cfg.touch_irq_gpio >= 0 && gpio_get_level((gpio_num_t)s_cfg.touch_irq_gpio) != 0) {
-        s_touch_down = false;
+        touch_emit_release();
         return;
     }
     uint16_t z1 = xpt2046_xfer12(0xB1); /* Z1 pressure */
     if (z1 < 120) {
-        s_touch_down = false;
+        touch_emit_release();
         return;
     }
     uint16_t rx = xpt2046_xfer12(0xD0); /* X raw (12-bit) */
@@ -481,13 +562,7 @@ static void poll_touch_xpt2046(void) {
     if (tx >= w) tx = w - 1;
     if (ty < 0) ty = 0;
     if (ty >= h) ty = h - 1;
-    if (!s_touch_down) {
-        s_touch_down = true;
-        hal_input_event_t tevt = {
-            .type = HAL_EVT_TOUCH, .code = HAL_KEY_ENTER, .x = (int16_t)tx, .y = (int16_t)ty
-        };
-        push_event(&tevt);
-    }
+    touch_emit_point((int16_t)tx, (int16_t)ty);
 }
 
 static void poll_touch(void) {
@@ -513,16 +588,10 @@ static void poll_touch(void) {
             if (hal_i2c_read_mem(s_cfg.i2c_port, s_cfg.touch_i2c_addr, 0x8150, 16, pt, 4) == ESP_OK) {
                 int16_t tx = (int16_t)((uint16_t)pt[0] | ((uint16_t)pt[1] << 8));
                 int16_t ty = (int16_t)((uint16_t)pt[2] | ((uint16_t)pt[3] << 8));
-                if (!s_touch_down) {
-                    s_touch_down = true;
-                    hal_input_event_t tevt = {
-                        .type = HAL_EVT_TOUCH, .code = HAL_KEY_ENTER, .x = tx, .y = ty
-                    };
-                    push_event(&tevt);
-                }
+                touch_emit_point(tx, ty);
             }
         } else {
-            s_touch_down = false;
+            touch_emit_release();
         }
         uint8_t clr = 0;
         (void)hal_i2c_write_mem(s_cfg.i2c_port, s_cfg.touch_i2c_addr, 0x814E, 16, &clr, 1);
@@ -538,24 +607,21 @@ static void poll_touch(void) {
     if (pts > 0 && pts <= 2) {
         int16_t tx = (int16_t)(((buf[1] & 0x0F) << 8) | buf[2]);
         int16_t ty = (int16_t)(((buf[3] & 0x0F) << 8) | buf[4]);
-        if (!s_touch_down) {
-            s_touch_down = true;
-            /* M5Stack Core2 capacitive bottom bezel zones (y >= 240) map to UP / ENTER / ESC */
-            if (s_cfg.touch_kind == HAL_TOUCH_FT6336 && ty >= 240) {
+        /* M5Stack Core2 capacitive bottom bezel zones (y >= 240) map to UP / ENTER / ESC */
+        if (s_cfg.touch_kind == HAL_TOUCH_FT6336 && ty >= 240) {
+            if (!s_touch_down) {
+                s_touch_down = true;
                 uint16_t code = (tx < 106) ? HAL_KEY_UP : (tx < 214) ? HAL_KEY_ENTER : HAL_KEY_ESC;
                 hal_input_event_t kevt = {
                     .type = HAL_EVT_KEY_DOWN, .code = code, .x = tx, .y = ty
                 };
                 push_event(&kevt);
-            } else {
-                hal_input_event_t tevt = {
-                    .type = HAL_EVT_TOUCH, .code = HAL_KEY_ENTER, .x = tx, .y = ty
-                };
-                push_event(&tevt);
             }
+        } else {
+            touch_emit_point(tx, ty);
         }
     } else {
-        s_touch_down = false;
+        touch_emit_release();
     }
 }
 
@@ -688,6 +754,30 @@ uint64_t hal_input_get_matrix_state(void) {
         }
     }
     return s_matrix_bits;
+}
+
+void hal_input_get_caps(hal_input_caps_t *out) {
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!s_inited) {
+        return;
+    }
+    out->keyboard = (s_cfg.kbd_kind != HAL_KBD_NONE);
+    out->touch = (s_cfg.touch_kind == HAL_TOUCH_XPT2046)
+                     ? (s_cfg.xpt_cs_gpio >= 0)
+                     : (s_cfg.touch_i2c_addr != 0);
+    out->encoder = (s_cfg.enc_a_gpio >= 0 && s_cfg.enc_b_gpio >= 0);
+    out->trackball = s_cfg.trackball_enabled;
+    uint8_t btns = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (s_cfg.btn_gpios[i] >= 0) {
+            btns++;
+        }
+    }
+    out->buttons = btns;
+    out->single_btn = s_cfg.single_btn_nav;
 }
 
 bool hal_input_is_boot_btn_pressed(void) {
