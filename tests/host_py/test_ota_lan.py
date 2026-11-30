@@ -885,8 +885,145 @@ const ota = require({json.dumps(ota_js)});
   if (typeof ota.fetchDisplayFrame !== "function" || typeof ota.sendDisplayKey !== "function") {{
     throw new Error("Missing WLAN display stream helpers on PylotOTA");
   }}
+  if (typeof ota.execTtyCommand !== "function" || typeof ota.clearTtySession !== "function") {{
+    throw new Error("Missing Wi-Fi TTY helpers on PylotOTA");
+  }}
   console.log("OTA_JS_OK");
 }})().catch((err) => {{ console.error(err); process.exit(1); }});
 """
     proc = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
     assert "OTA_JS_OK" in proc.stdout
+
+
+def test_wifi_tty_exec_readonly_and_auth(tmp_path: Path) -> None:
+    """Verify `POST /api/tty/exec` read-only access, USB-only guards, dev auth, and reboot."""
+    _install_ota_mocks(ota_key="FleetSecret!99")
+    app_store_mod = importlib.import_module("pylot.app_store")
+    app_store_mod.APPS_ROOT = str(tmp_path / "apps")
+    ota_mod = importlib.import_module("pylot.ota")
+    lan_mod = importlib.import_module("pylot.lan_ota")
+
+    async def _scenario() -> None:
+        reboots: list[bool] = []
+        srv = lan_mod.LanOtaServer(
+            shell=None,
+            port=0,
+            ota_manager=ota_mod.ota_mgr,
+            reboot_fn=lambda: reboots.append(True),
+        )
+        await srv.start(host="127.0.0.1", port=0)
+        try:
+            # 1. Read-only commands succeed without X-Pylot-Token and keep ota_key masked
+            for cmd, needle in (
+                ("help", "PylotOS USB TTY Commands"),
+                ("status", "M5Stack Cardputer ADV"),
+                ("config", '"ota_key": "********"'),
+                ("apps list", "/apps"),
+                ("ota status", "running_slot"),
+            ):
+                st, _, raw = await _http_call(
+                    srv.bound_port,
+                    "POST",
+                    "/api/tty/exec",
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps({"cmd": cmd}).encode(),
+                )
+                assert st == 200, f"{cmd} returned {st}: {raw!r}"
+                payload = json.loads(raw)
+                assert payload["ok"] is True
+                assert needle in payload["output"]
+                assert "FleetSecret!99" not in payload["output"]
+
+            # 2. USB-only commands return clear usb_only action without dropping server
+            for cmd in ("repl", "screenshot", "stream on"):
+                st, _, raw = await _http_call(
+                    srv.bound_port,
+                    "POST",
+                    "/api/tty/exec",
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps({"cmd": cmd}).encode(),
+                )
+                assert st == 200
+                payload = json.loads(raw)
+                assert payload["ok"] is False
+                assert payload["action"] == "usb_only"
+
+            # 3. Mutating commands require dev session token (401 + auth_required)
+            for cmd in ("set brightness 70", "apps autostart off", "reboot"):
+                st, _, raw = await _http_call(
+                    srv.bound_port,
+                    "POST",
+                    "/api/tty/exec",
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps({"cmd": cmd}).encode(),
+                )
+                assert st == 401
+                assert json.loads(raw)["auth_required"] is True
+
+            # 4. Acquire 30-min Dev Session token via /api/apps/auth challenge-response
+            _, _, info_raw = await _http_call(srv.bound_port, "GET", "/api/ota/info")
+            nonce = json.loads(info_raw)["nonce"]
+            digest = hashlib.sha256(
+                f"{nonce}:FleetSecret!99:apps-session".encode()
+            ).hexdigest()
+            st_a, _, auth_raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/apps/auth",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps({"nonce": nonce, "auth_digest": digest}).encode(),
+            )
+            assert st_a == 200
+            token = json.loads(auth_raw)["token"]
+
+            # 5. Authenticated mutating command (`set brightness 70`) succeeds
+            st_s, _, set_raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/tty/exec",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Pylot-Token": token,
+                },
+                body=json.dumps({"cmd": "set brightness 70"}).encode(),
+            )
+            assert st_s == 200
+            assert "brightness = 70" in json.loads(set_raw)["output"]
+
+            # 6. `key` blocked while confirmation dialog active
+            srv._confirming = True
+            st_k, _, _ = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/tty/exec",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Pylot-Token": token,
+                },
+                body=json.dumps({"cmd": "key enter"}).encode(),
+            )
+            assert st_k == 403
+            srv._confirming = False
+
+            # 7. Authenticated `reboot` returns 200 + schedules reboot_fn
+            st_r, _, reb_raw = await _http_call(
+                srv.bound_port,
+                "POST",
+                "/api/tty/exec",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Pylot-Token": token,
+                },
+                body=json.dumps({"cmd": "reboot"}).encode(),
+            )
+            assert st_r == 200
+            reb_payload = json.loads(reb_raw)
+            assert reb_payload["ok"] is True
+            assert reb_payload["action"] == "reboot"
+            assert reb_payload["rebooting"] is True
+            await asyncio.sleep(0.5)
+            assert len(reboots) == 1
+        finally:
+            await srv.stop()
+
+    asyncio.run(_scenario())

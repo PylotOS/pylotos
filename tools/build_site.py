@@ -1235,7 +1235,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
             <span class="eyebrow">USB WebSerial &amp; Wi-Fi :8266 &middot; Live Display Stream</span>
             <h2 class="section-title" style="font-size:1.4rem;margin:8px 0 4px;">Live LCD Mirror (USB &amp; Wi-Fi), Screenshots &amp; <code>pylot&gt;</code> TTY</h2>
             <p style="margin:0;font-size:0.88rem;color:var(--pylot-muted);">
-              Mirror your board&rsquo;s LCD live over <strong>Wi-Fi</strong> (click <em>Live</em> in Fleet Manager or pick below) or <strong>USB-C</strong>, capture crisp PNG screenshots, or send remote navigation keys.
+              Mirror your board&rsquo;s LCD and run <code>pylot&gt;</code> shell commands live over <strong>Wi-Fi (<code>:8266</code>)</strong> (click <em>Live</em> in Fleet Manager or pick below) or <strong>USB-C</strong>, capture crisp PNG screenshots, or send remote navigation keys.
             </p>
           </div>
           <div class="tty-controls">
@@ -1288,17 +1288,17 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
               <button type="button" class="filter-btn tty-qbtn" data-cmd="i2c">i2c</button>
               <button type="button" class="filter-btn tty-qbtn" data-cmd="wifi scan">wifi scan</button>
               <button type="button" class="filter-btn tty-qbtn" data-cmd="config">config</button>
-              <button type="button" class="filter-btn tty-qbtn" data-cmd="repl">repl (&gt;&gt;&gt;)</button>
+              <button type="button" class="filter-btn tty-qbtn" id="tty-repl-btn" data-cmd="repl">repl (&gt;&gt;&gt;)</button>
               <button type="button" class="filter-btn" id="tty-ctrlc-btn">Ctrl+C</button>
               <button type="button" class="filter-btn" id="tty-clear-btn">Clear</button>
             </div>
 
-            <pre class="tty-screen" id="tty-screen">Disconnected. Click "Connect USB TTY" above after flashing &amp; rebooting your PylotOS board.
+            <pre class="tty-screen" id="tty-screen">Disconnected. Connect USB TTY above, or select a discovered Wi-Fi board on the left (or click "Live" in Fleet Manager).
 </pre>
 
             <form class="tty-input-row" id="tty-form">
-              <span class="tty-prompt-lbl">USB &gt;</span>
-              <input id="tty-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type a pylot> command (e.g. screenshot, stream on, status, wifi scan, repl) and press Enter...">
+              <span class="tty-prompt-lbl offline" id="tty-prompt-lbl">OFFLINE &gt;</span>
+              <input id="tty-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type a pylot> command (e.g. status, mem, i2c, wifi scan, apps list, set brightness 80) and press Enter...">
               <button type="submit" class="btn btn-gold btn-sm">Send</button>
             </form>
           </div>
@@ -1615,11 +1615,18 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   let wlanPollAbort = null;
   let wlanFrameSeq = null;
   let wlanErrCount = 0;
+  let lastWlanTtyKey = '';
+  const ttyHistory = [];
+  let ttyHistIdx = -1;
+  let ttyBusy = false;
 
   const ttyScreen = document.getElementById('tty-screen');
   const ttyConnectBtn = document.getElementById('tty-connect-btn');
   const ttyDisconnectBtn = document.getElementById('tty-disconnect-btn');
   const ttyInput = document.getElementById('tty-input');
+  const ttyPromptLbl = document.getElementById('tty-prompt-lbl');
+  const ttyReplBtn = document.getElementById('tty-repl-btn');
+  const ttyCtrlcBtn = document.getElementById('tty-ctrlc-btn');
   const lcdCanvas = document.getElementById('lcd-canvas');
   const lcdCtx = lcdCanvas ? lcdCanvas.getContext('2d') : null;
   const lcdBezel = document.getElementById('lcd-bezel');
@@ -1781,10 +1788,120 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
 
   async function sendTtyRaw(str) {{
     if (!ttyWriter) {{
-      appendTty('\\n[Not connected — click Connect USB TTY first]\\n');
+      appendTty('\\n[Not connected — click Connect USB TTY above or select a Wi-Fi board on the left]\\n');
       return;
     }}
     await ttyWriter.write(new TextEncoder().encode(str));
+  }}
+
+  function getActiveTtyMode() {{
+    if (lcdSource === 'wlan' && activeWlanKey && fleetMap.has(activeWlanKey)) {{
+      return {{ mode: 'wlan', dev: fleetMap.get(activeWlanKey) }};
+    }}
+    if (ttyWriter) {{
+      return {{ mode: 'usb', dev: null }};
+    }}
+    return {{ mode: 'none', dev: null }};
+  }}
+
+  function updateTtyModeUi() {{
+    const active = getActiveTtyMode();
+    if (ttyPromptLbl) {{
+      ttyPromptLbl.classList.remove('wlan', 'offline');
+      if (active.mode === 'wlan') {{
+        const lbl = active.dev.hostname || active.dev.ip || active.dev._host || 'WLAN';
+        ttyPromptLbl.textContent = 'WIFI (' + lbl + ') >';
+        ttyPromptLbl.classList.add('wlan');
+      }} else if (active.mode === 'usb') {{
+        ttyPromptLbl.textContent = 'USB >';
+      }} else {{
+        ttyPromptLbl.textContent = 'OFFLINE >';
+        ttyPromptLbl.classList.add('offline');
+      }}
+    }}
+    const isWlan = active.mode === 'wlan';
+    if (ttyReplBtn) {{
+      ttyReplBtn.disabled = isWlan;
+      ttyReplBtn.title = isWlan
+        ? 'Raw >>> REPL stops the Wi-Fi event loop and requires USB Serial'
+        : 'Enter interactive MicroPython >>> REPL';
+    }}
+    if (ttyCtrlcBtn) {{
+      ttyCtrlcBtn.disabled = isWlan;
+      ttyCtrlcBtn.title = isWlan
+        ? 'Ctrl+C interrupts the event loop and requires USB Serial'
+        : 'Send Ctrl+C to drop to >>> REPL';
+    }}
+  }}
+
+  async function runTtyCommand(rawCmd) {{
+    const active = getActiveTtyMode();
+    const cmd = String(rawCmd || '').trim();
+    if (cmd) {{
+      if (ttyHistory.length === 0 || ttyHistory[ttyHistory.length - 1] !== cmd) {{
+        ttyHistory.push(cmd);
+        if (ttyHistory.length > 50) ttyHistory.shift();
+      }}
+      ttyHistIdx = -1;
+    }}
+    if (active.mode === 'usb') {{
+      await sendTtyRaw(cmd + '\\r\\n');
+      return;
+    }}
+    if (active.mode === 'none') {{
+      appendTty('\\n[Not connected — click Connect USB TTY above or select a Wi-Fi board on the left]\\n');
+      return;
+    }}
+    if (!cmd) return;
+    if (ttyBusy) {{
+      appendTty('\\n[Previous Wi-Fi command still running — please wait]\\n');
+      return;
+    }}
+    const dev = active.dev;
+    const devLabel = dev.hostname || dev.ip || dev._host || 'WLAN';
+    const host = dev._host || dev.ip || dev._query_host || '';
+    const port = dev._port || 8266;
+    const hasDisplay = !(dev.display && dev.display.present === false);
+    const keyEl = document.getElementById('ota-fleet-key');
+    const otaKey = (keyEl && keyEl.value.trim()) || '';
+
+    ttyBusy = true;
+    appendTty('\\nWIFI (' + devLabel + ')> ' + cmd + '\\n');
+    try {{
+      if (!window.PylotOTA || typeof window.PylotOTA.execTtyCommand !== 'function') {{
+        throw new Error('PylotOTA.execTtyCommand unavailable');
+      }}
+      const res = await window.PylotOTA.execTtyCommand(dev, cmd, {{
+        otaKey,
+        onState: (_st, msg) => appendTty('[' + msg + ']\\n'),
+      }});
+      const outText = res && res.output ? String(res.output) : '';
+      if (outText) {{
+        appendTty(outText.endsWith('\\n') ? outText : outText + '\\n');
+      }} else if (res && res.ok) {{
+        appendTty('[OK]\\n');
+      }}
+      const lower = cmd.toLowerCase();
+      if (hasDisplay && !lcdStreamActive && (lower === 'splash' || lower.startsWith('key '))) {{
+        fetchWlanFrameOnce(dev, true).catch(() => {{}});
+      }}
+      if (res && res.rebooting) {{
+        appendTty('[Device rebooting... waiting for reconnect]\\n');
+        window.PylotOTA.clearTtySession(dev);
+        try {{
+          const updated = await window.PylotOTA.waitForReboot(host, port, null, 38000);
+          upsertDevice(updated);
+          updateTtyModeUi();
+          appendTty('[Back online: v' + (updated.version || '?') + ' (' + (updated.ip || host) + ')]\\n');
+        }} catch (rebErr) {{
+          appendTty('[Reboot wait: ' + rebErr.message + ']\\n');
+        }}
+      }}
+    }} catch (err) {{
+      appendTty('[Wi-Fi TTY error: ' + (err.message || err) + ']\\n');
+    }} finally {{
+      ttyBusy = false;
+    }}
   }}
 
   function stopWlanStream() {{
@@ -1881,27 +1998,45 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     frameTimestamps = [];
     if (lcdWlanSelect) lcdWlanSelect.value = activeWlanKey;
     const devLabel = dev.hostname || dev.ip || dev._host || 'Device';
-    lcdStreamActive = Boolean(autoStream);
-    setLcdControlsReady(true, 'Wi-Fi · ' + devLabel);
-    if (lcdStreamActive) {{
-      if (lcdStreamBtn) {{
-        lcdStreamBtn.textContent = 'Stop Stream';
-        lcdStreamBtn.classList.add('btn-live-on');
-      }}
+    const hasDisplay = !(dev.display && dev.display.present === false);
+    if (!hasDisplay) {{
+      lcdStreamActive = false;
+      setLcdControlsReady(false, 'Wi-Fi · ' + devLabel + ' (no LCD)');
       if (lcdBadge) {{
-        lcdBadge.textContent = 'WIFI · CONNECTING';
-        lcdBadge.className = 'lcd-badge live';
+        lcdBadge.textContent = 'WIFI · TTY ONLY';
+        lcdBadge.className = 'lcd-badge snap';
       }}
-      wlanPollLoop();
     }} else {{
-      try {{
-        await fetchWlanFrameOnce(dev, true);
-      }} catch (err) {{
+      lcdStreamActive = Boolean(autoStream);
+      setLcdControlsReady(true, 'Wi-Fi · ' + devLabel);
+      if (lcdStreamActive) {{
+        if (lcdStreamBtn) {{
+          lcdStreamBtn.textContent = 'Stop Stream';
+          lcdStreamBtn.classList.add('btn-live-on');
+        }}
         if (lcdBadge) {{
-          lcdBadge.textContent = 'ERR: ' + (err.message || 'Fetch failed').slice(0, 18);
-          lcdBadge.className = 'lcd-badge';
+          lcdBadge.textContent = 'WIFI · CONNECTING';
+          lcdBadge.className = 'lcd-badge live';
+        }}
+        wlanPollLoop();
+      }} else {{
+        try {{
+          await fetchWlanFrameOnce(dev, true);
+        }} catch (err) {{
+          if (lcdBadge) {{
+            lcdBadge.textContent = 'ERR: ' + (err.message || 'Fetch failed').slice(0, 18);
+            lcdBadge.className = 'lcd-badge';
+          }}
         }}
       }}
+    }}
+    updateTtyModeUi();
+    if (activeWlanKey !== lastWlanTtyKey) {{
+      lastWlanTtyKey = activeWlanKey;
+      appendTty(
+        '\\n[Wi-Fi TTY connected to ' + devLabel + ' (' + (dev.ip || dev._host || '?') + ') — type any pylot> command or click a quick button]\\n'
+      );
+      runTtyCommand('status').catch(() => {{}});
     }}
   }}
 
@@ -1910,6 +2045,8 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       const val = lcdWlanSelect.value;
       if (val === 'usb') {{
         stopWlanStream();
+        activeWlanKey = '';
+        lastWlanTtyKey = '';
         if (ttyWriter) {{
           lcdSource = 'usb';
           setLcdControlsReady(true, 'Live USB Display');
@@ -1917,6 +2054,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           lcdSource = 'none';
           setLcdControlsReady(false, 'Live Display');
         }}
+        updateTtyModeUi();
         return;
       }}
       const dev = fleetMap.get(val);
@@ -1938,11 +2076,14 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       ttyWriter = ttyPort.writable.getWriter();
       streamSplitter.reset();
       stopWlanStream();
+      activeWlanKey = '';
+      lastWlanTtyKey = '';
       lcdSource = 'usb';
       if (lcdWlanSelect) lcdWlanSelect.value = 'usb';
       ttyConnectBtn.disabled = true;
       ttyDisconnectBtn.disabled = false;
       setLcdControlsReady(true, 'Live USB Display');
+      updateTtyModeUi();
       ttyScreen.textContent = '[Connected at 115200 baud — requesting PylotOS status...]\\n';
       await sendTtyRaw('\\r\\nstatus\\r\\n');
       const decoder = new TextDecoder();
@@ -1967,6 +2108,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         lcdSource = 'none';
         setLcdControlsReady(false, 'Live Display');
       }}
+      updateTtyModeUi();
     }}
   }});
 
@@ -1985,6 +2127,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       lcdSource = 'none';
       setLcdControlsReady(false, 'Live Display');
     }}
+    updateTtyModeUi();
     appendTty('\\n[Disconnected]\\n');
   }});
 
@@ -2078,16 +2221,45 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     ev.preventDefault();
     const cmd = ttyInput.value;
     ttyInput.value = '';
-    await sendTtyRaw(cmd + '\\r\\n');
+    await runTtyCommand(cmd);
+  }});
+
+  ttyInput.addEventListener('keydown', (ev) => {{
+    if (ev.key === 'ArrowUp') {{
+      if (ttyHistory.length === 0) return;
+      ev.preventDefault();
+      if (ttyHistIdx < 0) ttyHistIdx = ttyHistory.length - 1;
+      else if (ttyHistIdx > 0) ttyHistIdx--;
+      ttyInput.value = ttyHistory[ttyHistIdx];
+    }} else if (ev.key === 'ArrowDown') {{
+      if (ttyHistIdx < 0) return;
+      ev.preventDefault();
+      if (ttyHistIdx < ttyHistory.length - 1) {{
+        ttyHistIdx++;
+        ttyInput.value = ttyHistory[ttyHistIdx];
+      }} else {{
+        ttyHistIdx = -1;
+        ttyInput.value = '';
+      }}
+    }}
   }});
 
   document.querySelectorAll('.tty-qbtn').forEach((btn) => {{
-    btn.addEventListener('click', () => sendTtyRaw(btn.dataset.cmd + '\\r\\n'));
+    btn.addEventListener('click', () => runTtyCommand(btn.dataset.cmd));
   }});
-  document.getElementById('tty-ctrlc-btn').addEventListener('click', () => sendTtyRaw('\\x03'));
+  if (ttyCtrlcBtn) {{
+    ttyCtrlcBtn.addEventListener('click', () => {{
+      if (getActiveTtyMode().mode === 'wlan') {{
+        appendTty('\\n[Ctrl+C / raw >>> REPL requires USB Serial]\\n');
+        return;
+      }}
+      sendTtyRaw('\\x03');
+    }});
+  }}
   document.getElementById('tty-clear-btn').addEventListener('click', () => {{
     ttyScreen.textContent = '';
   }});
+  updateTtyModeUi();
 
   const hadSavedProv = restoreProvisioningLocal();
   let savedBoard = null;
@@ -2291,10 +2463,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     const prev = lcdWlanSelect.value;
     lcdWlanSelect.innerHTML = '<option value="usb">USB Serial (Connect USB TTY above)</option>';
     fleetMap.forEach((dev, key) => {{
-      if (dev.display && dev.display.present === false) return;
       const opt = document.createElement('option');
       opt.value = key;
-      opt.textContent = 'Wi-Fi · ' + (dev.hostname || dev.board_id) + ' (' + (dev.ip || dev._host || '?') + ')';
+      const noLcd = (dev.display && dev.display.present === false) ? ' (no LCD)' : '';
+      opt.textContent = 'Wi-Fi · ' + (dev.hostname || dev.board_id) + ' (' + (dev.ip || dev._host || '?') + ')' + noLcd;
       lcdWlanSelect.appendChild(opt);
     }});
     if (activeWlanKey && fleetMap.has(activeWlanKey) && lcdSource === 'wlan') {{
@@ -2407,7 +2579,8 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         '<td><div style="display:flex;gap:6px;flex-wrap:nowrap;">' +
         '<a class="btn btn-secondary btn-sm" href="../apps/index.html?device=' + encodeURIComponent(dev._host || dev.ip || dev._query_host || '') + '">Apps</a>' +
         '<button type="button" class="btn btn-secondary btn-sm ota-live-btn" data-dev="' + key + '"' +
-        ((dev._busy || (dev.display && dev.display.present === false)) ? ' disabled' : '') + '>Live</button>' +
+        (dev._busy ? ' disabled' : '') + '>' +
+        ((dev.display && dev.display.present === false) ? 'TTY' : 'Live') + '</button>' +
         '<button type="button" class="btn btn-secondary btn-sm ota-beep-btn" data-dev="' + key + '"' + (dev._busy ? ' disabled' : '') + '>Beep</button>' +
         '<button type="button" class="btn btn-primary btn-sm ota-up-btn" data-dev="' + key + '"' + (dev._busy || !tgt.ready ? ' disabled' : '') + '>Update</button>' +
         '</div></td>' +

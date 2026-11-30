@@ -1114,6 +1114,11 @@ esp-web-install-button {
   margin-bottom: 12px;
 }
 
+.tty-quickbar .filter-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .tty-screen {
   margin: 0 0 12px;
   height: 260px;
@@ -1141,6 +1146,15 @@ esp-web-install-button {
   font-size: 0.85rem;
   font-weight: 700;
   color: var(--pylot-gold-hi);
+  white-space: nowrap;
+}
+
+.tty-prompt-lbl.wlan {
+  color: var(--pylot-cyan);
+}
+
+.tty-prompt-lbl.offline {
+  color: var(--pylot-muted);
 }
 
 .tty-input-row input {
