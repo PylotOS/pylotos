@@ -28,6 +28,12 @@
 #if CONFIG_SPIRAM
 #include "esp_psram.h"
 #endif
+#if defined(__has_include)
+#if __has_include("mdns.h")
+#include "mdns.h"
+#define PYLOTOS_HAS_MDNS 1
+#endif
+#endif
 
 #include "hal_audio.h"
 #include "hal_board.h"
@@ -935,6 +941,90 @@ static mp_obj_t hal_py_sd_writeblocks(mp_obj_t blk_obj, mp_obj_t buf_obj) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(hal_py_sd_writeblocks_obj, hal_py_sd_writeblocks);
 
+/* --- Native ESP-IDF mDNS Service Advertisement (`espressif__mdns`) --- */
+
+static mp_obj_t hal_py_mdns_start(size_t n_args, const mp_obj_t *args) {
+    /* args: (hostname[, instance_name[, services]]) -> bool
+     * services: iterable of (service_type, proto, port[, ((k, v), ...)])
+     */
+#if defined(PYLOTOS_HAS_MDNS)
+    const char *hostname = mp_obj_str_get_str(args[0]);
+    const char *instance = (n_args >= 2 && args[1] != mp_const_none)
+        ? mp_obj_str_get_str(args[1])
+        : hostname;
+
+    esp_err_t err = mdns_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        return mp_const_false;
+    }
+    if (hostname[0] != '\0') {
+        err = mdns_hostname_set(hostname);
+        if (err != ESP_OK) {
+            return mp_const_false;
+        }
+    }
+    if (instance[0] != '\0') {
+        (void)mdns_instance_name_set(instance);
+    }
+    (void)mdns_service_remove_all();
+
+    if (n_args >= 3 && args[2] != mp_const_none) {
+        mp_obj_t *svc_items = NULL;
+        size_t svc_len = 0;
+        mp_obj_get_array(args[2], &svc_len, &svc_items);
+        for (size_t i = 0; i < svc_len; ++i) {
+            mp_obj_t *fields = NULL;
+            size_t n_fields = 0;
+            mp_obj_get_array(svc_items[i], &n_fields, &fields);
+            if (n_fields < 3) {
+                continue;
+            }
+            const char *svc_type = mp_obj_str_get_str(fields[0]);
+            const char *proto = mp_obj_str_get_str(fields[1]);
+            int port = mp_obj_get_int(fields[2]);
+            if (port <= 0 || port > 65535) {
+                continue;
+            }
+            mdns_txt_item_t txt[8];
+            size_t txt_cnt = 0;
+            if (n_fields >= 4 && fields[3] != mp_const_none) {
+                mp_obj_t *pairs = NULL;
+                size_t n_pairs = 0;
+                mp_obj_get_array(fields[3], &n_pairs, &pairs);
+                for (size_t j = 0; j < n_pairs && txt_cnt < 8; ++j) {
+                    mp_obj_t *kv = NULL;
+                    size_t n_kv = 0;
+                    mp_obj_get_array(pairs[j], &n_kv, &kv);
+                    if (n_kv == 2) {
+                        txt[txt_cnt].key = mp_obj_str_get_str(kv[0]);
+                        txt[txt_cnt].value = mp_obj_str_get_str(kv[1]);
+                        txt_cnt++;
+                    }
+                }
+            }
+            (void)mdns_service_add(NULL, svc_type, proto, (uint16_t)port,
+                                   txt_cnt > 0 ? txt : NULL, txt_cnt);
+        }
+    }
+    return mp_const_true;
+#else
+    (void)n_args;
+    (void)args;
+    return mp_const_false;
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_mdns_start_obj, 1, 3, hal_py_mdns_start);
+
+static mp_obj_t hal_py_mdns_stop(void) {
+#if defined(PYLOTOS_HAS_MDNS)
+    (void)mdns_service_remove_all();
+    return mp_const_true;
+#else
+    return mp_const_false;
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_mdns_stop_obj, hal_py_mdns_stop);
+
 static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),          MP_ROM_QSTR(MP_QSTR_hal) },
     { MP_ROM_QSTR(MP_QSTR_board_info),        MP_ROM_PTR(&hal_py_board_info_obj) },
@@ -978,6 +1068,8 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_sd_info),           MP_ROM_PTR(&hal_py_sd_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_sd_readblocks),     MP_ROM_PTR(&hal_py_sd_readblocks_obj) },
     { MP_ROM_QSTR(MP_QSTR_sd_writeblocks),    MP_ROM_PTR(&hal_py_sd_writeblocks_obj) },
+    { MP_ROM_QSTR(MP_QSTR_mdns_start),        MP_ROM_PTR(&hal_py_mdns_start_obj) },
+    { MP_ROM_QSTR(MP_QSTR_mdns_stop),         MP_ROM_PTR(&hal_py_mdns_stop_obj) },
 };
 static MP_DEFINE_CONST_DICT(hal_module_globals, hal_module_globals_table);
 

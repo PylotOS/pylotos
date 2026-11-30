@@ -16,6 +16,7 @@ import sys_ota
 from pylotos import app_store
 from pylotos.config import DEFAULTS, SECRET_KEYS, cfg
 from pylotos.git_sync import git_sync
+from pylotos.mdns import mdns
 from pylotos.ota import constant_time_eq, ota_mgr
 from pylotos.post import resolve_i2c_chip_name
 from pylotos.wifi import wifi
@@ -321,6 +322,7 @@ class AdminController:
             },
             "power": pwr,
             "wifi": wf,
+            "mdns": mdns.status(),
             "ota": ota_info.get("ota", {}),
             "version": ota_info.get("version", binfo.get("kernel_version", "")),
             "web": web_st,
@@ -497,6 +499,18 @@ class AdminController:
             if changed.intersection(_SSH_KEYS):
                 if hasattr(wsvc, "sync_ssh"):
                     wsvc.sync_ssh()
+
+        if (
+            changed.intersection(_NET_KEYS)
+            or changed.intersection(_WEB_KEYS)
+            or changed.intersection(_ADMIN_WEB_KEYS)
+            or changed.intersection(_SSH_KEYS)
+            or "lan_ota" in changed
+        ):
+            try:
+                mdns.sync(force=True)
+            except Exception:
+                pass
 
         if self.shell is not None:
             self.shell.mark_dirty()
