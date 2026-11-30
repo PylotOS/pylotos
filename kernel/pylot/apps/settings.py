@@ -41,6 +41,7 @@ class SettingsScreen:
                 ("OTA Channel", lambda: cfg.get("ota_channel", "stable"), "ota_channel"),
                 ("LAN OTA", lambda: "ON" if cfg.get("lan_ota", True) else "OFF", "lan_ota"),
                 ("OTA Key", lambda: "****" if cfg.get("ota_key") else "(unset)", "edit_ota_key"),
+                ("Git Auto-Pull", lambda: "ON" if cfg.get("git_sync_enabled", False) else "OFF", "git_sync_enabled"),
                 ("Factory Reset", "NVS", "factory_reset"),
             ],
             footer_hint="Enter:Edit  L/R:Adjust  Esc:Back",
@@ -160,6 +161,10 @@ class SettingsScreen:
             new_val = not bool(cfg.get("lan_ota", True))
             cfg.set("lan_ota", new_val, save=True)
             self._show_toast("LAN OTA " + ("ON" if new_val else "OFF"))
+        elif act == "git_sync_enabled" and kind in ("select", "left", "right"):
+            new_val = not bool(cfg.get("git_sync_enabled", False))
+            cfg.set("git_sync_enabled", new_val, save=True)
+            self._show_toast("Git Pull " + ("ON" if new_val else "OFF"))
         elif kind == "select":
             if act == "wifi_scan":
                 self._start_wifi_scan(cv)

@@ -20,6 +20,7 @@ from pylot.apps.launcher import LauncherScreen
 from pylot.apps.settings import SettingsScreen
 from pylot.apps.sysinfo import SysInfoScreen
 from pylot.config import cfg
+from pylot.git_sync import git_sync
 from pylot.lan_ota import LanOtaServer
 from pylot.ota import ota_mgr
 from pylot.post import run_boot_post
@@ -363,6 +364,11 @@ class PylotOSShell:
                             pass
                     elif not want_lan and self.lan_ota.is_running:
                         await self.lan_ota.stop()
+                    if not ota_active and wifi.is_connected() and git_sync.should_poll(now, True):
+                        try:
+                            await git_sync.sync_async(force=False, shell=self)
+                        except Exception:
+                            pass
                     if not suppress_ui:
                         self._dirty = True
 

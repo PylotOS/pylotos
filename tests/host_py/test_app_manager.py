@@ -99,6 +99,7 @@ def _install_app_mgr_mocks(
         "slot_size": 0x300000,
     }
     ota_mod.confirm_boot = lambda: True
+    ota_mod.http_get = lambda url, headers=None, max_bytes=65536: (404, b"", "")
 
     fb_mod = types.ModuleType("framebuf")
     fb_mod.RGB565 = 1
@@ -644,3 +645,151 @@ if (!driftOld.outdated) throw new Error("different commit not marked outdated");
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
     subprocess.run([node, "-e", script], check=True)
+
+
+def test_device_git_autopull_token_protection_and_rollback(tmp_path: Path) -> None:
+    """Verify write-only NVS `gh_token`, `:8266/api/apps/git/*`, 304 ETag, and 5s crash rollback."""
+    env = _install_app_mgr_mocks(tmp_path, ota_key="dev-secret-key")
+    cfg = importlib.import_module("pylot.config").cfg
+    policy_mod = importlib.import_module("pylot.policy")
+    os_mod = importlib.import_module("pylot.os")
+    tty_mod = importlib.import_module("pylot.tty")
+    app_store = importlib.import_module("pylot.app_store")
+    sys_ota_mod = sys.modules["sys_ota"]
+
+    # Seed existing per-device config + working v1 app (for .bak crash-rollback test)
+    v1_code = b"print('working-v1')\n"
+    w = app_store.AtomicFileWriter()
+    w.begin("sensor.py", make_backup=False)
+    w.write(v1_code)
+    w.finish()
+    app_store.write_app_config("sensor", {"room": "Greenhouse-1", "interval_ms": 2000})
+
+    state = {
+        "sha": "1111111111111111111111111111111111111111",
+        "etag": '"etag-v1"',
+        "py": b"from pylot import app_config\ncfg = app_config.load({'interval_ms': 1000, 'mode': 'git'})\nprint('pulled-v2', cfg['room'], cfg['interval_ms'], cfg['mode'])\n",
+        "cfg_json": b'{"interval_ms": 1500, "git_flag": true}',
+        "seen_auth": [],
+    }
+
+    def fake_http_get(url: str, headers=None, max_bytes=65536):
+        hdrs = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+        if "authorization" in hdrs:
+            state["seen_auth"].append(hdrs["authorization"])
+        if url.endswith("/commits/main"):
+            if hdrs.get("if-none-match") == state["etag"]:
+                return (304, b"", state["etag"])
+            return (200, state["sha"].encode("utf-8"), state["etag"])
+        if "/contents/apps/sensor?ref=" in url:
+            listing = [
+                {"name": "main.py", "path": "apps/sensor/main.py", "type": "file"},
+                {"name": "config.json", "path": "apps/sensor/config.json", "type": "file"},
+            ]
+            # Test single-file mode by returning single main or single sensor.py
+            listing[0] = {"name": "sensor.py", "path": "apps/sensor/sensor.py", "type": "file"}
+            return (200, json.dumps(listing).encode("utf-8"), "")
+        if "sensor.py?ref=" in url:
+            return (200, state["py"], "")
+        if "config.json?ref=" in url:
+            return (200, state["cfg_json"], "")
+        return (404, b"", "")
+
+    sys_ota_mod.http_get = fake_http_get
+
+    async def scenario() -> None:
+        shell = os_mod.PylotOSShell()
+        await shell.lan_ota.start("127.0.0.1", 0)
+        base = f"http://127.0.0.1:{shell.lan_ota.bound_port}"
+        try:
+            # 1. Authenticate dev session + configure Git Auto-Pull with private PAT
+            lc, _, lraw = await _do(_http_req, f"{base}/api/apps/list")
+            assert lc == 200
+            nonce = json.loads(lraw)["nonce"]
+            digest = hashlib.sha256(f"{nonce}:dev-secret-key:apps-session".encode()).hexdigest()
+            ac, _, araw = await _do(
+                _http_req,
+                f"{base}/api/apps/auth",
+                method="POST",
+                body={"nonce": nonce, "auth_digest": digest, "scope": "Phase6.4"},
+            )
+            assert ac == 200
+            tok_hdr = {"X-Pylot-Token": json.loads(araw)["token"]}
+
+            cc, _, craw = await _do(
+                _http_req,
+                f"{base}/api/apps/git/config",
+                method="POST",
+                headers=tok_hdr,
+                body={
+                    "enabled": True,
+                    "repo": "https://github.com/PylotOS/fleet-demos.git",
+                    "ref": "main",
+                    "subpath": "apps/sensor",
+                    "app": "sensor",
+                    "interval_s": 120,
+                    "on_boot": True,
+                    "merge_cfg": True,
+                    "auto_run": True,
+                    "gh_token": "github_pat_TOPSECRET123",
+                },
+            )
+            assert cc == 200
+            cfg_res = json.loads(craw)
+            assert cfg_res["enabled"] is True
+            assert cfg_res["repo"] == "PylotOS/fleet-demos"
+            assert cfg_res["has_token"] is True
+            assert b"github_pat_TOPSECRET123" not in craw
+
+            # Verify NVS masking & hard policy denial over LAN
+            assert cfg.public_dict()["gh_token"] == "********"
+            assert policy_mod.evaluate("nvs.get", "gh_token", "lan")[0] == policy_mod.DENY
+
+            gc_code, _, gc_raw = await _do(_http_req, f"{base}/api/apps/git/status")
+            assert gc_code == 200
+            assert b"github_pat_TOPSECRET123" not in gc_raw
+            assert json.loads(gc_raw)["has_token"] is True
+
+            # 2. Trigger pull -> verifies Bearer header, downloads .py, deep-merges config, keeps .bak!
+            sc, _, sraw = await _do(
+                _http_req, f"{base}/api/apps/git/sync", method="POST", headers=tok_hdr, body={}
+            )
+            assert sc == 200
+            s_obj = json.loads(sraw)
+            assert s_obj["updated"] is True and s_obj["commit"] == state["sha"]
+            await asyncio.sleep(0.08)
+            assert "Bearer github_pat_TOPSECRET123" in state["seen_auth"]
+            merged_cfg = app_store.read_app_config("sensor")
+            assert merged_cfg["room"] == "Greenhouse-1"
+            assert merged_cfg["interval_ms"] == 1500
+            assert merged_cfg["git_flag"] is True
+            assert app_store.has_backup("sensor") is True
+
+            # 3. Second pull without force hits 304 Not Modified!
+            sc2, _, sraw2 = await _do(
+                _http_req, f"{base}/api/apps/git/sync", method="POST", headers=tok_hdr, body={}
+            )
+            assert sc2 == 200 and json.loads(sraw2)["reason"] == "not_modified"
+
+            # 4. Push broken v3 commit -> auto-rolls back to v2 within 5s crash guard!
+            state["sha"] = "2222222222222222222222222222222222222222"
+            state["etag"] = '"etag-v3"'
+            state["py"] = b"raise RuntimeError('broken commit from git')\n"
+            sc3, _, _ = await _do(
+                _http_req, f"{base}/api/apps/git/sync", method="POST", headers=tok_hdr, body={}
+            )
+            assert sc3 == 200
+            await asyncio.sleep(0.1)
+            restored_bytes = (env["apps_dir"] / "sensor.py").read_bytes()
+            assert b"pulled-v2" in restored_bytes
+            assert shell._screens["apps"].last_exit == "rolled_back"
+
+            # 5. Clear token via TTY & re-saving config preserves clear state
+            out_tok, _ = tty_mod.execute_command("apps git token clear", shell)
+            assert "Cleared" in out_tok
+            out_st, _ = tty_mod.execute_command("apps git status", shell)
+            assert '"has_token": false' in out_st.lower()
+        finally:
+            await shell.lan_ota.stop()
+
+    asyncio.run(scenario())

@@ -2258,6 +2258,110 @@
       });
     }
 
+    async function readInspectedDeviceGit() {
+      const dev = fleetMap.get(inspectedKey);
+      if (!dev) return;
+      try {
+        const st = await Apps.getDeviceGitStatus(dev);
+        if ($("dev-git-enabled")) $("dev-git-enabled").checked = Boolean(st.enabled);
+        if ($("dev-git-boot")) $("dev-git-boot").checked = Boolean(st.on_boot);
+        if ($("dev-git-merge")) $("dev-git-merge").checked = Boolean(st.merge_cfg);
+        if ($("dev-git-autorun")) $("dev-git-autorun").checked = Boolean(st.auto_run);
+        if ($("dev-git-interval")) $("dev-git-interval").value = String(st.interval_s !== undefined ? st.interval_s : 300);
+        if ($("dev-git-status-lbl")) {
+          const tokTag = st.has_token ? " | token saved" : "";
+          const cTag = st.last_commit ? " @" + String(st.last_commit).slice(0, 7) : "";
+          $("dev-git-status-lbl").textContent = (st.enabled ? "ON: " + (st.repo || "-") : "OFF") + cTag + tokTag + " (" + st.last_status + ")";
+          $("dev-git-status-lbl").className = st.enabled ? "apps-badge run" : "apps-badge";
+        }
+      } catch (err) {
+        if ($("dev-git-status-lbl")) {
+          $("dev-git-status-lbl").textContent = err.message;
+          $("dev-git-status-lbl").className = "apps-badge stale";
+        }
+      }
+    }
+
+    if ($("dev-git-status-btn")) {
+      $("dev-git-status-btn").addEventListener("click", readInspectedDeviceGit);
+    }
+
+    if ($("dev-git-save-btn")) {
+      $("dev-git-save-btn").addEventListener("click", async () => {
+        const targets = Array.from(fleetMap.values()).filter((d) => d._selected && !d._busy);
+        if (!targets.length) return;
+        const repoVal = ghSession.slug || ($("gh-repo-input") && $("gh-repo-input").value.trim()) || "";
+        const refVal = ghSession.ref || ($("gh-ref-select") && $("gh-ref-select").value) || "main";
+        const subVal = ghSession.subpath || ($("gh-subpath-select") && $("gh-subpath-select").value) || "";
+        const appName = Apps.validateAppName(studioState.app_name).name || "";
+        const payload = {
+          enabled: Boolean($("dev-git-enabled") && $("dev-git-enabled").checked),
+          on_boot: Boolean(!$("dev-git-boot") || $("dev-git-boot").checked),
+          merge_cfg: Boolean(!$("dev-git-merge") || $("dev-git-merge").checked),
+          auto_run: Boolean(!$("dev-git-autorun") || $("dev-git-autorun").checked),
+          interval_s: parseInt(($("dev-git-interval") && $("dev-git-interval").value) || "300", 10) || 0,
+          ref: refVal,
+          subpath: subVal,
+          app: appName,
+        };
+        if (repoVal) payload.repo = repoVal;
+        if ($("dev-git-send-pat") && $("dev-git-send-pat").checked && getGhPat()) {
+          payload.gh_token = getGhPat();
+        }
+        await OTA.runFleetBatch(
+          targets,
+          async (dev) => {
+            const res = await Apps.configureDeviceGit(dev, payload, getFleetKey());
+            dev._msg = res.enabled ? "Git Auto-Pull ON" : "Git Auto-Pull OFF";
+            dev._state = "done";
+            appendLogEntry(deviceKey(dev), boardShortLabel(dev), "watch", "Saved Device Git Auto-Pull policy (" + (res.repo || "-") + "@" + res.ref + ")");
+            renderFleetTable();
+          },
+          { concurrency: 3 }
+        );
+        readInspectedDeviceGit();
+      });
+    }
+
+    if ($("dev-git-clear-pat")) {
+      $("dev-git-clear-pat").addEventListener("click", async () => {
+        const targets = Array.from(fleetMap.values()).filter((d) => d._selected && !d._busy);
+        if (!targets.length) return;
+        await OTA.runFleetBatch(targets, async (dev) => {
+          await Apps.configureDeviceGit(dev, { clear_token: true }, getFleetKey());
+          appendLogEntry(deviceKey(dev), boardShortLabel(dev), "info", "Cleared device NVS gh_token");
+        });
+        readInspectedDeviceGit();
+      });
+    }
+
+    if ($("dev-git-sync-btn")) {
+      $("dev-git-sync-btn").addEventListener("click", async () => {
+        const targets = Array.from(fleetMap.values()).filter((d) => d._selected && !d._busy);
+        if (!targets.length) return;
+        await OTA.runFleetBatch(targets, async (dev) => {
+          dev._busy = true;
+          dev._state = "busy";
+          dev._msg = "Pulling from GitHub TLS...";
+          renderFleetTable();
+          try {
+            const res = await Apps.triggerDeviceGitSync(dev, true, getFleetKey());
+            dev._state = "done";
+            dev._msg = res.updated ? "Synced @" + String(res.commit || "").slice(0, 7) : "Up to date";
+            appendLogEntry(deviceKey(dev), boardShortLabel(dev), "watch", "Device Git pull: " + JSON.stringify(res));
+            if (deviceKey(dev) === inspectedKey) await refreshInspectorApps(dev);
+          } catch (err) {
+            dev._state = "error";
+            dev._msg = err.message;
+          } finally {
+            dev._busy = false;
+            renderFleetTable();
+          }
+        });
+        readInspectedDeviceGit();
+      });
+    }
+
     // Boot UI & auto-probe saved hosts + mDNS + ?device=
     syncStudioInputsFromState();
     setStudioTab("code");

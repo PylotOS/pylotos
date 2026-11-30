@@ -25,6 +25,7 @@ import pylot
 from pylot import app_store
 from pylot.bus import grove_i2c
 from pylot.config import cfg
+from pylot.git_sync import git_sync
 from pylot.ota import ota_mgr
 from pylot.post import format_tty_report, resolve_i2c_chip_name, run_checks
 from pylot.ui import theme
@@ -395,9 +396,48 @@ def execute_command(line, shell=None):
                 return ("Removed." if removed else "App not found.", None)
             except Exception as exc:
                 return ("Delete failed: {}".format(exc), None)
+        if sub == "git":
+            gsub = parts[2].lower() if len(parts) > 2 else "status"
+            if gsub == "status":
+                return (json.dumps(git_sync.status()), None)
+            if gsub == "sync":
+                force = len(parts) > 3 and parts[3].lower() in ("force", "1", "true")
+                try:
+                    res = git_sync.sync_now(force=force, shell=shell)
+                    return (json.dumps(res), None)
+                except Exception as exc:
+                    return ("Git sync failed: {}".format(exc), None)
+            if gsub == "set" and len(parts) >= 4:
+                try:
+                    params = {"repo": parts[3]}
+                    if len(parts) >= 5:
+                        params["ref"] = parts[4]
+                    if len(parts) >= 6:
+                        params["subpath"] = parts[5]
+                    return (json.dumps(git_sync.configure(params, save=True)), None)
+                except Exception as exc:
+                    return ("Git set failed: {}".format(exc), None)
+            if gsub == "token" and len(parts) >= 4:
+                tok = parts[3].strip()
+                if tok.lower() in ("clear", "off", "none", "-"):
+                    git_sync.configure({"clear_token": True}, save=True)
+                    return ("Cleared protected NVS gh_token.", None)
+                git_sync.configure({"gh_token": tok}, save=True)
+                return ("Saved write-only gh_token to NVS.", None)
+            if gsub in ("enable", "on"):
+                git_sync.configure({"enabled": True}, save=True)
+                return ("Device Git Auto-Pull ENABLED.", None)
+            if gsub in ("disable", "off"):
+                git_sync.configure({"enabled": False}, save=True)
+                return ("Device Git Auto-Pull DISABLED.", None)
+            return (
+                "Usage: apps git [status | sync [force] | set <repo> [ref] [subpath] | "
+                "token <pat|clear> | enable | disable]",
+                None,
+            )
         return (
             "Usage: apps [list | run <name> | stop | rollback <name> | "
-            "autostart <name|off> | config <name> [json] | logs | rm <name>]",
+            "autostart <name|off> | config <name> [json] | logs | git ... | rm <name>]",
             None,
         )
 

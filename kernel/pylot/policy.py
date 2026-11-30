@@ -15,6 +15,7 @@ HARD_DENIED_KEYS = (
     "bridge_pin",
     "ota_token",
     "ota_key",
+    "gh_token",
 )
 
 _SECRET_SUFFIXES = ("_pass", "_password", "_secret", "_token", "_pin")
@@ -31,6 +32,7 @@ ALLOW_ACTIONS = (
     "wifi.scan",
     "apps.list",
     "apps.logs",
+    "apps.git_status",
     "config.public",
     "ota.info",
     "ota.identify",
@@ -51,6 +53,7 @@ ASK_ACTIONS = (
     "apps.rollback",
     "apps.autostart",
     "apps.action",
+    "apps.git_sync",
     "sys.reboot",
 )
 
