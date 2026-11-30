@@ -138,6 +138,36 @@ def _create_task(coro):
     return asyncio.get_event_loop().create_task(coro)
 
 
+def _is_readonly_tty_cmd(cmdline):
+    """Return True if a `pylot>` CLI command is safe without dev-session auth."""
+    parts = (cmdline or "").strip().split()
+    if not parts:
+        return True
+    cmd = parts[0].lower()
+    if cmd in ("help", "?", "status", "mem", "info", "selftest", "post", "config", "beep", "splash"):
+        return True
+    if cmd == "i2c":
+        return len(parts) == 1 or parts[1].lower() in ("0", "1", "grove", "info", "json")
+    if cmd == "wifi":
+        return len(parts) == 1 or parts[1].lower() in ("status", "scan")
+    if cmd == "apps":
+        if len(parts) == 1:
+            return True
+        sub = parts[1].lower()
+        if sub in ("list", "ls", "logs"):
+            return True
+        if sub == "config" and len(parts) == 3:
+            return True
+        if sub == "git" and (len(parts) == 2 or parts[2].lower() == "status"):
+            return True
+        return False
+    if cmd == "ota":
+        return len(parts) == 1 or parts[1].lower() in ("status", "check")
+    if cmd == "stream":
+        return len(parts) == 1 or parts[1].lower() == "status"
+    return False
+
+
 class LanOtaServer:
     """Async HTTP OTA endpoint on port `8266` with challenge-response & UI confirmation."""
 
@@ -594,6 +624,116 @@ class LanOtaServer:
         seq = int(getattr(self.shell.cv, "frame_seq", 0))
         await self._send_json(writer, 200, {"ok": True, "key": key, "frame": seq})
 
+    async def _handle_tty_exec(self, body, headers, writer):
+        cmdline = str(body.get("cmd", "") or "").strip()
+        if len(cmdline) > 512:
+            await self._send_json(writer, 400, {"error": "Command too long (max 512 chars)"})
+            return
+        if not cmdline:
+            await self._send_json(writer, 200, {"ok": True, "cmd": "", "output": "", "action": None})
+            return
+
+        parts = cmdline.split()
+        cmd = parts[0].lower()
+
+        if cmd in ("repl", "exit", "quit", "python"):
+            await self._send_json(
+                writer,
+                200,
+                {
+                    "ok": False,
+                    "cmd": cmdline,
+                    "output": "Interactive >>> REPL stops the Wi-Fi event loop and requires a USB Serial connection.",
+                    "action": "usb_only",
+                },
+            )
+            return
+
+        if cmd in ("screenshot", "snap", "shot") or (
+            cmd == "stream" and len(parts) > 1 and parts[1].lower() != "status"
+        ):
+            await self._send_json(
+                writer,
+                200,
+                {
+                    "ok": False,
+                    "cmd": cmdline,
+                    "output": "Use the Live Display controls on the left for Wi-Fi screenshots and streaming.",
+                    "action": "usb_only",
+                },
+            )
+            return
+
+        readonly = _is_readonly_tty_cmd(cmdline)
+        if not readonly and not self._verify_dev_token(headers):
+            await self._send_json(
+                writer,
+                401,
+                {"error": "Missing or expired dev session token", "auth_required": True},
+            )
+            return
+
+        if self.ota.busy and (cmd == "splash" or not readonly):
+            await self._send_json(writer, 409, {"error": "OTA update in progress"})
+            return
+
+        if cmd == "key" and (
+            self._confirming
+            or (self.shell is not None and getattr(self.shell, "_modal", None) is not None)
+        ):
+            await self._send_json(
+                writer,
+                403,
+                {"error": "Remote keys disabled during on-device confirmation dialog"},
+            )
+            return
+
+        if cmd == "apps" and len(parts) >= 3 and parts[1].lower() == "git" and parts[2].lower() == "sync":
+            force = len(parts) > 3 and parts[3].lower() in ("force", "1", "true")
+            try:
+                res = await git_sync.sync_async(force=force, shell=self.shell)
+                await self._send_json(
+                    writer,
+                    200,
+                    {"ok": True, "cmd": cmdline, "output": json.dumps(res), "action": None},
+                )
+            except Exception as exc:
+                await self._send_json(
+                    writer,
+                    200,
+                    {
+                        "ok": False,
+                        "cmd": cmdline,
+                        "output": "Git sync failed: {}".format(exc),
+                        "action": None,
+                    },
+                )
+            return
+
+        from pylot.tty import execute_command
+
+        output, action = execute_command(cmdline, self.shell)
+        if action == "reboot":
+            await self._send_json(
+                writer,
+                200,
+                {
+                    "ok": True,
+                    "cmd": cmdline,
+                    "output": output,
+                    "action": "reboot",
+                    "rebooting": True,
+                },
+            )
+            _create_task(self.ota.schedule_reboot(400, self._reboot_fn))
+            return
+
+        await self._send_json(
+            writer,
+            200,
+            {"ok": True, "cmd": cmdline, "output": output, "action": action},
+        )
+
     def _apps_screen(self):
         if self.shell is not None and hasattr(self.shell, "_screens"):
             return self.shell._screens.get("apps")
@@ -1035,6 +1175,7 @@ class LanOtaServer:
                 "/api/apps/action",
                 "/api/apps/git/config",
                 "/api/apps/git/sync",
+                "/api/tty/exec",
             ):
                 clen = int(headers.get("content-length", "0") or 0)
                 if clen > 32768:
@@ -1057,6 +1198,8 @@ class LanOtaServer:
                     await self._handle_display_key(body, writer)
                 elif path == "/api/apps/auth":
                     await self._handle_apps_auth(body, writer)
+                elif path == "/api/tty/exec":
+                    await self._handle_tty_exec(body, headers, writer)
                 else:
                     await self._handle_apps_json(path, body, headers, writer)
                 return

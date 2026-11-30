@@ -416,6 +416,108 @@
     return data;
   }
 
+  const ttySessionTokens = new Map();
+
+  function ttySessionKey(device) {
+    const host = (device && (device._host || device.ip || device._query_host)) || "";
+    const port = (device && device._port) || DEFAULT_PORT;
+    return host + ":" + port;
+  }
+
+  function clearTtySession(device) {
+    if (!device) {
+      ttySessionTokens.clear();
+      return;
+    }
+    ttySessionTokens.delete(ttySessionKey(device));
+  }
+
+  async function acquireDevSession(device, otaKey, onState) {
+    const host = device._host || device.ip || device._query_host;
+    const port = device._port || DEFAULT_PORT;
+    if (typeof onState === "function") onState("auth", "Requesting dev session challenge...");
+    const fresh = await probeDevice(host, port, 3000);
+    const body = { scope: "pylotos.org/flash TTY" };
+    if (fresh.auth_mode === "key") {
+      if (!otaKey) {
+        throw new Error("Device requires Fleet OTA Key (enter it in Fleet Manager above)");
+      }
+      body.nonce = fresh.nonce || "";
+      body.auth_digest = await computeAuthDigest(fresh.nonce, otaKey, "apps-session");
+    } else if (typeof onState === "function") {
+      onState("confirm", "Approve 30-min Dev Session on device screen/button...");
+    }
+
+    const resp = await fetch(deviceBaseUrl(host, port) + "/api/apps/auth", {
+      method: "POST",
+      mode: "cors",
+      headers: { "Content-Type": "application/json" },
+      targetAddressSpace: "local",
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.authorized || !data.token) {
+      throw new Error(data.error || "Auth failed (HTTP " + resp.status + ")");
+    }
+    ttySessionTokens.set(ttySessionKey(device), data.token);
+    return data.token;
+  }
+
+  async function execTtyCommand(device, cmd, opts) {
+    const options = opts || {};
+    const host = device._host || device.ip || device._query_host;
+    const port = device._port || DEFAULT_PORT;
+    const key = ttySessionKey(device);
+    const timeoutMs = options.timeoutMs || 15000;
+
+    async function _post(token) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const headers = { "Content-Type": "application/json" };
+        if (token) headers["X-Pylot-Token"] = token;
+        return await fetch(deviceBaseUrl(host, port) + "/api/tty/exec", {
+          method: "POST",
+          mode: "cors",
+          cache: "no-store",
+          headers,
+          targetAddressSpace: "local",
+          signal: ctrl.signal,
+          body: JSON.stringify({ cmd: String(cmd || "") }),
+        });
+      } catch (err) {
+        if (
+          err &&
+          err.name === "TypeError" &&
+          typeof global.location !== "undefined" &&
+          global.location.protocol === "https:"
+        ) {
+          err.likelyMixedContent = true;
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    let resp = await _post(ttySessionTokens.get(key) || "");
+    if (resp.status === 404) {
+      throw new Error(
+        "Device firmware does not support Wi-Fi TTY yet (/api/tty/exec 404). Update firmware via LAN OTA above."
+      );
+    }
+    if (resp.status === 401) {
+      clearTtySession(device);
+      const token = await acquireDevSession(device, options.otaKey || "", options.onState);
+      resp = await _post(token);
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || "TTY HTTP " + resp.status);
+    }
+    return data;
+  }
+
   function pushBytesXhr(url, token, sha256, bytes, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -623,6 +725,9 @@
     identifyDevice,
     fetchDisplayFrame,
     sendDisplayKey,
+    execTtyCommand,
+    clearTtySession,
+    waitForReboot,
     uploadOtaToDevice,
     triggerPullOtaOnDevice,
     runFleetBatch,
