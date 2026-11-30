@@ -80,7 +80,7 @@ _CORS_HEADERS = (
     "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
     "Access-Control-Allow-Headers: Content-Type, X-Pylot-Token, X-Pylot-SHA256, "
     "X-Pylot-Board, X-Pylot-Version, X-Pylot-Auth, X-Pylot-Nonce, X-Pylot-Meta\r\n"
-    "Access-Control-Expose-Headers: X-Pylot-Frame, X-Pylot-SHA256\r\n"
+    "Access-Control-Expose-Headers: X-Pylot-Frame, X-Pylot-SHA256, X-Pylot-UI-Rev\r\n"
     "Access-Control-Allow-Private-Network: true\r\n"
     "Access-Control-Max-Age: 600\r\n"
     "Cache-Control: no-store\r\n"
@@ -164,6 +164,8 @@ def _is_readonly_tty_cmd(cmdline):
     if cmd == "ota":
         return len(parts) == 1 or parts[1].lower() in ("status", "check")
     if cmd == "stream":
+        return len(parts) == 1 or parts[1].lower() == "status"
+    if cmd == "web":
         return len(parts) == 1 or parts[1].lower() == "status"
     return False
 
@@ -1060,6 +1062,127 @@ class LanOtaServer:
                 self.shell.mark_dirty()
             await self._send_json(writer, 200, {"ok": True, "deleted": app_name})
 
+    def _web_svc(self):
+        if self.shell is not None and hasattr(self.shell, "web_svc"):
+            return self.shell.web_svc
+        return None
+
+    async def _handle_ui_state(self, query_str, writer):
+        wsvc = self._web_svc()
+        if wsvc is None:
+            await self._send_json(writer, 200, {"rev": 0, "title": "PylotOS", "screens": []})
+            return
+        if self.shell is not None and getattr(self.shell, "active_ui_app", None) is None and wsvc.get_ui_state()[0] == 0:
+            wsvc.publish_system_snapshot()
+        rev, raw = wsvc.get_ui_state()
+        params = _parse_query(query_str)
+        since_raw = params.get("since", "")
+        if since_raw and rev > 0:
+            try:
+                if int(since_raw) == rev:
+                    await self._send_response(
+                        writer,
+                        204,
+                        b"",
+                        content_type="application/json",
+                        extra_headers="X-Pylot-UI-Rev: {}\r\n".format(rev),
+                    )
+                    return
+            except ValueError:
+                pass
+        await self._send_response(
+            writer,
+            200,
+            raw,
+            content_type="application/json; charset=utf-8",
+            extra_headers="X-Pylot-UI-Rev: {}\r\n".format(rev),
+        )
+
+    async def _handle_ui_event(self, body, writer):
+        if self._confirming or (
+            self.shell is not None and getattr(self.shell, "_modal", None) is not None
+        ):
+            await self._send_json(
+                writer, 403, {"error": "Remote UI events disabled during on-device confirmation"}
+            )
+            return
+        wsvc = self._web_svc()
+        if wsvc is None:
+            await self._send_json(writer, 404, {"error": "Web UI service unavailable"})
+            return
+        ui_app = getattr(self.shell, "active_ui_app", None) if self.shell is not None else None
+        if ui_app is not None and hasattr(ui_app, "dispatch_web_event"):
+            res = ui_app.dispatch_web_event(body)
+            rev = wsvc.get_ui_state()[0]
+            await self._send_json(writer, 200, {"ok": True, "rev": rev, "handled": bool(res)})
+            return
+        wsvc.push_event(body)
+        rev = wsvc.get_ui_state()[0]
+        await self._send_json(writer, 200, {"ok": True, "rev": rev, "queued": True})
+
+    async def _handle_web_json(self, path, body, headers, writer):
+        if not self._verify_dev_token(headers):
+            await self._send_json(writer, 401, {"error": "Missing or expired dev session token"})
+            return
+        wsvc = self._web_svc()
+        if wsvc is None:
+            await self._send_json(writer, 404, {"error": "Web service unavailable"})
+            return
+
+        if path == "/api/web/acme/renew":
+            ok = wsvc.renew_now()
+            await self._send_json(writer, 200, {"ok": bool(ok), "status": wsvc.status()})
+            return
+
+        if path == "/api/web/self_signed":
+            cn = str(body.get("domain", "") or "").strip() or None
+            ok = wsvc.generate_self_signed(cn)
+            await self._send_json(writer, 200, {"ok": bool(ok), "status": wsvc.status()})
+            return
+
+        if path == "/api/web/config":
+            allowed = (
+                "web_ui",
+                "web_http_port",
+                "web_https",
+                "web_https_port",
+                "web_redirect_https",
+                "web_self_signed",
+                "acme_enabled",
+                "acme_staging",
+                "acme_domain",
+                "acme_email",
+                "acme_challenge",
+                "acme_dns_provider",
+                "acme_dns_token",
+                "acme_dns_zone_id",
+                "acme_dns_webhook",
+            )
+            patch = {}
+            for k in allowed:
+                if k in body and body[k] is not None:
+                    patch[k] = body[k]
+            if body.get("clear_dns_token"):
+                patch["acme_dns_token"] = ""
+            if "acme_challenge" in patch and str(patch["acme_challenge"]).lower() not in ("dns-01", "http-01"):
+                await self._send_json(writer, 400, {"error": "acme_challenge must be dns-01 or http-01"})
+                return
+            if "acme_dns_provider" in patch and str(patch["acme_dns_provider"]).lower() not in (
+                "", "duckdns", "cloudflare", "webhook"
+            ):
+                await self._send_json(
+                    writer, 400, {"error": "acme_dns_provider must be duckdns, cloudflare, or webhook"}
+                )
+                return
+            if patch:
+                cfg.update(patch, save=True)
+            if cfg.get("web_ui", True):
+                wsvc.start()
+            else:
+                wsvc.stop()
+            await self._send_json(writer, 200, {"ok": True, "status": wsvc.status()})
+            return
+
     async def _handle_client(self, reader, writer):
         try:
             method, path, query_str, headers = await self._read_headers(reader)
@@ -1095,6 +1218,15 @@ class LanOtaServer:
 
             if method == "GET" and path == "/api/display/frame":
                 await self._handle_display_frame(query_str, writer)
+                return
+
+            if method == "GET" and path == "/api/ui/state":
+                await self._handle_ui_state(query_str, writer)
+                return
+
+            if method == "GET" and path == "/api/web/status":
+                wsvc = self._web_svc()
+                await self._send_json(writer, 200, wsvc.status() if wsvc is not None else {"enabled": False})
                 return
 
             if method == "GET" and path == "/api/apps/list":
@@ -1165,6 +1297,10 @@ class LanOtaServer:
                 "/api/ota/prepare",
                 "/api/ota/pull",
                 "/api/display/key",
+                "/api/ui/event",
+                "/api/web/config",
+                "/api/web/acme/renew",
+                "/api/web/self_signed",
                 "/api/apps/auth",
                 "/api/apps/config",
                 "/api/apps/run",
@@ -1196,6 +1332,10 @@ class LanOtaServer:
                     await self._handle_pull(body, writer, headers)
                 elif path == "/api/display/key":
                     await self._handle_display_key(body, writer)
+                elif path == "/api/ui/event":
+                    await self._handle_ui_event(body, writer)
+                elif path.startswith("/api/web/"):
+                    await self._handle_web_json(path, body, headers, writer)
                 elif path == "/api/apps/auth":
                     await self._handle_apps_auth(body, writer)
                 elif path == "/api/tty/exec":

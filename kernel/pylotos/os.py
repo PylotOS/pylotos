@@ -28,6 +28,7 @@ from pylotos.tty import USBTTYService
 from pylotos.ui import theme
 from pylotos.ui.canvas import Canvas
 from pylotos.ui.widgets import ConfirmDialog, draw_footer, draw_status_bar
+from pylotos.web_service import WebService
 from pylotos.wifi import wifi
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
@@ -93,9 +94,11 @@ class PylotOSShell:
         self._identify_until_ms = 0
         self.app_running = False
         self.app_stop_requested = False
+        self.active_ui_app = None
         self._remote_keys = []
         self.tty = USBTTYService(self)
         self.lan_ota = LanOtaServer(self)
+        self.web_svc = WebService(self)
 
     def start_app(self, name_or_path, rollback_guard_ms=0):
         """Start an installed `/apps` application on the active display."""
@@ -364,6 +367,19 @@ class PylotOSShell:
                             pass
                     elif not want_lan and self.lan_ota.is_running:
                         await self.lan_ota.stop()
+                    want_web = bool(cfg.get("web_ui", True)) and wifi.is_connected()
+                    if want_web and not self.web_svc.running:
+                        try:
+                            self.web_svc.start()
+                        except Exception:
+                            pass
+                    elif not want_web and self.web_svc.running:
+                        self.web_svc.stop()
+                    elif want_web and self.active_ui_app is None and not self.app_running:
+                        try:
+                            self.web_svc.publish_system_snapshot()
+                        except Exception:
+                            pass
                     if not ota_active and wifi.is_connected() and git_sync.should_poll(now, True):
                         try:
                             await git_sync.sync_async(force=False, shell=self)
@@ -398,6 +414,7 @@ class PylotOSShell:
                 else:
                     await asyncio.sleep(0.025)
         finally:
+            self.web_svc.stop()
             await self.lan_ota.stop()
 
 

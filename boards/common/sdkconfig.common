@@ -13,6 +13,12 @@ CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 # esp_http_client calls esp_transport_ssl_set_alpn_protocol(), which requires ALPN enabled
 CONFIG_MBEDTLS_SSL_ALPN=y
 
+# Enable native C dual-core HTTPS server (:443) and Let's Encrypt ACME v2 CSR/cert generation
+CONFIG_ESP_HTTPS_SERVER_ENABLE=y
+CONFIG_MBEDTLS_SSL_SRV_C=y
+CONFIG_MBEDTLS_X509_CSR_WRITE_C=y
+CONFIG_MBEDTLS_X509_CRT_WRITE_C=y
+
 # Give app_main() ample stack headroom for early C HAL display/I2C/SPI init
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 

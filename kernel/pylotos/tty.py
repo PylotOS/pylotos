@@ -63,6 +63,7 @@ PylotOS USB TTY Commands:
   set <key> <value>          Update an NVS setting (e.g. `set brightness 90`)
   reset-config               Restore factory NVS defaults
   apps [list|run|stop|rollback|autostart|config|logs|rm]  Manage `/apps` & configs
+  web [status|on|off|https|acme|selfsigned]  Manage C WebServer (:80/:443) & Let's Encrypt
   ota [status|check|update|rollback]  Inspect or trigger OS Dual-OTA firmware updates
   beep [freq_hz]             Play a short diagnostic tone
   reboot                     Soft-reboot the microcontroller
@@ -438,6 +439,102 @@ def execute_command(line, shell=None):
         return (
             "Usage: apps [list | run <name> | stop | rollback <name> | "
             "autostart <name|off> | config <name> [json] | logs | git ... | rm <name>]",
+            None,
+        )
+
+    if cmd == "web":
+        wsvc = getattr(shell, "web_svc", None) if shell is not None else None
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "status":
+            if wsvc is not None:
+                return (json.dumps(wsvc.status()), None)
+            return (json.dumps({"enabled": bool(cfg.get("web_ui", True))}), None)
+        if sub in ("on", "enable"):
+            cfg.set("web_ui", True, save=True)
+            if wsvc is not None:
+                wsvc.start()
+            return ("Native C WebServer ENABLED on :{}.".format(cfg.get("web_http_port", 80)), None)
+        if sub in ("off", "disable"):
+            cfg.set("web_ui", False, save=True)
+            if wsvc is not None:
+                wsvc.stop()
+            return ("Native C WebServer DISABLED.", None)
+        if sub == "https" and len(parts) >= 3:
+            en = parts[2].lower() in ("on", "enable", "1", "true")
+            cfg.set("web_https", en, save=True)
+            if wsvc is not None and cfg.get("web_ui", True):
+                wsvc.start()
+            return ("HTTPS :{} {}.".format(cfg.get("web_https_port", 443), "ENABLED" if en else "DISABLED"), None)
+        if sub == "selfsigned":
+            cn = parts[2] if len(parts) >= 3 else None
+            ok = wsvc.generate_self_signed(cn) if wsvc is not None else False
+            return ("Generated ECDSA P-256 self-signed cert." if ok else "Self-signed cert unavailable.", None)
+        if sub == "acme":
+            asub = parts[2].lower() if len(parts) >= 3 else "status"
+            if asub == "status":
+                st = wsvc.status()["acme"] if wsvc is not None else {}
+                return (json.dumps(st), None)
+            if asub == "set" and len(parts) >= 4:
+                patch = {"acme_domain": parts[3].strip()}
+                if len(parts) >= 5:
+                    patch["acme_email"] = parts[4].strip()
+                if len(parts) >= 6:
+                    ch = parts[5].strip().lower()
+                    if ch in ("http", "http-01"):
+                        patch["acme_challenge"] = "http-01"
+                    elif ch in ("dns", "dns-01"):
+                        patch["acme_challenge"] = "dns-01"
+                    elif ch in ("duckdns", "cloudflare", "webhook"):
+                        patch["acme_challenge"] = "dns-01"
+                        patch["acme_dns_provider"] = ch
+                if len(parts) >= 7:
+                    patch["acme_dns_provider"] = parts[6].strip().lower()
+                cfg.update(patch, save=True)
+                if wsvc is not None:
+                    wsvc.sync_acme()
+                return (json.dumps(wsvc.status()["acme"] if wsvc is not None else patch), None)
+            if asub == "token" and len(parts) >= 4:
+                tok = parts[3].strip()
+                if tok.lower() in ("clear", "off", "none", "-"):
+                    cfg.set("acme_dns_token", "", save=True)
+                    if wsvc is not None:
+                        wsvc.sync_acme()
+                    return ("Cleared protected NVS acme_dns_token.", None)
+                cfg.set("acme_dns_token", tok, save=True)
+                if wsvc is not None:
+                    wsvc.sync_acme()
+                return ("Saved write-only acme_dns_token to NVS.", None)
+            if asub == "zone" and len(parts) >= 4:
+                cfg.set("acme_dns_zone_id", parts[3].strip(), save=True)
+                if wsvc is not None:
+                    wsvc.sync_acme()
+                return ("Saved acme_dns_zone_id.", None)
+            if asub == "staging" and len(parts) >= 4:
+                st_on = parts[3].lower() in ("on", "1", "true", "yes")
+                cfg.set("acme_staging", st_on, save=True)
+                if wsvc is not None:
+                    wsvc.sync_acme()
+                return ("Let's Encrypt staging {}.".format("ON" if st_on else "OFF"), None)
+            if asub in ("enable", "on"):
+                cfg.update({"acme_enabled": True, "web_https": True}, save=True)
+                if wsvc is not None:
+                    wsvc.start()
+                return ("Let's Encrypt auto-renewal ENABLED on Core 0.", None)
+            if asub in ("disable", "off"):
+                cfg.set("acme_enabled", False, save=True)
+                if wsvc is not None:
+                    wsvc.sync_acme()
+                return ("Let's Encrypt auto-renewal DISABLED.", None)
+            if asub == "renew":
+                ok = wsvc.renew_now() if wsvc is not None else False
+                return ("Triggered Let's Encrypt renewal on Core 0." if ok else "ACME not active.", None)
+            return (
+                "Usage: web acme [status | set <domain> [email] [http-01|duckdns|cloudflare|webhook] | "
+                "token <secret|clear> | zone <id> | staging <on|off> | enable | disable | renew]",
+                None,
+            )
+        return (
+            "Usage: web [status | on | off | https <on|off> | selfsigned [cn] | acme ...]",
             None,
         )
 
