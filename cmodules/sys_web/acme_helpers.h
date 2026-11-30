@@ -24,7 +24,7 @@ extern "C" {
  */
 static inline size_t sys_web_b64url_encode(const uint8_t *in, size_t in_len,
                                            char *out, size_t out_cap) {
-    static const char lut[64] =
+    static const char lut[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     size_t need = ((in_len * 4u) + 2u) / 3u;
     if (out == NULL || out_cap < need + 1u) {
