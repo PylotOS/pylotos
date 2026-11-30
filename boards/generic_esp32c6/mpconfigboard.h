@@ -17,6 +17,9 @@
 #define MICROPY_HW_ESP_USB_SERIAL_JTAG (1)
 #define MICROPY_HW_ENABLE_UART_REPL    (1)
 
+/* Disabled on 4 MiB Dual-OTA C6 so Wi-Fi 6 + HTTPS OTA + 256 KiB VFS fit cleanly */
+#define MICROPY_PY_BLUETOOTH           (0)
+
 #define MICROPY_HW_I2C0_SDA (6)
 #define MICROPY_HW_I2C0_SCL (7)
 
