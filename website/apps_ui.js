@@ -7,11 +7,16 @@
   const PROV_KEY = "pylotos_flash_prov_v1";
   const GROUPS_KEY = "pylotos_device_groups_v1";
   const STUDIO_KEY = "pylotos_app_studio_v1";
+  const GH_REPOS_KEY = "pylotos_gh_repos_v1";
+  const GH_PAT_KEY = "pylotos_gh_pat_v1";
+  const GH_PAT_SESS_KEY = "pylotos_gh_pat_sess_v1";
   const DEFAULT_GROUPS = ["default", "sensors", "display", "gateway"];
+  const BOARD_COLORS = ["#38BDF8", "#FBBF24", "#34D399", "#F472B6", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171"];
 
   document.addEventListener("DOMContentLoaded", () => {
     const OTA = global.PylotOTA;
     const Apps = global.PylotApps;
+    const GH = global.PylotGitHub || null;
     const FB = global.PylotFB;
     if (!OTA || !Apps) return;
 
@@ -19,7 +24,11 @@
 
     const fleetMap = new Map();
     const deviceApps = new Map();
+    const deviceStates = new Map();
+    const logSeqByDevice = new Map();
+    const logEntries = [];
     const deviceGroups = loadJson(GROUPS_KEY, {});
+    const savedGhRepos = loadJson(GH_REPOS_KEY, []);
     const studioState = initStudioState();
     let inspectedKey = "";
     let activeFileIdx = 0;
@@ -31,9 +40,42 @@
     let lcdPollTimer = null;
     let lcdPollAbort = null;
     let lcdFrameSeq = null;
-    let logSeq = 0;
     let logPollTimer = null;
+    let statePollTimer = null;
     let draftTimer = null;
+    let deployBusy = false;
+
+    const ghSession = {
+      owner: "",
+      repo: "",
+      slug: "",
+      private: false,
+      ref: "",
+      commit: "",
+      subpath: "",
+      commits: [],
+      subfolders: [""],
+    };
+    const gitWatch = {
+      active: false,
+      timer: null,
+      owner: "",
+      repo: "",
+      ref: "",
+      subpath: "",
+      lastSha: "",
+      etag: "",
+      intervalSec: 30,
+      checking: false,
+    };
+    const localWatch = {
+      active: false,
+      dirHandle: null,
+      dirName: "",
+      timer: null,
+      snapshots: new Map(),
+      checking: false,
+    };
 
     function loadJson(key, fallback) {
       try {
@@ -68,6 +110,7 @@
           run_after_deploy: saved.run_after_deploy !== false,
           rollback_guard: saved.rollback_guard !== false,
           autostart: Boolean(saved.autostart),
+          source_meta: saved.source_meta && typeof saved.source_meta === "object" ? saved.source_meta : null,
         };
       }
       const tpl = Apps.STARTER_TEMPLATES.fleet_telemetry_demo;
@@ -80,7 +123,72 @@
         run_after_deploy: true,
         rollback_guard: true,
         autostart: false,
+        source_meta: null,
       };
+    }
+
+    function boardColor(key) {
+      let h = 0;
+      const s = String(key || "");
+      for (let i = 0; i < s.length; i++) {
+        h = (h * 31 + s.charCodeAt(i)) >>> 0;
+      }
+      return BOARD_COLORS[h % BOARD_COLORS.length];
+    }
+
+    function boardShortLabel(dev) {
+      return (dev && (dev.hostname || dev.device_id || dev._host || dev.ip)) || "board";
+    }
+
+    function updateSourceBadge() {
+      const pill = $("studio-source-pill");
+      if (!pill) return;
+      const m = studioState.source_meta;
+      if (m && m.source === "github" && m.repo) {
+        const sha = m.commit ? "@" + String(m.commit).slice(0, 7) : "";
+        pill.textContent = "GitHub: " + m.repo + (m.ref ? "#" + m.ref : "") + sha;
+        pill.className = "apps-badge git";
+      } else if (m && m.source === "local_folder") {
+        pill.textContent = "Folder: " + (m.folder || "local");
+        pill.className = "apps-badge run";
+      } else {
+        pill.textContent = "Studio Draft";
+        pill.className = "apps-badge";
+      }
+      const outBtn = $("apps-sel-outdated-commit");
+      if (outBtn) {
+        outBtn.disabled = !(GH && m && m.source === "github" && m.commit);
+      }
+    }
+
+    function updateWatcherBanner() {
+      const ban = $("studio-watcher-banner");
+      const txt = $("studio-watcher-text");
+      if (!ban || !txt) return;
+      const parts = [];
+      if (gitWatch.active) {
+        parts.push(
+          "Git Watch: " +
+            gitWatch.owner +
+            "/" +
+            gitWatch.repo +
+            "@" +
+            gitWatch.ref +
+            (gitWatch.lastSha ? " (" + gitWatch.lastSha.slice(0, 7) + ")" : "") +
+            " every " +
+            gitWatch.intervalSec +
+            "s"
+        );
+      }
+      if (localWatch.active) {
+        parts.push("Local Folder Watch: " + (localWatch.dirName || "folder") + " (800ms Ctrl+S auto-deploy)");
+      }
+      if (parts.length === 0) {
+        ban.style.display = "none";
+      } else {
+        txt.textContent = parts.join("  |  ");
+        ban.style.display = "flex";
+      }
     }
 
     function scheduleDraftSave() {
@@ -258,6 +366,21 @@
           const runBadge = runName
             ? '<span class="apps-badge run">&#9654; ' + escHtml(runName) + "</span>"
             : '<span class="apps-badge">Idle</span>';
+          let commitBadge = "";
+          if (GH && studioState.source_meta && studioState.source_meta.source === "github" && studioState.source_meta.commit && inv) {
+            const drift = GH.isDeviceCommitOutdated(
+              inv,
+              Apps.validateAppName(studioState.app_name).name || studioState.app_name,
+              studioState.source_meta.repo,
+              studioState.source_meta.commit
+            );
+            if (drift.installedCommit) {
+              const cls = drift.outdated ? "apps-badge stale" : "apps-badge git";
+              commitBadge = ' <span class="' + cls + '">@' + escHtml(drift.installedCommit.slice(0, 7)) + "</span>";
+            } else {
+              commitBadge = ' <span class="apps-badge stale">no commit</span>';
+            }
+          }
           const authLbl = dev.auth_mode === "key" ? "Key" : "Confirm";
           const authCls = dev.auth_mode === "key" ? "ota-pill key" : "ota-pill ask";
           const stateCls = dev._state === "done" ? "ok" : dev._state === "error" ? "err" : dev._busy ? "busy" : "";
@@ -269,11 +392,11 @@
             '<tr data-dev="' + key + '">' +
             '<td><input type="checkbox" class="apps-row-chk" data-dev="' + key + '"' +
             (dev._selected ? " checked" : "") + (dev._busy ? " disabled" : "") + "></td>" +
-            '<td><div class="ota-dev-name">' + escHtml(dev.hostname || dev.device_id) + "</div>" +
+            '<td><div class="ota-dev-name"><span style="color:' + boardColor(key) + ';">&#9679;</span> ' + escHtml(dev.hostname || dev.device_id) + "</div>" +
             '<div class="ota-dev-sub"><code>' + host + "</code> &middot; " + escHtml(dev.board_name || dev.board_id) +
             (dev.version ? " &middot; <code>v" + escHtml(dev.version) + "</code>" : "") + "</div></td>" +
             '<td><select class="lcd-scale-select apps-grp-sel" data-dev="' + key + '">' + opts + "</select></td>" +
-            "<td><div>" + runBadge + "</div>" +
+            "<td><div>" + runBadge + commitBadge + "</div>" +
             '<div class="ota-dev-sub">' + (freeKb ? freeKb + " KB free" : "LittleFS /apps") + "</div></td>" +
             '<td><span class="' + authCls + '">' + authLbl + "</span></td>" +
             '<td><div class="ota-progress-wrap"><div class="ota-progress-bar ' + stateCls + '" style="width:' + (dev._pct || 0) + '%;"></div></div>' +
@@ -417,6 +540,7 @@
       validateBaseEditor();
       renderOverridesMatrix();
       renderResolvedPreview();
+      updateSourceBadge();
     }
 
     function setStudioTab(tab) {
@@ -424,7 +548,7 @@
       document.querySelectorAll("[data-studio-tab]").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.studioTab === tab);
       });
-      ["code", "base", "overrides", "preview"].forEach((name) => {
+      ["code", "base", "overrides", "preview", "github"].forEach((name) => {
         const pan = $("studio-panel-" + name);
         if (pan) pan.style.display = name === tab ? "block" : "none";
       });
@@ -599,11 +723,11 @@
     async function selectInspectedDevice(key) {
       if (!fleetMap.has(key)) return;
       inspectedKey = key;
-      logSeq = 0;
-      if ($("insp-logs-pre")) $("insp-logs-pre").textContent = "";
       refreshInspectedSelect();
       const dev = fleetMap.get(key);
       await refreshInspectorApps(dev);
+      await refreshDevHooks(true);
+      await pollInspectedLogs(true);
       if (lcdStreamActive) toggleLcdStream(true);
     }
 
@@ -614,6 +738,7 @@
         deviceApps.set(deviceKey(dev), inv);
         renderInspectorTable(dev, inv);
         renderFleetTable();
+        updateHeapStrip();
       } catch (err) {
         if ($("insp-apps-tbody")) {
           $("insp-apps-tbody").innerHTML =
@@ -656,6 +781,9 @@
           if (a.autostart) badges.push('<span class="apps-badge boot">BOOT</span>');
           if (a.has_config) badges.push('<span class="apps-badge cfg">CFG</span>');
           if (a.has_backup) badges.push('<span class="apps-badge bak">.bak</span>');
+          if (a.meta && a.meta.commit) {
+            badges.push('<span class="apps-badge git">@' + escHtml(String(a.meta.commit).slice(0, 7)) + "</span>");
+          }
           const nameEsc = escHtml(a.name);
           const entryEsc = escHtml(a.entry);
           return (
@@ -732,33 +860,269 @@
       );
     }
 
+    function appendLogEntry(boardKey, label, level, text) {
+      logEntries.push({
+        key: boardKey || "studio",
+        label: label || "studio",
+        color: boardColor(boardKey || "studio"),
+        level: String(level || "stdout"),
+        text: String(text || ""),
+        ts: new Date().toLocaleTimeString(),
+      });
+      if (logEntries.length > 500) {
+        logEntries.splice(0, logEntries.length - 500);
+      }
+      renderLogsConsole();
+    }
+
+    function renderLogsConsole() {
+      const box = $("insp-logs-pre");
+      if (!box) return;
+      const lvlFilter = ($("logs-level-sel") && $("logs-level-sel").value) || "all";
+      const txtFilter = (($("logs-filter-input") && $("logs-filter-input").value) || "").trim().toLowerCase();
+      const filtered = logEntries.filter((e) => {
+        if (lvlFilter === "warn_err" && e.level !== "error" && e.level !== "warn") return false;
+        if (lvlFilter === "stdout" && (e.level === "error" || e.level === "warn")) return false;
+        if (txtFilter && !e.text.toLowerCase().includes(txtFilter) && !e.label.toLowerCase().includes(txtFilter)) {
+          return false;
+        }
+        return true;
+      });
+      box.innerHTML = filtered
+        .map((e) => {
+          const lvlCls =
+            e.level === "error"
+              ? "log-lvl-error"
+              : e.level === "warn"
+              ? "log-lvl-warn"
+              : e.level === "watch"
+              ? "log-lvl-watch"
+              : e.level === "info"
+              ? "log-lvl-info"
+              : "";
+          return (
+            '<div class="log-line ' +
+            lvlCls +
+            '"><span class="log-board-tag" style="color:' +
+            escHtml(e.color) +
+            ';">[' +
+            escHtml(e.label) +
+            ']</span><span class="ota-dev-sub">[' +
+            escHtml(e.level) +
+            "]</span><span>" +
+            escHtml(e.text) +
+            "</span></div>"
+          );
+        })
+        .join("");
+      if ($("logs-autoscroll-chk") && $("logs-autoscroll-chk").checked) {
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
+    function heapBadgeClass(deltaKb) {
+      const d = Number(deltaKb) || 0;
+      if (d <= -16) return "heap-pill leak";
+      if (d < -4) return "heap-pill warn";
+      return "heap-pill ok";
+    }
+
+    function updateHeapStrip() {
+      const strip = $("logs-heap-strip");
+      if (!strip) return;
+      const chips = [];
+      fleetMap.forEach((dev, k) => {
+        const st = deviceStates.get(k);
+        const inv = deviceApps.get(k);
+        const delta = st ? st.heap_delta_kb : inv ? inv.heap_delta_kb : null;
+        if (delta === null || delta === undefined) return;
+        const dNum = Number(delta) || 0;
+        const sign = dNum > 0 ? "+" : "";
+        chips.push(
+          '<span class="' +
+            heapBadgeClass(dNum) +
+            '" style="border:1px solid ' +
+            escHtml(boardColor(k)) +
+            ';">' +
+            escHtml(boardShortLabel(dev)) +
+            ": " +
+            sign +
+            dNum +
+            " KB</span>"
+        );
+      });
+      strip.innerHTML = chips.join("");
+    }
+
     async function pollInspectedLogs(onceOnly) {
+      const scope = ($("logs-scope-sel") && $("logs-scope-sel").value) || "inspected";
+      let targets = [];
+      if (scope === "selected") {
+        targets = Array.from(fleetMap.values()).filter((d) => d._selected);
+      }
+      if (targets.length === 0) {
+        const single = fleetMap.get(inspectedKey);
+        if (single) targets = [single];
+      }
+
+      if (targets.length > 0) {
+        await Promise.all(
+          targets.map(async (dev) => {
+            const k = deviceKey(dev);
+            const curSeq = logSeqByDevice.get(k) || 0;
+            try {
+              const res = await Apps.fetchLogs(dev, curSeq, getFleetKey());
+              if (typeof res.seq === "number") logSeqByDevice.set(k, res.seq);
+              if (Array.isArray(res.lines) && res.lines.length) {
+                const lbl = boardShortLabel(dev);
+                res.lines.forEach((ln) => {
+                  logEntries.push({
+                    key: k,
+                    label: lbl,
+                    color: boardColor(k),
+                    level: String(ln.level || "stdout"),
+                    text: String(ln.text || ""),
+                    ts: new Date().toLocaleTimeString(),
+                  });
+                });
+                if (logEntries.length > 500) {
+                  logEntries.splice(0, logEntries.length - 500);
+                }
+              }
+              const prevInv = deviceApps.get(k) || {};
+              deviceApps.set(k, Object.assign({}, prevInv, {
+                running: res.running,
+                active_app: res.active_app,
+                last_exit: res.last_exit,
+                heap_delta_kb: res.heap_delta_kb,
+              }));
+              if (k === inspectedKey && $("insp-run-badge")) {
+                const delta = res.heap_delta_kb || 0;
+                const dStr = delta ? " | heap " + (delta > 0 ? "+" : "") + delta + " KB" : "";
+                $("insp-run-badge").textContent =
+                  (res.running ? "RUN: " + res.active_app : String(res.last_exit || "idle").toUpperCase()) + dStr;
+              }
+            } catch (_e) {
+              // Wait for next poll tick
+            }
+          })
+        );
+        renderLogsConsole();
+        updateHeapStrip();
+      }
+
+      if (!onceOnly && $("insp-logs-poll-chk") && $("insp-logs-poll-chk").checked) {
+        clearTimeout(logPollTimer);
+        logPollTimer = setTimeout(() => pollInspectedLogs(false), 1200);
+      }
+    }
+
+    function renderDevHooks(dev, state) {
+      const grid = $("devhooks-telemetry-grid");
+      const wrap = $("devhooks-actions-wrap");
+      const heapPill = $("devhooks-heap-badge");
+      if (!grid || !wrap) return;
+
+      const delta = state && typeof state.heap_delta_kb === "number" ? state.heap_delta_kb : null;
+      if (heapPill) {
+        if (delta === null) {
+          heapPill.textContent = "Heap Δ --";
+          heapPill.className = "heap-pill";
+        } else {
+          const sign = delta > 0 ? "+" : "";
+          heapPill.textContent = "Heap Δ " + sign + delta + " KB (" + (state.heap_now_kb || 0) + " KB free)";
+          heapPill.className = heapBadgeClass(delta);
+        }
+      }
+
+      const tel = (state && state.telemetry && typeof state.telemetry === "object") ? state.telemetry : {};
+      const telKeys = Object.keys(tel);
+      if (telKeys.length === 0) {
+        grid.innerHTML =
+          '<div class="ota-empty">Run an app exposing <code>TELEMETRY</code> / <code>ACTIONS</code> to inspect live state.</div>';
+      } else {
+        grid.innerHTML = telKeys
+          .map((k) => {
+            const val = tel[k];
+            const disp = typeof val === "object" ? JSON.stringify(val) : String(val);
+            return (
+              '<div class="devhook-metric"><div class="devhook-metric-k">' +
+              escHtml(k) +
+              '</div><div class="devhook-metric-v">' +
+              escHtml(disp) +
+              "</div></div>"
+            );
+          })
+          .join("");
+      }
+
+      const actions = state && Array.isArray(state.actions) ? state.actions : [];
+      if (actions.length === 0) {
+        wrap.innerHTML = "";
+        return;
+      }
+      wrap.innerHTML = actions
+        .map(
+          (act) =>
+            '<button type="button" class="btn btn-primary btn-sm devhook-act-btn" data-action="' +
+            escHtml(act) +
+            '">&#9654; ' +
+            escHtml(act) +
+            "</button>"
+        )
+        .join("");
+
+      wrap.querySelectorAll(".devhook-act-btn").forEach((btn) => {
+        btn.addEventListener("click", () => invokeHookAction(btn.dataset.action));
+      });
+    }
+
+    async function invokeHookAction(actionName) {
+      const fleetMode = Boolean($("devhooks-fleet-chk") && $("devhooks-fleet-chk").checked);
+      const rawArg = ($("devhooks-arg-input") && $("devhooks-arg-input").value) || "";
+      const parsedArg = Apps.parseActionArgInput(rawArg);
+      const resBox = $("devhooks-result");
+      let targets = fleetMode
+        ? Array.from(fleetMap.values()).filter((d) => d._selected && !d._busy)
+        : [];
+      if (!fleetMode && fleetMap.has(inspectedKey)) {
+        targets = [fleetMap.get(inspectedKey)];
+      }
+      if (!targets.length) return;
+
+      const outputs = [];
+      await OTA.runFleetBatch(
+        targets,
+        async (dev) => {
+          const out = await Apps.invokeAppAction(dev, actionName, parsedArg, getFleetKey());
+          const lbl = boardShortLabel(dev);
+          outputs.push(lbl + " -> " + JSON.stringify(out.result));
+          appendLogEntry(deviceKey(dev), lbl, "info", "[ACTION " + actionName + "] " + JSON.stringify(out.result));
+        },
+        { concurrency: 3 }
+      );
+      if (resBox) {
+        resBox.textContent = outputs.join("\n");
+        resBox.style.display = outputs.length ? "block" : "none";
+      }
+      await refreshDevHooks(true);
+    }
+
+    async function refreshDevHooks(onceOnly) {
       const dev = fleetMap.get(inspectedKey);
-      if (!dev) return;
-      try {
-        const res = await Apps.fetchLogs(dev, logSeq, getFleetKey());
-        if (typeof res.seq === "number") logSeq = res.seq;
-        const pre = $("insp-logs-pre");
-        if (pre && Array.isArray(res.lines) && res.lines.length) {
-          const chunk = res.lines.map((ln) => "[" + (ln.level || "out") + "] " + ln.text).join("\n") + "\n";
-          pre.textContent += chunk;
-          if (pre.textContent.length > 24000) {
-            pre.textContent = pre.textContent.slice(-20000);
-          }
-          pre.scrollTop = pre.scrollHeight;
+      if (dev) {
+        try {
+          const st = await Apps.fetchAppState(dev, getFleetKey());
+          deviceStates.set(deviceKey(dev), st);
+          renderDevHooks(dev, st);
+          updateHeapStrip();
+        } catch (_e) {
+          // Ignore transient polling failures
         }
-        if ($("insp-run-badge")) {
-          const delta = res.heap_delta_kb || 0;
-          const dStr = delta ? " | heap " + (delta > 0 ? "+" : "") + delta + " KB" : "";
-          $("insp-run-badge").textContent = (res.running ? "RUN: " + res.active_app : String(res.last_exit || "idle").toUpperCase()) + dStr;
-        }
-      } catch (_e) {
-        // Wait for next poll tick or explicit user refresh
-      } finally {
-        if (!onceOnly && $("insp-logs-poll-chk") && $("insp-logs-poll-chk").checked) {
-          clearTimeout(logPollTimer);
-          logPollTimer = setTimeout(() => pollInspectedLogs(false), 1200);
-        }
+      }
+      if (!onceOnly && $("devhooks-poll-chk") && $("devhooks-poll-chk").checked) {
+        clearTimeout(statePollTimer);
+        statePollTimer = setTimeout(() => refreshDevHooks(false), 1800);
       }
     }
 
@@ -857,75 +1221,443 @@
 
     // --- Deploy & Fleet Batch Orchestration ---
     async function runBulkDeploy() {
-      saveActiveCodeBuffer();
-      const appCheck = Apps.validateAppName(studioState.app_name);
-      if (!appCheck.ok) {
-        alert(appCheck.error);
-        return;
-      }
-      let baseCfg = {};
-      if (studioState.deploy_mode !== "code_only") {
-        try {
-          baseCfg = parseBaseConfigSafe();
-        } catch (err) {
-          alert("Fix Base Config JSON first: " + err.message);
-          setStudioTab("base");
+      if (deployBusy) return;
+      deployBusy = true;
+      try {
+        saveActiveCodeBuffer();
+        const appCheck = Apps.validateAppName(studioState.app_name);
+        if (!appCheck.ok) {
+          alert(appCheck.error);
           return;
         }
-      }
-      const targets = Array.from(fleetMap.values()).filter((d) => d._selected && !d._busy);
-      if (!targets.length) return;
-      const conc = parseInt(($("apps-concurrency") && $("apps-concurrency").value) || "3", 10) || 3;
-      const statusEl = $("apps-scan-status");
-      if (statusEl) statusEl.textContent = "Deploying '" + appCheck.name + "' to " + targets.length + " device(s)...";
-
-      await OTA.runFleetBatch(
-        targets,
-        async (dev, idx) => {
-          dev._busy = true;
-          dev._state = "busy";
-          dev._pct = 15;
-          dev._msg = "Starting deploy...";
-          renderFleetTable();
+        let baseCfg = {};
+        if (studioState.deploy_mode !== "code_only") {
           try {
-            await Apps.deployAppToDevice(dev, {
-              appName: appCheck.name,
-              files: studioState.files,
-              baseConfig: baseCfg,
-              deviceOverrides: studioState.device_overrides,
-              deviceIndex: idx,
-              deployMode: studioState.deploy_mode,
-              runAfterDeploy: studioState.run_after_deploy,
-              rollbackGuard: studioState.rollback_guard,
-              autostart: studioState.autostart,
-              otaKey: getFleetKey(),
-              onState: (_st, msg) => {
-                dev._pct = 65;
-                dev._msg = msg;
-                renderFleetTable();
-              },
-            });
-            dev._pct = 100;
-            dev._state = "done";
-            dev._msg = studioState.run_after_deploy ? "Deployed & running!" : "Deployed!";
-            if (deviceKey(dev) === inspectedKey) {
-              await refreshInspectorApps(dev);
-              if (studioState.run_after_deploy) pollInspectedLogs(false);
-            }
+            baseCfg = parseBaseConfigSafe();
           } catch (err) {
-            dev._state = "error";
-            dev._msg = err.message;
-            if (err.likelyMixedContent) showMixedBannerIfBlocked();
-            throw err;
-          } finally {
-            dev._busy = false;
-            renderFleetTable();
+            alert("Fix Base Config JSON first: " + err.message);
+            setStudioTab("base");
+            return;
           }
-        },
-        { concurrency: conc }
-      );
+        }
+        const targets = Array.from(fleetMap.values()).filter((d) => d._selected && !d._busy);
+        if (!targets.length) return;
+        const conc = parseInt(($("apps-concurrency") && $("apps-concurrency").value) || "3", 10) || 3;
+        const statusEl = $("apps-scan-status");
+        if (statusEl) statusEl.textContent = "Deploying '" + appCheck.name + "' to " + targets.length + " device(s)...";
 
-      if (statusEl) statusEl.textContent = "Deploy batch complete for '" + appCheck.name + "'.";
+        await OTA.runFleetBatch(
+          targets,
+          async (dev, idx) => {
+            dev._busy = true;
+            dev._state = "busy";
+            dev._pct = 15;
+            dev._msg = "Starting deploy...";
+            renderFleetTable();
+            try {
+              await Apps.deployAppToDevice(dev, {
+                appName: appCheck.name,
+                files: studioState.files,
+                baseConfig: baseCfg,
+                deviceOverrides: studioState.device_overrides,
+                deviceIndex: idx,
+                deployMode: studioState.deploy_mode,
+                runAfterDeploy: studioState.run_after_deploy,
+                rollbackGuard: studioState.rollback_guard,
+                autostart: studioState.autostart,
+                meta: studioState.source_meta || undefined,
+                otaKey: getFleetKey(),
+                onState: (_st, msg) => {
+                  dev._pct = 65;
+                  dev._msg = msg;
+                  renderFleetTable();
+                },
+              });
+              dev._pct = 100;
+              dev._state = "done";
+              dev._msg = studioState.run_after_deploy ? "Deployed & running!" : "Deployed!";
+              await refreshInspectorApps(dev);
+              if (deviceKey(dev) === inspectedKey && studioState.run_after_deploy) {
+                pollInspectedLogs(false);
+                refreshDevHooks(false);
+              }
+            } catch (err) {
+              dev._state = "error";
+              dev._msg = err.message;
+              if (err.likelyMixedContent) showMixedBannerIfBlocked();
+              throw err;
+            } finally {
+              dev._busy = false;
+              renderFleetTable();
+            }
+          },
+          { concurrency: conc }
+        );
+
+        if (statusEl) statusEl.textContent = "Deploy batch complete for '" + appCheck.name + "'.";
+      } finally {
+        deployBusy = false;
+      }
+    }
+
+    // --- GitHub Source, Git ETag Watch & Local IDE Folder Watch ---
+    function loadGhPatInitial() {
+      let memPat = "";
+      try {
+        memPat = localStorage.getItem(GH_PAT_KEY) || "";
+      } catch (_e) {}
+      let sessPat = "";
+      try {
+        sessPat = sessionStorage.getItem(GH_PAT_SESS_KEY) || "";
+      } catch (_e) {}
+      if ($("gh-pat-input")) $("gh-pat-input").value = memPat || sessPat || "";
+      if ($("gh-pat-remember")) $("gh-pat-remember").checked = Boolean(memPat);
+    }
+
+    function getGhPat() {
+      return ($("gh-pat-input") && $("gh-pat-input").value.trim()) || "";
+    }
+
+    function persistGhPat() {
+      const val = getGhPat();
+      const rem = Boolean($("gh-pat-remember") && $("gh-pat-remember").checked);
+      try {
+        sessionStorage.setItem(GH_PAT_SESS_KEY, val);
+      } catch (_e) {}
+      try {
+        if (rem && val) localStorage.setItem(GH_PAT_KEY, val);
+        else localStorage.removeItem(GH_PAT_KEY);
+      } catch (_e) {}
+    }
+
+    function renderSavedGhRepos() {
+      const sel = $("gh-saved-repos");
+      if (!sel) return;
+      const cur = ghSession.slug || "";
+      sel.innerHTML = '<option value="">-- Recent GitHub repos --</option>' +
+        savedGhRepos.map((r) => '<option value="' + escHtml(r) + '">' + escHtml(r) + "</option>").join("");
+      if (cur && savedGhRepos.includes(cur)) sel.value = cur;
+    }
+
+    function rememberGhRepo(slug) {
+      if (!slug) return;
+      const idx = savedGhRepos.indexOf(slug);
+      if (idx >= 0) savedGhRepos.splice(idx, 1);
+      savedGhRepos.unshift(slug);
+      if (savedGhRepos.length > 15) savedGhRepos.length = 15;
+      saveJson(GH_REPOS_KEY, savedGhRepos);
+      renderSavedGhRepos();
+    }
+
+    async function refreshGhSubfolders() {
+      if (!GH || !ghSession.owner || !ghSession.commit) return;
+      const treeInfo = await GH.fetchTreeFiles(
+        ghSession.owner,
+        ghSession.repo,
+        ghSession.commit,
+        ghSession.subpath,
+        getGhPat()
+      );
+      ghSession.subfolders = treeInfo.subfolders || [""];
+      const subSel = $("gh-subpath-select");
+      if (subSel) {
+        const cur = ghSession.subpath || "";
+        subSel.innerHTML = ghSession.subfolders
+          .map((sf) => '<option value="' + escHtml(sf) + '">' + (sf ? "/" + escHtml(sf) : "/ (Repo Root)") + "</option>")
+          .join("");
+        subSel.value = ghSession.subfolders.includes(cur) ? cur : "";
+        ghSession.subpath = subSel.value;
+      }
+    }
+
+    async function selectGhRef(refName) {
+      if (!GH || !ghSession.owner || !refName) return;
+      ghSession.ref = refName;
+      const commits = await GH.fetchCommits(ghSession.owner, ghSession.repo, refName, getGhPat(), 15);
+      ghSession.commits = commits;
+      const cSel = $("gh-commit-select");
+      if (cSel) {
+        cSel.innerHTML = commits
+          .map((c) => '<option value="' + escHtml(c.sha) + '">' + escHtml(c.short_sha + " - " + c.message) + "</option>")
+          .join("");
+        if (commits.length) {
+          cSel.value = commits[0].sha;
+          ghSession.commit = commits[0].sha;
+        }
+      }
+      if (ghSession.commit) await refreshGhSubfolders();
+      if ($("gh-load-btn")) $("gh-load-btn").disabled = !ghSession.commit;
+      if ($("gh-load-deploy-btn")) $("gh-load-deploy-btn").disabled = !ghSession.commit;
+      if ($("gh-watch-btn")) $("gh-watch-btn").disabled = !ghSession.commit;
+    }
+
+    async function connectGitHubRepo(rawInput) {
+      if (!GH) return;
+      const parsed = GH.parseRepoInput(rawInput);
+      if (!parsed.ok) {
+        alert(parsed.error);
+        return;
+      }
+      persistGhPat();
+      const statusEl = $("gh-watch-status");
+      if (statusEl) statusEl.textContent = "Connecting to " + parsed.slug + "...";
+      try {
+        const info = await GH.fetchRepoInfo(parsed.owner, parsed.repo, getGhPat());
+        ghSession.owner = info.owner;
+        ghSession.repo = info.repo;
+        ghSession.slug = info.owner + "/" + info.repo;
+        ghSession.private = info.private;
+        ghSession.subpath = parsed.hintSubpath || "";
+        rememberGhRepo(ghSession.slug);
+        if ($("gh-repo-input")) $("gh-repo-input").value = ghSession.slug;
+
+        const refs = await GH.fetchRefs(info.owner, info.repo, getGhPat());
+        const rSel = $("gh-ref-select");
+        const wantRef = parsed.hintRef || info.default_branch || "main";
+        if (rSel) {
+          const bOpts = refs.branches.map((b) => '<option value="' + escHtml(b.name) + '">branch: ' + escHtml(b.name) + "</option>");
+          const tOpts = refs.tags.map((t) => '<option value="' + escHtml(t.name) + '">tag: ' + escHtml(t.name) + "</option>");
+          rSel.innerHTML = [...bOpts, ...tOpts].join("") || '<option value="' + escHtml(wantRef) + '">' + escHtml(wantRef) + "</option>";
+          rSel.value = wantRef;
+        }
+        await selectGhRef((rSel && rSel.value) || wantRef);
+        if (statusEl) {
+          statusEl.textContent =
+            "Connected to " + ghSession.slug + (info.private ? " (Private)" : " (Public)") + " @ " + (ghSession.commit || "").slice(0, 7);
+        }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = "GitHub error: " + err.message;
+      }
+    }
+
+    async function applyGitHubCommit(owner, repo, ref, sha, subpath, deployAfter) {
+      if (!GH) return;
+      const includeConfig = !($("gh-load-cfg-chk") && !$("gh-load-cfg-chk").checked);
+      const bundle = await GH.loadAppFromCommit(
+        owner,
+        repo,
+        sha,
+        subpath,
+        { pat: getGhPat(), ref, includeConfig }
+      );
+      studioState.app_name = bundle.app_name;
+      studioState.files = bundle.files;
+      if (bundle.has_repo_config && bundle.base_config) {
+        studioState.base_config_text = JSON.stringify(bundle.base_config, null, 2);
+      }
+      studioState.source_meta = bundle.meta;
+      activeFileIdx = 0;
+      syncStudioInputsFromState();
+      scheduleDraftSave();
+      renderFleetTable();
+      appendLogEntry(
+        "github",
+        "GitHub",
+        "watch",
+        "Loaded " + bundle.meta.repo + "@" + sha.slice(0, 7) + " (" + bundle.files.length + " file(s))"
+      );
+      if (deployAfter) {
+        await runBulkDeploy();
+      }
+    }
+
+    async function checkGitWatchTick() {
+      if (!gitWatch.active || gitWatch.checking || !GH) return;
+      gitWatch.checking = true;
+      try {
+        const res = await GH.fetchHeadCommit(
+          gitWatch.owner,
+          gitWatch.repo,
+          gitWatch.ref,
+          getGhPat(),
+          gitWatch.etag
+        );
+        if (res.etag) gitWatch.etag = res.etag;
+        const rateTxt = res.rateRemaining ? " (quota left: " + res.rateRemaining + ")" : "";
+        if (!res.changed) {
+          if ($("gh-watch-status")) {
+            $("gh-watch-status").textContent =
+              "ETag 304 unchanged @ " + (gitWatch.lastSha || "").slice(0, 7) + " at " + new Date().toLocaleTimeString() + rateTxt;
+          }
+          return;
+        }
+        if (res.sha && res.sha !== gitWatch.lastSha) {
+          gitWatch.lastSha = res.sha;
+          ghSession.commit = res.sha;
+          updateWatcherBanner();
+          appendLogEntry(
+            "watch",
+            "GIT WATCH",
+            "watch",
+            "New commit " + res.short_sha + " (" + res.message + ") -> auto-deploying..."
+          );
+          await applyGitHubCommit(
+            gitWatch.owner,
+            gitWatch.repo,
+            gitWatch.ref,
+            res.sha,
+            gitWatch.subpath,
+            true
+          );
+          if ($("gh-watch-status")) {
+            $("gh-watch-status").textContent =
+              "Auto-deployed commit " + res.short_sha + " at " + new Date().toLocaleTimeString() + rateTxt;
+          }
+        }
+      } catch (err) {
+        appendLogEntry("watch", "GIT WATCH", "warn", "Poll error: " + err.message);
+      } finally {
+        gitWatch.checking = false;
+      }
+    }
+
+    function stopGitWatch() {
+      gitWatch.active = false;
+      clearInterval(gitWatch.timer);
+      gitWatch.timer = null;
+      if ($("gh-watch-btn")) {
+        $("gh-watch-btn").textContent = "Start Watch";
+        $("gh-watch-btn").classList.remove("btn-live-on");
+      }
+      updateWatcherBanner();
+    }
+
+    function startGitWatch() {
+      if (!GH || !ghSession.owner || !ghSession.ref) return;
+      stopGitWatch();
+      gitWatch.active = true;
+      gitWatch.owner = ghSession.owner;
+      gitWatch.repo = ghSession.repo;
+      gitWatch.ref = ghSession.ref;
+      gitWatch.subpath = ghSession.subpath || "";
+      gitWatch.lastSha = ghSession.commit || "";
+      gitWatch.etag = "";
+      gitWatch.intervalSec = parseInt(($("gh-watch-interval") && $("gh-watch-interval").value) || "30", 10) || 30;
+      if ($("gh-watch-btn")) {
+        $("gh-watch-btn").textContent = "Stop Watch";
+        $("gh-watch-btn").classList.add("btn-live-on");
+      }
+      updateWatcherBanner();
+      appendLogEntry(
+        "watch",
+        "GIT WATCH",
+        "watch",
+        "Watching " + gitWatch.owner + "/" + gitWatch.repo + "@" + gitWatch.ref + " every " + gitWatch.intervalSec + "s"
+      );
+      gitWatch.timer = setInterval(checkGitWatchTick, gitWatch.intervalSec * 1000);
+      checkGitWatchTick();
+    }
+
+    function stopLocalWatch() {
+      localWatch.active = false;
+      clearInterval(localWatch.timer);
+      localWatch.timer = null;
+      localWatch.dirHandle = null;
+      localWatch.snapshots.clear();
+      if ($("local-watch-btn")) {
+        $("local-watch-btn").textContent = "Watch Folder (IDE)";
+        $("local-watch-btn").classList.remove("btn-live-on");
+      }
+      updateWatcherBanner();
+    }
+
+    async function readDirectoryFiles(dirHandle) {
+      const files = [];
+      for await (const [name, handle] of dirHandle.entries()) {
+        if (name.startsWith(".")) continue;
+        if (handle.kind === "file" && (name.endsWith(".py") || name.endsWith(".json"))) {
+          const f = await handle.getFile();
+          files.push({ path: name, file: f });
+        } else if (handle.kind === "directory") {
+          for await (const [subName, subHandle] of handle.entries()) {
+            if (!subName.startsWith(".") && subHandle.kind === "file" && (subName.endsWith(".py") || subName.endsWith(".json"))) {
+              const sf = await subHandle.getFile();
+              files.push({ path: name + "/" + subName, file: sf });
+            }
+          }
+        }
+      }
+      files.sort((a, b) => a.path.localeCompare(b.path));
+      return files;
+    }
+
+    async function pollLocalFolderTick() {
+      if (!localWatch.active || localWatch.checking || !localWatch.dirHandle) return;
+      localWatch.checking = true;
+      try {
+        const scanned = await readDirectoryFiles(localWatch.dirHandle);
+        const changed = [];
+        for (const item of scanned) {
+          const stamp = item.file.lastModified + ":" + item.file.size;
+          if (localWatch.snapshots.get(item.path) !== stamp) {
+            changed.push(item);
+            localWatch.snapshots.set(item.path, stamp);
+          }
+        }
+        if (changed.length > 0) {
+          const pyList = [];
+          let cfgText = null;
+          for (const item of scanned) {
+            const text = await item.file.text();
+            if (item.path === "config.json" || item.path.endsWith("/config.json")) {
+              cfgText = text;
+            } else if (item.path.endsWith(".py")) {
+              pyList.push({ path: item.path, content: text });
+            }
+          }
+          if (pyList.length) {
+            if (pyList.length === 1 && !pyList[0].path.includes("/")) {
+              studioState.app_name = pyList[0].path.replace(/\.py$/i, "");
+            } else {
+              studioState.app_name = localWatch.dirName.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48) || studioState.app_name;
+            }
+            studioState.files = pyList;
+          }
+          if (cfgText !== null) studioState.base_config_text = cfgText;
+          studioState.source_meta = { source: "local_folder", folder: localWatch.dirName };
+          syncStudioInputsFromState();
+          scheduleDraftSave();
+          appendLogEntry(
+            "watch",
+            "LOCAL WATCH",
+            "watch",
+            "Detected save in " + changed.map((c) => c.path).join(", ") + " -> auto-deploying..."
+          );
+          await runBulkDeploy();
+        }
+      } catch (err) {
+        appendLogEntry("watch", "LOCAL WATCH", "warn", "Folder poll error: " + err.message);
+        stopLocalWatch();
+      } finally {
+        localWatch.checking = false;
+      }
+    }
+
+    async function startLocalWatch() {
+      if (typeof global.showDirectoryPicker !== "function") {
+        alert("Watch Folder requires Chromium (Chrome/Edge) over HTTPS or localhost.");
+        return;
+      }
+      try {
+        const handle = await global.showDirectoryPicker({ mode: "read" });
+        stopLocalWatch();
+        localWatch.active = true;
+        localWatch.dirHandle = handle;
+        localWatch.dirName = handle.name || "local";
+        localWatch.snapshots.clear();
+        if ($("local-watch-btn")) {
+          $("local-watch-btn").textContent = "Stop Folder Watch";
+          $("local-watch-btn").classList.add("btn-live-on");
+        }
+        updateWatcherBanner();
+        appendLogEntry("watch", "LOCAL WATCH", "watch", "Watching local folder '" + localWatch.dirName + "'");
+        await pollLocalFolderTick();
+        localWatch.timer = setInterval(pollLocalFolderTick, 800);
+      } catch (err) {
+        if (err && err.name !== "AbortError") {
+          appendLogEntry("watch", "LOCAL WATCH", "warn", err.message);
+        }
+      }
     }
 
     // --- Wire Event Listeners ---
@@ -1360,13 +2092,169 @@
     }
     if ($("insp-logs-clear") && $("insp-logs-pre")) {
       $("insp-logs-clear").addEventListener("click", () => {
-        $("insp-logs-pre").textContent = "";
+        logEntries.length = 0;
+        $("insp-logs-pre").innerHTML = "";
       });
+    }
+    if ($("insp-logs-download")) {
+      $("insp-logs-download").addEventListener("click", () => {
+        const txt = logEntries
+          .map((e) => e.ts + " [" + e.label + "] [" + e.level + "] " + e.text)
+          .join("\n");
+        const url = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "pylotos-fleet-" + new Date().toISOString().replace(/[:.]/g, "-") + ".log";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      });
+    }
+    ["logs-level-sel", "logs-filter-input"].forEach((id) => {
+      if ($(id)) $(id).addEventListener("input", renderLogsConsole);
+    });
+    if ($("logs-scope-sel")) {
+      $("logs-scope-sel").addEventListener("change", () => pollInspectedLogs(true));
     }
     if ($("insp-logs-poll-chk")) {
       $("insp-logs-poll-chk").addEventListener("change", () => {
         if ($("insp-logs-poll-chk").checked) pollInspectedLogs(false);
         else clearTimeout(logPollTimer);
+      });
+    }
+    if ($("devhooks-refresh-btn")) {
+      $("devhooks-refresh-btn").addEventListener("click", () => refreshDevHooks(true));
+    }
+    if ($("devhooks-poll-chk")) {
+      $("devhooks-poll-chk").addEventListener("change", () => {
+        if ($("devhooks-poll-chk").checked) refreshDevHooks(false);
+        else clearTimeout(statePollTimer);
+      });
+    }
+
+    // GitHub & Watchers UI listeners
+    loadGhPatInitial();
+    renderSavedGhRepos();
+    if ($("gh-pat-toggle") && $("gh-pat-input")) {
+      $("gh-pat-toggle").addEventListener("click", () => {
+        const pw = $("gh-pat-input").type === "password";
+        $("gh-pat-input").type = pw ? "text" : "password";
+        $("gh-pat-toggle").textContent = pw ? "Hide" : "Show";
+      });
+    }
+    if ($("gh-pat-input")) $("gh-pat-input").addEventListener("change", persistGhPat);
+    if ($("gh-pat-remember")) $("gh-pat-remember").addEventListener("change", persistGhPat);
+    if ($("gh-pat-clear")) {
+      $("gh-pat-clear").addEventListener("click", () => {
+        if ($("gh-pat-input")) $("gh-pat-input").value = "";
+        persistGhPat();
+      });
+    }
+    if ($("gh-saved-repos")) {
+      $("gh-saved-repos").addEventListener("change", () => {
+        const slug = $("gh-saved-repos").value;
+        if (slug && $("gh-repo-input")) {
+          $("gh-repo-input").value = slug;
+          connectGitHubRepo(slug);
+        }
+      });
+    }
+    if ($("gh-del-repo-btn") && $("gh-saved-repos")) {
+      $("gh-del-repo-btn").addEventListener("click", () => {
+        const slug = $("gh-saved-repos").value || ($("gh-repo-input") && $("gh-repo-input").value.trim());
+        if (!slug) return;
+        const idx = savedGhRepos.indexOf(slug);
+        if (idx >= 0) savedGhRepos.splice(idx, 1);
+        saveJson(GH_REPOS_KEY, savedGhRepos);
+        renderSavedGhRepos();
+      });
+    }
+    if ($("gh-connect-btn") && $("gh-repo-input")) {
+      $("gh-connect-btn").addEventListener("click", () => connectGitHubRepo($("gh-repo-input").value));
+      $("gh-repo-input").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          connectGitHubRepo($("gh-repo-input").value);
+        }
+      });
+    }
+    if ($("gh-ref-select")) {
+      $("gh-ref-select").addEventListener("change", () => selectGhRef($("gh-ref-select").value));
+    }
+    if ($("gh-commit-select")) {
+      $("gh-commit-select").addEventListener("change", async () => {
+        ghSession.commit = $("gh-commit-select").value;
+        await refreshGhSubfolders();
+      });
+    }
+    if ($("gh-subpath-select")) {
+      $("gh-subpath-select").addEventListener("change", () => {
+        ghSession.subpath = $("gh-subpath-select").value;
+      });
+    }
+    if ($("gh-load-btn")) {
+      $("gh-load-btn").addEventListener("click", async () => {
+        try {
+          await applyGitHubCommit(ghSession.owner, ghSession.repo, ghSession.ref, ghSession.commit, ghSession.subpath, false);
+          setStudioTab("code");
+        } catch (err) {
+          alert("GitHub load failed: " + err.message);
+        }
+      });
+    }
+    if ($("gh-load-deploy-btn")) {
+      $("gh-load-deploy-btn").addEventListener("click", async () => {
+        try {
+          await applyGitHubCommit(ghSession.owner, ghSession.repo, ghSession.ref, ghSession.commit, ghSession.subpath, true);
+        } catch (err) {
+          alert("GitHub deploy failed: " + err.message);
+        }
+      });
+    }
+    if ($("gh-watch-btn")) {
+      $("gh-watch-btn").addEventListener("click", () => {
+        if (gitWatch.active) stopGitWatch();
+        else startGitWatch();
+      });
+    }
+    if ($("local-watch-btn")) {
+      if (typeof global.showDirectoryPicker !== "function") {
+        $("local-watch-btn").disabled = true;
+        $("local-watch-btn").title = "Requires Chromium (Chrome/Edge) over HTTPS or localhost";
+      } else {
+        $("local-watch-btn").addEventListener("click", () => {
+          if (localWatch.active) stopLocalWatch();
+          else startLocalWatch();
+        });
+      }
+    }
+    if ($("studio-watcher-stop-btn")) {
+      $("studio-watcher-stop-btn").addEventListener("click", () => {
+        stopGitWatch();
+        stopLocalWatch();
+      });
+    }
+    if ($("apps-sel-outdated-commit")) {
+      $("apps-sel-outdated-commit").addEventListener("click", async () => {
+        const m = studioState.source_meta;
+        if (!GH || !m || !m.commit) return;
+        const appName = Apps.validateAppName(studioState.app_name).name || studioState.app_name;
+        const vis = visibleDevices();
+        await Promise.all(
+          vis.map(async (dev) => {
+            const k = deviceKey(dev);
+            if (!deviceApps.has(k)) {
+              try {
+                deviceApps.set(k, await Apps.listApps(dev));
+              } catch (_e) {}
+            }
+            const inv = deviceApps.get(k);
+            const drift = GH.isDeviceCommitOutdated(inv, appName, m.repo, m.commit);
+            if (!dev._busy) dev._selected = Boolean(drift.outdated);
+          })
+        );
+        renderFleetTable();
       });
     }
 
@@ -1375,6 +2263,7 @@
     setStudioTab("code");
     renderGroupBar();
     renderFleetTable();
+    updateWatcherBanner();
 
     const queryDev = new URLSearchParams(global.location.search).get("device") || "";
     const autoHosts = Array.from(
@@ -1401,6 +2290,8 @@
       }
       if (inspectedKey && fleetMap.has(inspectedKey)) {
         refreshInspectorApps(fleetMap.get(inspectedKey));
+        refreshDevHooks(false);
+        pollInspectedLogs(false);
       }
     });
   });

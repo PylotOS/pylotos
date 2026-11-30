@@ -86,6 +86,7 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert (out_dir / "apps" / "index.html").is_file()
     assert (out_dir / "app" / "index.html").is_file()
     assert (out_dir / "apps" / "app_mgr.js").is_file()
+    assert (out_dir / "apps" / "github_source.js").is_file()
     assert (out_dir / "apps" / "apps_ui.js").is_file()
     assert (out_dir / "apps" / "ota_lan.js").is_file()
     assert (out_dir / "apps" / "fb_stream.js").is_file()
@@ -94,6 +95,11 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     apps_html = (out_dir / "apps" / "index.html").read_text(encoding="utf-8")
     assert "studio-overrides-list" in apps_html
     assert "insp-logs-pre" in apps_html
+    assert "studio-panel-github" in apps_html
+    assert "gh-watch-btn" in apps_html
+    assert "local-watch-btn" in apps_html
+    assert "devhooks-card" in apps_html
+    assert "apps-sel-outdated-commit" in apps_html
 
     manifest = json.loads((out_dir / "site.webmanifest").read_text(encoding="utf-8"))
     assert manifest["name"] == "PylotOS"

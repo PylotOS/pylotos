@@ -2725,7 +2725,7 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
     """Generate the dedicated ``apps/index.html`` LAN Fleet App & Config Studio (plus ``/app/`` alias)."""
     apps_dir = output_dir / "apps"
     apps_dir.mkdir(parents=True, exist_ok=True)
-    for asset_js in ("ota_lan.js", "fb_stream.js", "app_mgr.js", "apps_ui.js"):
+    for asset_js in ("ota_lan.js", "fb_stream.js", "app_mgr.js", "github_source.js", "apps_ui.js"):
         src = WEBSITE_DIR / asset_js
         if src.is_file():
             shutil.copy2(src, apps_dir / asset_js)
@@ -2738,13 +2738,14 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
 
     head = render_head(
         "PylotOS App Manager — LAN Fleet /apps & Config Studio",
-        "Deploy Python /apps and per-device JSON configurations across your PylotOS LAN fleet, monitor live LCD & Wi-Fi logs, and toggle boot auto-start.",
+        "Deploy Python /apps and per-device JSON configurations across your PylotOS LAN fleet, connect GitHub repos with ETag auto-deploy, monitor multi-board logs & Dev Hooks, and control Live LCD.",
         "../",
         extra_head=(
             f'\n  <script>window.PYLOT_CATALOG_BOARDS = {board_json_safe};</script>'
             '\n  <script defer src="./ota_lan.js"></script>'
             '\n  <script defer src="./fb_stream.js"></script>'
             '\n  <script defer src="./app_mgr.js"></script>'
+            '\n  <script defer src="./github_source.js"></script>'
             '\n  <script defer src="./apps_ui.js"></script>'
         ),
     )
@@ -2757,10 +2758,10 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
 
 <main class="container">
   <section class="page-head">
-    <span class="eyebrow">Phase 6.2 &middot; Wireless Fleet /apps Studio (:8266)</span>
+    <span class="eyebrow">Phase 6.3 &middot; Wireless Fleet /apps Studio (:8266)</span>
     <h1>LAN Fleet App &amp; Config Manager</h1>
     <p>
-      Deploy shared MicroPython code across your PylotOS fleet while resolving per-device JSON configurations (<code>/apps/&lt;app&gt;.json</code>), templates (<code>{{{{hostname}}}}</code>, <code>{{{{ip}}}}</code>), live Wi-Fi logs, and Live LCD stream &mdash; with zero USB cable.
+      Deploy shared MicroPython code from Local IDE Folders or GitHub (public &amp; private PAT repos) with per-device JSON configs (<code>{{{{hostname}}}}</code>, <code>{{{{ip}}}}</code>), ETag auto-watch, color-coded multi-board logs, and interactive <code>TELEMETRY</code>/<code>ACTIONS</code> Dev Hooks.
     </p>
   </section>
 
@@ -2805,6 +2806,7 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
       <div class="ota-bulk-actions">
         <span id="apps-scan-status" class="ota-scan-status">Auto-probing saved LAN boards&hellip;</span>
         <button type="button" class="filter-btn" id="apps-sel-all">Select Visible</button>
+        <button type="button" class="filter-btn" id="apps-sel-outdated-commit" disabled title="Select boards whose installed commit differs from loaded GitHub commit">Select Outdated Commit</button>
         <button type="button" class="filter-btn" id="apps-clear-btn">Clear</button>
         <label class="ota-conc-lbl">Parallel
           <select id="apps-concurrency" class="lcd-scale-select">
@@ -2865,6 +2867,14 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
         <button type="button" class="filter-btn" data-studio-tab="base">Base Config (.json)</button>
         <button type="button" class="filter-btn" data-studio-tab="overrides">Per-Device Overrides</button>
         <button type="button" class="filter-btn" data-studio-tab="preview">Resolved Preview</button>
+        <button type="button" class="filter-btn" data-studio-tab="github">GitHub Repo</button>
+        <span class="apps-badge git" id="studio-source-pill" style="margin-left:auto;">Draft</span>
+      </div>
+
+      <div id="studio-watcher-banner" class="watcher-banner" style="display:none;">
+        <span class="watcher-dot"></span>
+        <span id="studio-watcher-text" style="flex:1;">Watcher active</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="studio-watcher-stop-btn">Stop Watch</button>
       </div>
 
       <div id="studio-panel-code">
@@ -2872,6 +2882,7 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
           <div id="studio-file-tabs" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
           <button type="button" class="btn btn-secondary btn-sm" id="studio-add-file-btn">+ Module</button>
           <button type="button" class="btn btn-secondary btn-sm" id="studio-del-file-btn" title="Remove active module">&times;</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="local-watch-btn" style="margin-left:auto;" title="Auto-deploy on Ctrl+S from a local IDE folder">&#128194; Watch Folder (IDE)</button>
         </div>
         <textarea id="studio-code-editor" class="studio-editor" spellcheck="false" placeholder="# Write or drop MicroPython /apps/*.py script here (Ctrl+S to deploy)..."></textarea>
       </div>
@@ -2905,6 +2916,88 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
           <select id="studio-preview-dev" class="lcd-scale-select" style="flex:1;"></select>
         </div>
         <pre id="studio-preview-json" class="app-log-console" style="min-height:240px;"></pre>
+      </div>
+
+      <div id="studio-panel-github" style="display:none;">
+        <div class="gh-grid">
+          <label class="prov-field">
+            <span>Saved Repositories</span>
+            <div class="ota-input-row">
+              <select id="gh-saved-repos" class="lcd-scale-select" style="flex:1;">
+                <option value="">-- Recent GitHub repos --</option>
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="gh-del-repo-btn" title="Forget saved repo">&times;</button>
+            </div>
+          </label>
+          <label class="prov-field">
+            <span>GitHub Repo (<code>owner/repo</code> or URL)</span>
+            <div class="ota-input-row">
+              <input id="gh-repo-input" type="text" placeholder="owner/my-pylot-app or https://github.com/...">
+              <button type="button" class="btn btn-primary btn-sm" id="gh-connect-btn">Connect</button>
+            </div>
+          </label>
+        </div>
+
+        <div class="gh-grid" style="margin-top:10px;">
+          <label class="prov-field">
+            <span>Branch / Tag</span>
+            <select id="gh-ref-select" class="lcd-scale-select"></select>
+          </label>
+          <label class="prov-field">
+            <span>Commit SHA</span>
+            <select id="gh-commit-select" class="lcd-scale-select"></select>
+          </label>
+          <label class="prov-field">
+            <span>App Subfolder</span>
+            <select id="gh-subpath-select" class="lcd-scale-select">
+              <option value="">/ (Repo Root)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="override-row" style="margin-top:12px;">
+          <div class="override-head">
+            <span style="font-size:0.8rem;color:var(--pylot-muted);">
+              <strong>Private Repos:</strong> Browser GitHub PAT (sent directly to <code>api.github.com</code> only, never stored on devices)
+            </span>
+          </div>
+          <div class="ota-input-row" style="flex-wrap:wrap;">
+            <input id="gh-pat-input" type="password" autocomplete="off" placeholder="github_pat_... (optional for public repos)" style="flex:1;min-width:200px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="gh-pat-toggle">Show</button>
+            <label style="font-size:0.78rem;color:var(--pylot-muted);display:flex;align-items:center;gap:4px;">
+              <input type="checkbox" id="gh-pat-remember"> Remember
+            </label>
+            <button type="button" class="btn btn-secondary btn-sm" id="gh-pat-clear">Clear</button>
+          </div>
+        </div>
+
+        <div class="studio-deploy-bar" style="margin-top:12px;padding-top:12px;">
+          <label style="font-size:0.82rem;color:var(--pylot-text);display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="gh-load-cfg-chk" checked> Load repo <code>config.json</code> into Base Config
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" id="gh-load-btn" disabled>Load into Editor</button>
+            <button type="button" class="btn btn-gold btn-sm" id="gh-load-deploy-btn" disabled>Load &amp; Deploy Selected</button>
+          </div>
+        </div>
+
+        <div class="override-row" style="margin-top:12px;margin-bottom:0;">
+          <div class="override-head" style="margin-bottom:4px;">
+            <strong style="font-size:0.84rem;color:var(--pylot-cyan);">&#9889; Watch Git Branch (ETag Auto-Deploy)</strong>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="gh-watch-interval" class="lcd-scale-select" aria-label="Watch poll interval">
+                <option value="15">15s</option>
+                <option value="30" selected>30s</option>
+                <option value="60">60s</option>
+                <option value="120">120s</option>
+              </select>
+              <button type="button" class="btn btn-primary btn-sm" id="gh-watch-btn" disabled>Start Watch</button>
+            </div>
+          </div>
+          <div id="gh-watch-status" style="font-size:0.78rem;color:var(--pylot-muted);">
+            Connect a repo branch above to auto-deploy new commits with 0-quota ETag <code>304</code> polling.
+          </div>
+        </div>
       </div>
 
       <div class="studio-deploy-bar">
@@ -2948,9 +3041,31 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
         </div>
       </div>
 
+      <div class="studio-card" id="devhooks-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <strong style="color:var(--pylot-white);">Live Dev Hooks (<code>TELEMETRY</code> &amp; <code>ACTIONS</code>)</strong>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span class="heap-pill" id="devhooks-heap-badge">Heap &Delta; --</span>
+            <label style="font-size:0.76rem;color:var(--pylot-muted);"><input type="checkbox" id="devhooks-poll-chk" checked> Poll</label>
+            <button type="button" class="btn btn-secondary btn-sm" id="devhooks-refresh-btn">State</button>
+          </div>
+        </div>
+        <div id="devhooks-telemetry-grid" class="devhooks-grid">
+          <div class="ota-empty">Run an app exposing <code>TELEMETRY</code> / <code>ACTIONS</code> to inspect live state.</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:10px;">
+          <input id="devhooks-arg-input" type="text" placeholder="Optional arg (string or JSON)" style="flex:1;min-width:140px;font-size:0.8rem;">
+          <label style="font-size:0.76rem;color:var(--pylot-muted);white-space:nowrap;">
+            <input type="checkbox" id="devhooks-fleet-chk"> Run on Selected Fleet
+          </label>
+        </div>
+        <div id="devhooks-actions-wrap" class="devhooks-actions"></div>
+        <pre id="devhooks-result" class="devhooks-result" style="display:none;"></pre>
+      </div>
+
       <div class="studio-card">
         <div class="lcd-mirror-head">
-          <span class="lcd-mirror-title">Wi-Fi LCD &amp; App Logs</span>
+          <span class="lcd-mirror-title">Wi-Fi Live LCD Mirror</span>
           <span class="lcd-badge" id="insp-lcd-badge">READY</span>
         </div>
         <div class="lcd-bezel">
@@ -2969,17 +3084,33 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
           <button type="button" class="filter-btn insp-key-btn" data-key="esc">Esc</button>
           <button type="button" class="filter-btn insp-key-btn" data-key="home">Home</button>
         </div>
-
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px;">
-          <label style="font-size:0.8rem;color:var(--pylot-text);"><input type="checkbox" id="insp-logs-poll-chk" checked> Live Wi-Fi <code>print()</code> Logs</label>
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="btn btn-secondary btn-sm" id="insp-logs-refresh">Fetch</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="insp-logs-clear">Clear</button>
-          </div>
-        </div>
-        <pre id="insp-logs-pre" class="app-log-console"></pre>
       </div>
     </div>
+  </section>
+
+  <section class="studio-card" id="multi-logs-card" style="margin-bottom:56px;">
+    <div class="logs-toolbar">
+      <strong style="color:var(--pylot-white);">Multi-Board Console &amp; Heap Monitor</strong>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select id="logs-scope-sel" class="lcd-scale-select" aria-label="Log Scope">
+          <option value="inspected">Inspected Device</option>
+          <option value="selected">All Selected Fleet (Color-Coded)</option>
+        </select>
+        <select id="logs-level-sel" class="lcd-scale-select" aria-label="Log Level Filter">
+          <option value="all">All Levels</option>
+          <option value="warn_err">Warn / Error Only</option>
+          <option value="stdout">Stdout / Info</option>
+        </select>
+        <input id="logs-filter-input" type="search" placeholder="Filter text..." style="width:160px;font-size:0.8rem;">
+        <label style="font-size:0.78rem;color:var(--pylot-text);"><input type="checkbox" id="logs-autoscroll-chk" checked> Auto-scroll</label>
+        <label style="font-size:0.78rem;color:var(--pylot-text);"><input type="checkbox" id="insp-logs-poll-chk" checked> Live Poll</label>
+        <button type="button" class="btn btn-secondary btn-sm" id="insp-logs-refresh">Fetch</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="insp-logs-download">Save .log</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="insp-logs-clear">Clear</button>
+      </div>
+    </div>
+    <div id="logs-heap-strip" class="logs-heap-strip"></div>
+    <div id="insp-logs-pre" class="app-log-console multi-log-console"></div>
   </section>
 </main>
 

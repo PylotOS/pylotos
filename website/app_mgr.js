@@ -534,6 +534,35 @@
     });
   }
 
+  async function fetchAppState(device, otaKey) {
+    const hp = deviceHostPort(device);
+    return withSession(device, otaKey || "", null, async (tok) => {
+      const resp = await apiFetch(hp.base + "/api/apps/state", {
+        method: "GET",
+        headers: { "X-Pylot-Token": tok },
+      });
+      return parseJsonOrThrow(resp);
+    });
+  }
+
+  function parseActionArgInput(raw) {
+    const s = String(raw === undefined || raw === null ? "" : raw).trim();
+    if (!s) return undefined;
+    try {
+      return JSON.parse(s);
+    } catch (_e) {
+      return s;
+    }
+  }
+
+  function invokeAppAction(device, actionName, args, otaKey, onState) {
+    const payload = { action: String(actionName || "").trim() };
+    if (args !== undefined) {
+      payload.args = args;
+    }
+    return postJsonApp(device, "/api/apps/action", payload, otaKey, onState);
+  }
+
   async function pullConfigFromDevice(device, appName, otaKey) {
     const clean = validateAppName(appName).name;
     if (!clean) return {};
@@ -636,6 +665,9 @@
     setAutostart,
     deleteApp,
     fetchLogs,
+    fetchAppState,
+    parseActionArgInput,
+    invokeAppAction,
     pullConfigFromDevice,
     deployAppToDevice,
   };

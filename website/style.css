@@ -1785,6 +1785,135 @@ esp-web-install-button {
   color: #d8b4fe;
 }
 
+.apps-badge.git {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.apps-badge.stale {
+  background: rgba(245, 158, 11, 0.2);
+  color: var(--pylot-gold-hi);
+}
+
+.gh-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.watcher-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-md);
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #a7f3d0;
+  font-size: 0.8rem;
+}
+
+.watcher-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 8px #10b981;
+  flex-shrink: 0;
+}
+
+.heap-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--pylot-muted);
+}
+
+.heap-pill.ok {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.heap-pill.warn {
+  background: rgba(245, 158, 11, 0.2);
+  color: var(--pylot-gold-hi);
+}
+
+.heap-pill.leak {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.devhooks-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 8px;
+}
+
+.devhook-metric {
+  background: rgba(6, 11, 22, 0.85);
+  border: 1px solid var(--pylot-border);
+  border-radius: var(--radius-sm);
+  padding: 7px 9px;
+}
+
+.devhook-metric-k {
+  font-size: 0.7rem;
+  color: var(--pylot-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.devhook-metric-v {
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--pylot-cyan);
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+.devhooks-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.devhooks-result {
+  margin-top: 10px;
+  background: #050914;
+  border: 1px solid var(--pylot-border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: #a7f3d0;
+  white-space: pre-wrap;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.logs-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.logs-heap-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 .app-log-console {
   background: #050914;
   border: 1px solid var(--pylot-border);
@@ -1800,6 +1929,39 @@ esp-web-install-button {
   white-space: pre-wrap;
   word-break: break-word;
   margin: 8px 0 0;
+}
+
+.multi-log-console {
+  min-height: 210px;
+  max-height: 360px;
+}
+
+.log-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 1px 0;
+}
+
+.log-board-tag {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.log-lvl-error {
+  color: #fca5a5;
+}
+
+.log-lvl-warn {
+  color: #fcd34d;
+}
+
+.log-lvl-info {
+  color: #7dd3fc;
+}
+
+.log-lvl-watch {
+  color: #6ee7b7;
 }
 
 .footer-inner {
