@@ -57,7 +57,7 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     out_dir = tmp_path / "_site"
     summary = build_site(out_dir)
 
-    assert summary["boards"] >= 28
+    assert summary["boards"] >= 30
     assert summary["docs"] >= 8
 
     index_html = (out_dir / "index.html").read_text(encoding="utf-8")
@@ -66,11 +66,13 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert "m5stack_nanoc6" in index_html
     assert "m5stack_stamp_c3" in index_html
     assert "generic_esp32c3" in index_html
+    assert "generic_esp32c3_oled_042" in index_html
     assert "seeed_xiao_esp32c6" in index_html
     assert "waveshare_esp32s3_zero" in index_html
     assert "cyd_esp32_2432s028" in index_html
     assert "lilygo_t_deck" in index_html
     assert "adafruit_feather_esp32s3_tft" in index_html
+    assert "heltec_wifi_lora_32_v3" in index_html
     assert "github.com/sponsors/PylotOS" in index_html
     assert "patreon.com/PylotOS" in index_html
     assert "./assets/brand/pylotos-mark.svg" in index_html
@@ -99,6 +101,7 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert 'data-vendor-filter="LilyGO"' in flash_html
     assert 'data-vendor-filter="Sunton / CYD"' in flash_html
     assert 'data-vendor-filter="Adafruit"' in flash_html
+    assert 'data-vendor-filter="Heltec"' in flash_html
     assert (out_dir / "flash" / "fb_stream.js").is_file()
     assert (out_dir / "flash" / "ota_lan.js").is_file()
     assert (out_dir / "apps" / "index.html").is_file()

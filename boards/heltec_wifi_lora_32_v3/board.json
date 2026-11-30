@@ -1,0 +1,14 @@
+{
+  "board_id": "heltec_wifi_lora_32_v3",
+  "board_name": "Heltec WiFi LoRa 32 V3",
+  "vendor": "Heltec",
+  "category": "compact",
+  "chip": "esp32s3",
+  "flash_mb": 8,
+  "psram_mb": 0,
+  "display": "128x64 SSD1306 OLED",
+  "partition_table": "partitions/partitions_8MiB_ota.csv",
+  "min_kernel_version": "0.1.0",
+  "flash_offset": "0x0",
+  "boot_hint": "Connect USB-C (CP2102 UART bridge enters ESP32-S3 download mode automatically; if flashing stalls, hold PRG/GPIO0 while tapping RST)."
+}

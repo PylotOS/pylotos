@@ -18,17 +18,18 @@ extern "C" {
 /** Supported SPI display controller families across the PylotOS board matrix. */
 typedef enum {
     HAL_PANEL_NONE = 0,
-    HAL_PANEL_ST7789V2, /**< Cardputer ADV / Cardputer / Feather TFT / T-Embed / T-Deck / Waveshare */
-    HAL_PANEL_ILI9342C, /**< M5Stack Core2, CoreS3, Core Basic, Fire (320x240) */
-    HAL_PANEL_ILI9341,  /**< Sunton CYD ESP32-2432S028 & standard 2.4"/2.8" SPI TFTs (320x240) */
-    HAL_PANEL_GC9107,   /**< M5Stack AtomS3 & AtomS3R (128x128) */
-    HAL_PANEL_GC9A01,   /**< M5Stack Dial circular TFT (240x240) */
+    HAL_PANEL_ST7789V2,    /**< Cardputer ADV / Cardputer / Feather TFT / T-Embed / T-Deck / Waveshare */
+    HAL_PANEL_ILI9342C,    /**< M5Stack Core2, CoreS3, Core Basic, Fire (320x240) */
+    HAL_PANEL_ILI9341,     /**< Sunton CYD ESP32-2432S028 & standard 2.4"/2.8" SPI TFTs (320x240) */
+    HAL_PANEL_GC9107,      /**< M5Stack AtomS3 & AtomS3R (128x128) */
+    HAL_PANEL_GC9A01,      /**< M5Stack Dial circular TFT (240x240) */
+    HAL_PANEL_SSD1306_I2C, /**< Monochrome I2C OLED (`128x64` Heltec V3, `72x40` ESP32-C3 OLED) */
 } hal_panel_kind_t;
 
-/** Declarative SPI panel configuration passed by `boards/<board>/board_init.c`. */
+/** Declarative SPI or I2C panel configuration passed by `boards/<board>/board_init.c`. */
 typedef struct {
     hal_panel_kind_t kind;
-    int spi_host;          /**< `1` (`SPI2_HOST`) or `2` (`SPI3_HOST`) */
+    int spi_host;          /**< `1` (`SPI2_HOST`) or `2` (`SPI3_HOST`) for SPI panels */
     int sclk_gpio;
     int mosi_gpio;
     int miso_gpio;         /**< `-1` if write-only */
@@ -38,10 +39,12 @@ typedef struct {
     uint32_t pclk_hz;      /**< Pixel SPI clock in Hz (typically `40000000`) */
     uint16_t width;        /**< Logical width in default orientation */
     uint16_t height;       /**< Logical height in default orientation */
-    uint16_t col_offset;   /**< Panel GRAM X offset in default orientation */
+    uint16_t col_offset;   /**< Panel GRAM X offset (`28` for 0.42" 72x40 SSD1306) */
     uint16_t row_offset;   /**< Panel GRAM Y offset in default orientation */
     uint8_t madctl;        /**< Initial MIPI-DCS `0x36` MADCTL value */
     bool invert_colors;    /**< True to issue `0x21` (`INVON`) for IPS panels */
+    int i2c_port;          /**< Shared I2C port (`0` or `1`) when `kind == HAL_PANEL_SSD1306_I2C` */
+    uint8_t i2c_addr;      /**< 7-bit I2C address (`0x3C` default for SSD1306) */
 } hal_panel_cfg_t;
 
 /**

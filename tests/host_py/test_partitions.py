@@ -94,7 +94,7 @@ def test_board_manifests_and_ci_coverage() -> None:
     board_dirs = sorted(
         d for d in BOARDS_DIR.iterdir() if d.is_dir() and d.name != "common"
     )
-    assert len(board_dirs) >= 28, f"Expected multi-brand ESP32 portfolio, found {len(board_dirs)}"
+    assert len(board_dirs) >= 30, f"Expected multi-brand ESP32 portfolio, found {len(board_dirs)}"
 
     seen_chips: set[str] = set()
     seen_vendors: set[str] = set()
@@ -141,4 +141,5 @@ def test_board_manifests_and_ci_coverage() -> None:
         "LilyGO",
         "Sunton / CYD",
         "Adafruit",
+        "Heltec",
     }.issubset(seen_vendors)

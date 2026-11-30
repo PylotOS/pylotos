@@ -13,18 +13,22 @@ from pylot.wifi import wifi
 
 _sleep_ms = getattr(time, "sleep_ms", lambda ms: time.sleep(ms / 1000.0))
 
-# Known M5Stack I2C peripheral signatures for human-readable POST & Diagnostics output
+# Known ESP32 I2C peripheral signatures for human-readable POST & Diagnostics output
 I2C_CHIP_NAMES = {
     0x10: "BMM150-Mag",
+    0x15: "CST816-Touch",
     0x18: "ES8311-DAC",
     0x28: "WS1850S-RFID",
     0x30: "LP5562-BL",
     0x34: "PMIC/TCA8418",
     0x36: "AW88298-Amp",
     0x38: "FT6336-Touch",
+    0x3C: "SSD1306-OLED",
     0x40: "INA3221/ES7210",
     0x51: "BM8563-RTC",
+    0x55: "T-Deck-Kbd",
     0x58: "AW9523-IOExp",
+    0x5D: "GT911-Touch",
     0x68: "BMI270/MPU6886",
     0x69: "BMI270-IMU",
     0x75: "IP5306-Power",
@@ -63,6 +67,8 @@ EXPECTED_I2C = {
     "m5stack_atoms3r": (0x68, 0x30),
     "m5stack_dial": (0x38, 0x51),
     "m5stack_fire": (0x68,),
+    "heltec_wifi_lora_32_v3": (0x3C,),
+    "generic_esp32c3_oled_042": (0x3C,),
 }
 
 

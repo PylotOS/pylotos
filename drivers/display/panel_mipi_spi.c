@@ -34,6 +34,107 @@ static SemaphoreHandle_t s_tx_done = NULL;
 static bool s_ready = false;
 static hal_panel_stream_tx_fn_t s_stream_tx = NULL;
 
+/* Static 1-bit page framebuffer for I2C monochrome SSD1306 OLEDs (max 128x64 = 1 KiB) */
+#define OLED_MAX_W     128
+#define OLED_MAX_PAGES 8
+static uint8_t s_oled_fb[OLED_MAX_PAGES][OLED_MAX_W];
+
+static bool rgb565_is_lit(uint16_t px) {
+    unsigned r5 = (px >> 11) & 0x1Fu;
+    unsigned g6 = (px >> 5) & 0x3Fu;
+    unsigned b5 = px & 0x1Fu;
+    return (r5 * 2u + g6 + b5 * 2u) > 56u;
+}
+
+static esp_err_t ssd1306_send_cmds(const uint8_t *cmds, size_t len) {
+    uint8_t buf[32];
+    if (len + 1 > sizeof(buf)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    buf[0] = 0x00; /* Co=0, D/C#=0 (command stream) */
+    memcpy(&buf[1], cmds, len);
+    uint8_t addr = (s_panel_cfg.i2c_addr != 0) ? s_panel_cfg.i2c_addr : 0x3Cu;
+    return hal_i2c_writeto(s_panel_cfg.i2c_port, addr, buf, len + 1);
+}
+
+static esp_err_t ssd1306_flush_pages(int p_start, int p_end) {
+    uint8_t addr = (s_panel_cfg.i2c_addr != 0) ? s_panel_cfg.i2c_addr : 0x3Cu;
+    int w = (s_panel_cfg.width <= OLED_MAX_W) ? (int)s_panel_cfg.width : OLED_MAX_W;
+    int col = (int)s_panel_cfg.col_offset;
+    uint8_t row_buf[OLED_MAX_W + 1];
+    row_buf[0] = 0x40; /* Co=0, D/C#=1 (GDDRAM data stream) */
+    esp_err_t err = ESP_OK;
+    for (int p = p_start; p <= p_end && p < OLED_MAX_PAGES; ++p) {
+        uint8_t pos_cmd[3] = {
+            (uint8_t)(0xB0u | (uint8_t)p),
+            (uint8_t)(col & 0x0Fu),
+            (uint8_t)(0x10u | ((col >> 4) & 0x0Fu)),
+        };
+        err = ssd1306_send_cmds(pos_cmd, sizeof(pos_cmd));
+        if (err != ESP_OK) {
+            break;
+        }
+        memcpy(&row_buf[1], s_oled_fb[p], (size_t)w);
+        err = hal_i2c_writeto(s_panel_cfg.i2c_port, addr, row_buf, (size_t)w + 1u);
+        if (err != ESP_OK) {
+            break;
+        }
+    }
+    return err;
+}
+
+static esp_err_t ssd1306_init(void) {
+    if (s_panel_cfg.width == 0 || s_panel_cfg.height == 0 ||
+        s_panel_cfg.width > OLED_MAX_W || s_panel_cfg.height > (OLED_MAX_PAGES * 8)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!hal_i2c_bus_is_ready(s_panel_cfg.i2c_port)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_panel_cfg.rst_gpio >= 0) {
+        gpio_reset_pin((gpio_num_t)s_panel_cfg.rst_gpio);
+        gpio_set_direction((gpio_num_t)s_panel_cfg.rst_gpio, GPIO_MODE_OUTPUT);
+        gpio_set_level((gpio_num_t)s_panel_cfg.rst_gpio, 0);
+        vTaskDelay(pdMS_TO_TICKS(15));
+        gpio_set_level((gpio_num_t)s_panel_cfg.rst_gpio, 1);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    uint8_t mux = (uint8_t)(s_panel_cfg.height - 1u);
+    uint8_t com_pins = (s_panel_cfg.height <= 32) ? 0x02u : 0x12u;
+    const uint8_t init_seq[] = {
+        0xAE,             /* Display OFF */
+        0xD5, 0x80,       /* Clock divide / osc freq */
+        0xA8, mux,        /* Multiplex ratio (height - 1) */
+        0xD3, 0x00,       /* Display offset = 0 */
+        0x40,             /* Start line = 0 */
+        0x8D, 0x14,       /* Enable internal charge pump */
+        0x20, 0x02,       /* Page addressing mode */
+        0xA1,             /* Segment remap */
+        0xC8,             /* COM output scan direction remapped */
+        0xDA, com_pins,   /* COM pins hardware config */
+        0x81, 0xCF,       /* High contrast */
+        0xD9, 0xF1,       /* Pre-charge period */
+        0xDB, 0x30,       /* VCOMH deselect level */
+        0xAD, 0x30,       /* Internal IREF (required on 0.42" 72x40 panels) */
+        0xA4,             /* Resume to RAM display */
+        0xA6,             /* Normal (non-inverted) display */
+        0xAF,             /* Display ON */
+    };
+    esp_err_t err = ssd1306_send_cmds(init_seq, sizeof(init_seq));
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "SSD1306 I2C init failed on port %d addr 0x%02X: %d",
+                 s_panel_cfg.i2c_port, s_panel_cfg.i2c_addr ? s_panel_cfg.i2c_addr : 0x3C, (int)err);
+        return err;
+    }
+    memset(s_oled_fb, 0, sizeof(s_oled_fb));
+    s_ready = true;
+    int pages = (int)((s_panel_cfg.height + 7u) / 8u);
+    (void)ssd1306_flush_pages(0, pages - 1);
+    ESP_LOGW(TAG, "SSD1306 I2C OLED ready (%ux%u, col_off=%u)",
+             s_panel_cfg.width, s_panel_cfg.height, s_panel_cfg.col_offset);
+    return ESP_OK;
+}
+
 /* --- Zero-Heap RLE-565 + Base64 USB Display Mirror Encoder --- */
 
 static const char s_b64_lut[64] =
@@ -327,6 +428,9 @@ static esp_err_t panel_op_init(void) {
     if (s_ready) {
         return ESP_OK;
     }
+    if (s_panel_cfg.kind == HAL_PANEL_SSD1306_I2C) {
+        return ssd1306_init();
+    }
 
     hal_spi_preinit_cs(s_panel_cfg.cs_gpio);
     esp_err_t err = hal_spi_bus_init(
@@ -429,6 +533,28 @@ esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *p
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (s_panel_cfg.kind == HAL_PANEL_SSD1306_I2C) {
+        for (int row = 0; row < h; ++row) {
+            int py = y + row;
+            int page = py >> 3;
+            uint8_t bit = (uint8_t)(1u << (py & 7));
+            const uint16_t *src = &pixels_le[(size_t)row * (size_t)w];
+            for (int col = 0; col < w; ++col) {
+                int px = x + col;
+                if (rgb565_is_lit(src[col])) {
+                    s_oled_fb[page][px] |= bit;
+                } else {
+                    s_oled_fb[page][px] &= (uint8_t)~bit;
+                }
+            }
+        }
+        esp_err_t err = ssd1306_flush_pages(y >> 3, (y + h - 1) >> 3);
+        if (err == ESP_OK && s_stream_tx != NULL) {
+            hal_panel_stream_emit_rect_to(s_stream_tx, x, y, w, h, pixels_le);
+        }
+        return err;
+    }
+
     hal_spi_bus_lock(s_panel_cfg.spi_host);
     esp_err_t err = set_window(x, y, x + w - 1, y + h - 1);
     if (err == ESP_OK) {
@@ -468,6 +594,21 @@ esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *p
 static esp_err_t panel_op_fill(uint16_t rgb565) {
     if (!s_ready) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (s_panel_cfg.kind == HAL_PANEL_SSD1306_I2C) {
+        memset(s_oled_fb, rgb565_is_lit(rgb565) ? 0xFF : 0x00, sizeof(s_oled_fb));
+        int pages = (int)((s_panel_cfg.height + 7u) / 8u);
+        esp_err_t err = ssd1306_flush_pages(0, pages - 1);
+        if (err == ESP_OK && s_stream_tx != NULL) {
+            char msg[48];
+            int n = snprintf(msg, sizeof(msg), "@@PYFB:F,%u,%u,%04X\r\n",
+                             (unsigned)s_panel_cfg.width, (unsigned)s_panel_cfg.height,
+                             (unsigned)rgb565);
+            if (n > 0) {
+                s_stream_tx(msg, (size_t)n);
+            }
+        }
+        return err;
     }
     uint16_t swapped = __builtin_bswap16(rgb565);
     for (size_t i = 0; i < BOUNCE_PIXELS; ++i) {
@@ -525,6 +666,10 @@ static esp_err_t panel_op_sleep(bool enable) {
     if (!s_ready) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (s_panel_cfg.kind == HAL_PANEL_SSD1306_I2C) {
+        uint8_t cmd = enable ? 0xAEu : 0xAFu;
+        return ssd1306_send_cmds(&cmd, 1);
+    }
     hal_spi_bus_lock(s_panel_cfg.spi_host);
     esp_err_t err = esp_lcd_panel_io_tx_param(s_io, enable ? 0x10 : 0x11, NULL, 0);
     hal_spi_bus_unlock(s_panel_cfg.spi_host);
@@ -554,8 +699,9 @@ const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg) {
         case HAL_PANEL_ILI9342C: s_disp_ops.name = "ILI9342C"; break;
         case HAL_PANEL_ILI9341:  s_disp_ops.name = "ILI9341";  break;
         case HAL_PANEL_GC9107:   s_disp_ops.name = "GC9107";   break;
-        case HAL_PANEL_GC9A01:   s_disp_ops.name = "GC9A01";   break;
-        default:                 s_disp_ops.name = "SPI_LCD";  break;
+        case HAL_PANEL_GC9A01:      s_disp_ops.name = "GC9A01";   break;
+        case HAL_PANEL_SSD1306_I2C: s_disp_ops.name = "SSD1306";  break;
+        default:                    s_disp_ops.name = "SPI_LCD";  break;
     }
     s_disp_ops.width = cfg->width;
     s_disp_ops.height = cfg->height;
