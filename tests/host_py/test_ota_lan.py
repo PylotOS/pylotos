@@ -1,4 +1,4 @@
-"""Host unit & async integration tests for Dual-OTA (`pylot.ota`, `pylot.lan_ota`, `ota_lan.js`)."""
+"""Host unit & async integration tests for Dual-OTA (`pylotos.ota`, `pylotos.lan_ota`, `ota_lan.js`)."""
 
 from __future__ import annotations
 
@@ -197,7 +197,7 @@ def _install_ota_mocks(
     sys.modules["hal"] = hal_mod
     sys.modules["sys_ota"] = ota_mod
     sys.modules["framebuf"] = fb_mod
-    for mod_name in [m for m in list(sys.modules) if m == "pylot" or m.startswith("pylot.")]:
+    for mod_name in [m for m in list(sys.modules) if m == "pylotos" or m.startswith("pylotos.")]:
         sys.modules.pop(mod_name, None)
 
     return {"ota": ota_state, "beeps": beeps, "nvs": nvs_store}
@@ -248,9 +248,9 @@ async def _http_call(
 
 
 def test_ota_header_validation_and_manifest_selection() -> None:
-    """Verify `pylot.ota` header validation, SemVer matching, and slot checks."""
+    """Verify `pylotos.ota` header validation, SemVer matching, and slot checks."""
     _install_ota_mocks(board_id="m5stack_cardputer_adv", chip="esp32s3", slot_size=0x300000)
-    ota = importlib.import_module("pylot.ota")
+    ota = importlib.import_module("pylotos.ota")
 
     valid_img = _make_valid_ota_image(4096)
     ok, _ = ota.validate_app_header(valid_img)
@@ -291,8 +291,8 @@ def test_ota_header_validation_and_manifest_selection() -> None:
 def test_lan_ota_server_key_auth_push_and_pull() -> None:
     """Test CORS/PNA, challenge-response key auth, chunked Push OTA, and Pull OTA."""
     state = _install_ota_mocks(ota_key="HangarSecret!26")
-    ota_mod = importlib.import_module("pylot.ota")
-    lan_mod = importlib.import_module("pylot.lan_ota")
+    ota_mod = importlib.import_module("pylotos.ota")
+    lan_mod = importlib.import_module("pylotos.lan_ota")
 
     async def _scenario() -> None:
         reboots: list[bool] = []
@@ -512,10 +512,10 @@ def test_lan_ota_server_key_auth_push_and_pull() -> None:
 def test_lan_ota_confirm_dialog_when_no_key() -> None:
     """Without `ota_key`, `/api/ota/prepare` must wait for on-device ConfirmDialog."""
     _install_ota_mocks(ota_key="")
-    os_mod = importlib.import_module("pylot.os")
-    ota_mod = importlib.import_module("pylot.ota")
-    lan_mod = importlib.import_module("pylot.lan_ota")
-    theme = importlib.import_module("pylot.ui.theme")
+    os_mod = importlib.import_module("pylotos.os")
+    ota_mod = importlib.import_module("pylotos.ota")
+    lan_mod = importlib.import_module("pylotos.lan_ota")
+    theme = importlib.import_module("pylotos.ui.theme")
 
     async def _scenario() -> None:
         shell = os_mod.PylotOSShell()
@@ -585,8 +585,8 @@ def test_lan_ota_confirm_dialog_when_no_key() -> None:
 def test_ota_overlay_blocks_menu_flicker_and_preserves_apps(tmp_path: Path) -> None:
     """Verify OTA overlay suppresses menu redraws, identify renders, and /app + /apps stay intact."""
     _install_ota_mocks()
-    os_mod = importlib.import_module("pylot.os")
-    ota_mod = importlib.import_module("pylot.ota")
+    os_mod = importlib.import_module("pylotos.os")
+    ota_mod = importlib.import_module("pylotos.ota")
 
     app_dir = tmp_path / "app"
     apps_dir = tmp_path / "apps"
@@ -642,7 +642,7 @@ def test_ota_overlay_blocks_menu_flicker_and_preserves_apps(tmp_path: Path) -> N
 
 def test_micropython_no_unsupported_encodings() -> None:
     """Ensure MicroPython kernel OTA files do not use unsupported `'latin-1'` codec."""
-    for rel in ("kernel/pylot/lan_ota.py", "kernel/pylot/ota.py"):
+    for rel in ("kernel/pylotos/lan_ota.py", "kernel/pylotos/ota.py"):
         content = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert "latin-1" not in content
 
@@ -650,9 +650,9 @@ def test_micropython_no_unsupported_encodings() -> None:
 def test_lan_wlan_display_stream_and_remote_keys() -> None:
     """Verify WLAN `/api/display/frame` RLE-565 stream, 204 ETag caching, and `/api/display/key`."""
     _install_ota_mocks(ota_key="HangarSecret!26")
-    os_mod = importlib.import_module("pylot.os")
-    ota_mod = importlib.import_module("pylot.ota")
-    lan_mod = importlib.import_module("pylot.lan_ota")
+    os_mod = importlib.import_module("pylotos.os")
+    ota_mod = importlib.import_module("pylotos.ota")
+    lan_mod = importlib.import_module("pylotos.lan_ota")
 
     async def _scenario() -> tuple[int, bytes]:
         shell = os_mod.PylotOSShell()
@@ -753,15 +753,15 @@ console.log("FB_WLAN_OK");
 def test_wlan_live_stream_during_async_app(tmp_path: Path) -> None:
     """Verify WLAN `/api/display/frame` and `/api/display/key` work while an async app runs."""
     _install_ota_mocks(ota_key="")
-    os_mod = importlib.import_module("pylot.os")
-    ota_mod = importlib.import_module("pylot.ota")
-    lan_mod = importlib.import_module("pylot.lan_ota")
+    os_mod = importlib.import_module("pylotos.os")
+    ota_mod = importlib.import_module("pylotos.ota")
+    lan_mod = importlib.import_module("pylotos.lan_ota")
 
     app_file = tmp_path / "hello_test.py"
     app_file.write_text(
         """
 import asyncio
-from pylot.ui import theme
+from pylotos.ui import theme
 
 async def run(cv):
     cv.render(lambda c: c.fill(theme.GOLD))
@@ -898,10 +898,10 @@ const ota = require({json.dumps(ota_js)});
 def test_wifi_tty_exec_readonly_and_auth(tmp_path: Path) -> None:
     """Verify `POST /api/tty/exec` read-only access, USB-only guards, dev auth, and reboot."""
     _install_ota_mocks(ota_key="FleetSecret!99")
-    app_store_mod = importlib.import_module("pylot.app_store")
+    app_store_mod = importlib.import_module("pylotos.app_store")
     app_store_mod.APPS_ROOT = str(tmp_path / "apps")
-    ota_mod = importlib.import_module("pylot.ota")
-    lan_mod = importlib.import_module("pylot.lan_ota")
+    ota_mod = importlib.import_module("pylotos.ota")
+    lan_mod = importlib.import_module("pylotos.lan_ota")
 
     async def _scenario() -> None:
         reboots: list[bool] = []

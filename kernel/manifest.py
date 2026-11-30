@@ -3,5 +3,5 @@
 include("$(PORT_DIR)/boards/manifest.py")
 
 # Freeze the PylotOS system package and post-USB startup entrypoint into ROM
-package("pylot", base_path=".")
+package("pylotos", base_path=".")
 module("main.py", base_path=".")

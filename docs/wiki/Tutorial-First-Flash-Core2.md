@@ -66,12 +66,12 @@ Press `Enter` to see the `>>>` prompt, then run:
 
 ```python
 import json
-import pylot
+import pylotos
 import hal
 import sys_ota
 
 # Inspect board identity, live PSRAM, and Dual-OTA partition state
-print(json.dumps(pylot.describe()))
+print(json.dumps(pylotos.describe()))
 
 # Check hardware capability flags
 print("Has display:", hal.has_cap("display"))

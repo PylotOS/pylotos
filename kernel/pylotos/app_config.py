@@ -1,15 +1,15 @@
-"""Ergonomic per-app companion JSON config helper (`pylot.app_config`).
+"""Ergonomic per-app companion JSON config helper (`pylotos.app_config`).
 
 Allows running identical `.py` application code across an entire fleet while
 each device loads and persists its own `/apps/<app>.json` (or `<pkg>/config.json`):
 
-    from pylot import app_config
+    from pylotos import app_config
 
     cfg = app_config.load({"room": "Default", "interval_ms": 2000})
     app_config.save(cfg)
 """
 
-from pylot import app_store
+from pylotos import app_store
 
 _active_app_name = None
 

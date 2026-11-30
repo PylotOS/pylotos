@@ -134,12 +134,12 @@ def _install_app_mgr_mocks(
     if not hasattr(os, "statvfs"):
         os.statvfs = lambda _p: (4096, 4096, 512, 400, 400, 0, 0, 0, 0, 255)  # type: ignore[attr-defined]
 
-    for m in [name for name in list(sys.modules) if name == "pylot" or name.startswith("pylot.")]:
+    for m in [name for name in list(sys.modules) if name == "pylotos" or name.startswith("pylotos.")]:
         sys.modules.pop(m, None)
 
     apps_dir = tmp_path / "apps"
     apps_dir.mkdir(parents=True, exist_ok=True)
-    app_store = importlib.import_module("pylot.app_store")
+    app_store = importlib.import_module("pylotos.app_store")
     app_store.set_root(str(apps_dir))
     app_store.log_buf.clear()
 
@@ -175,7 +175,7 @@ async def _do(fn, *args, **kwargs):
 def test_app_store_safety_atomic_backup_and_config(tmp_path: Path) -> None:
     """Verify path sandboxing, atomic SHA-256 upload, `.bak` rollback, and deep-merge config."""
     env = _install_app_mgr_mocks(tmp_path)
-    app_store = importlib.import_module("pylot.app_store")
+    app_store = importlib.import_module("pylotos.app_store")
 
     # 1. Path traversal / hidden dir protection
     for bad in ("../evil.py", "/abs.py", "a/b/c.py", ".meta/foo.json", "foo\\bar.py", ""):
@@ -231,8 +231,8 @@ def test_app_store_safety_atomic_backup_and_config(tmp_path: Path) -> None:
 def test_lan_app_manager_end_to_end_with_key(tmp_path: Path) -> None:
     """Exercise `/api/apps/*` auth, upload, run, logs, Dev Hooks, stop, rollback & delete."""
     env = _install_app_mgr_mocks(tmp_path, ota_key="DevSecretKey")
-    os_mod = importlib.import_module("pylot.os")
-    ota_mod = importlib.import_module("pylot.ota")
+    os_mod = importlib.import_module("pylotos.os")
+    ota_mod = importlib.import_module("pylotos.ota")
 
     async def scenario() -> None:
         shell = os_mod.PylotOSShell()
@@ -268,7 +268,7 @@ def test_lan_app_manager_end_to_end_with_key(tmp_path: Path) -> None:
             # 4. Upload v1 app + config merge + meta provenance + run
             v1_src = (
                 b"import asyncio\n"
-                b"from pylot import app_config\n"
+                b"from pylotos import app_config\n"
                 b"cfg = app_config.load({'room': 'default', 'step': 1})\n"
                 b"TELEMETRY = {'room': cfg['room'], 'step': cfg['step'], 'pings': 0}\n"
                 b"def do_ping(arg=None):\n"
@@ -405,10 +405,10 @@ def test_confirm_dialog_session_boot_escape_and_tty(tmp_path: Path) -> None:
     """Verify no-key ConfirmDialog dev session, Boot-btn safe-boot escape, and TTY `apps` CLI."""
     # 1. No ota_key -> ConfirmDialog requested once, grants 30-min session
     _install_app_mgr_mocks(tmp_path, ota_key="", boot_btn=True)
-    os_mod = importlib.import_module("pylot.os")
-    tty_mod = importlib.import_module("pylot.tty")
-    cfg = importlib.import_module("pylot.config").cfg
-    app_store = importlib.import_module("pylot.app_store")
+    os_mod = importlib.import_module("pylotos.os")
+    tty_mod = importlib.import_module("pylotos.tty")
+    cfg = importlib.import_module("pylotos.config").cfg
+    app_store = importlib.import_module("pylotos.app_store")
 
     async def confirm_scenario() -> None:
         shell = os_mod.PylotOSShell()
@@ -650,11 +650,11 @@ if (!driftOld.outdated) throw new Error("different commit not marked outdated");
 def test_device_git_autopull_token_protection_and_rollback(tmp_path: Path) -> None:
     """Verify write-only NVS `gh_token`, `:8266/api/apps/git/*`, 304 ETag, and 5s crash rollback."""
     env = _install_app_mgr_mocks(tmp_path, ota_key="dev-secret-key")
-    cfg = importlib.import_module("pylot.config").cfg
-    policy_mod = importlib.import_module("pylot.policy")
-    os_mod = importlib.import_module("pylot.os")
-    tty_mod = importlib.import_module("pylot.tty")
-    app_store = importlib.import_module("pylot.app_store")
+    cfg = importlib.import_module("pylotos.config").cfg
+    policy_mod = importlib.import_module("pylotos.policy")
+    os_mod = importlib.import_module("pylotos.os")
+    tty_mod = importlib.import_module("pylotos.tty")
+    app_store = importlib.import_module("pylotos.app_store")
     sys_ota_mod = sys.modules["sys_ota"]
 
     # Seed existing per-device config + working v1 app (for .bak crash-rollback test)
@@ -668,7 +668,7 @@ def test_device_git_autopull_token_protection_and_rollback(tmp_path: Path) -> No
     state = {
         "sha": "1111111111111111111111111111111111111111",
         "etag": '"etag-v1"',
-        "py": b"from pylot import app_config\ncfg = app_config.load({'interval_ms': 1000, 'mode': 'git'})\nprint('pulled-v2', cfg['room'], cfg['interval_ms'], cfg['mode'])\n",
+        "py": b"from pylotos import app_config\ncfg = app_config.load({'interval_ms': 1000, 'mode': 'git'})\nprint('pulled-v2', cfg['room'], cfg['interval_ms'], cfg['mode'])\n",
         "cfg_json": b'{"interval_ms": 1500, "git_flag": true}',
         "seen_auth": [],
     }

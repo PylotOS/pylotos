@@ -1,6 +1,6 @@
 # Tutorial: On-Device UI, Settings & Web Pre-Provisioning
 
-Every display-equipped **PylotOS** controller boots into a responsive, English-language graphical operating environment powered by pure-C SPI DMA (`hal.display_blit`) and an adaptive `framebuf.RGB565` widget toolkit (`kernel/pylot/ui/`).
+Every display-equipped **PylotOS** controller boots into a responsive, English-language graphical operating environment powered by pure-C SPI DMA (`hal.display_blit`) and an adaptive `framebuf.RGB565` widget toolkit (`kernel/pylotos/ui/`).
 
 ---
 
@@ -8,7 +8,7 @@ Every display-equipped **PylotOS** controller boots into a responsive, English-l
 
 1. **Instant Pure-C Boot Logo (`< 100 ms`):**
    - Right inside `hal_board_init()`, `drivers/display/boot_splash.c` initializes the display (`ST7789V2`, `ILI9342C`, `GC9107`, or `GC9A01`), turns on the backlight, and draws the **PylotOS 2B-2 Winged Microchip Aviator** splash screen in scanline strips with zero heap overhead.
-2. **Power-On Self-Test (`pylot.post`):**
+2. **Power-On Self-Test (`pylotos.post`):**
    - Once USB-CDC and LittleFS (`/`) come online, PylotOS runs a quick (~0.6 s) visual progress bar checking **7 subsystems**:
      1. **Kernel & Dual-OTA Slot** (`ota_0` / `ota_1` + automatic `safe_boot_check()` rollback confirmation)
      2. **Memory** (Free internal SRAM heap + Octal/Quad PSRAM)

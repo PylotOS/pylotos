@@ -81,11 +81,11 @@ Run:
 
 ```python
 import json
-import pylot
+import pylotos
 import hal
 import sys_ota
 
-print(json.dumps(pylot.describe()))
+print(json.dumps(pylotos.describe()))
 print("Keyboard capability:", hal.has_cap("keyboard"))
 print("IMU capability:     ", hal.has_cap("imu"))
 print("OTA partitions:     ", sys_ota.status())

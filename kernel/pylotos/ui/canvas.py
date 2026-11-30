@@ -5,7 +5,7 @@ import time
 
 import hal
 
-from pylot.ui import theme
+from pylotos.ui import theme
 
 try:
     import framebuf  # type: ignore

@@ -7,7 +7,7 @@ This tutorial explains how **PylotOS** combines deterministic **pure-C hardware 
 ## 1. The Four Layers
 
 ```text
-Layer 3: Python Runtime     -> kernel/pylot/ (frozen ROM OS, POST, UI, Settings, TTY) + /vfs/apps/
+Layer 3: Python Runtime     -> kernel/pylotos/ (frozen ROM OS, POST, UI, Settings, TTY) + /vfs/apps/
 Layer 2: C <-> Python Glue  -> cmodules/hal/, cmodules/sys_ota/
 Layer 1: Pure-C HAL         -> drivers/ (bus, display, pmic, input, audio) + boards/ (12 profiles)
 Layer 0: ESP-IDF v5.5.2     -> FreeRTOS, esp_lcd, i2c_master, spi_master, adc_oneshot, esp_https_ota
@@ -29,7 +29,7 @@ In many embedded projects, LCD, touch, keyboard, battery, and audio drivers are 
    - Before the MicroPython VM even starts, `hal_board_init()` initializes shared `i2c_master` / `spi_master` buses, turns on PMIC / LEDC backlight rails, initializes the MIPI-DCS display (`ST7789V2`, `ILI9342C`, `GC9107`, or `GC9A01`), and renders the **PylotOS 2B-2 Winged Microchip Aviator** boot splash in zero-heap scanline strips (`drivers/display/boot_splash.c`).
 3. **USB-CDC Enumeration (`mp_usbd_init()`):**
    - `_boot.py` mounts `/vfs` (`LittleFS`) and returns immediately so TinyUSB CDC enumerates on ESP32-S3 (`PylotOS Cardputer ADV`, etc.) without delay.
-4. **Power-On Self-Test (POST) & Python OS Shell (`main.py` -> `pylot.os.start()`):**
+4. **Power-On Self-Test (POST) & Python OS Shell (`main.py` -> `pylotos.os.start()`):**
    - Runs hardware verification, confirms Dual-OTA boot health (`esp_ota_mark_app_valid_cancel_rollback`), and enters the cooperative `uasyncio` UI + USB `pylot>` CLI loop.
 
 ---
@@ -67,12 +67,12 @@ In many embedded projects, LCD, touch, keyboard, battery, and audio drivers are 
 
 ---
 
-## 4. Sharing Internal & Grove `Port.A` I2C Buses from Python (`pylot.bus`)
+## 4. Sharing Internal & Grove `Port.A` I2C Buses from Python (`pylotos.bus`)
 
-Because ESP-IDF v5.5's `i2c_master` driver claims hardware I2C controllers exclusively, user apps should use `pylot.bus.SharedI2C` or `pylot.bus.grove_i2c()` instead of `machine.I2C(0)` so Python sensor drivers synchronize cleanly with C HAL polling (`AXP192`/`AXP2101`, `TCA8418`, `FT6336U`):
+Because ESP-IDF v5.5's `i2c_master` driver claims hardware I2C controllers exclusively, user apps should use `pylotos.bus.SharedI2C` or `pylotos.bus.grove_i2c()` instead of `machine.I2C(0)` so Python sensor drivers synchronize cleanly with C HAL polling (`AXP192`/`AXP2101`, `TCA8418`, `FT6336U`):
 
 ```python
-from pylot.bus import SharedI2C, grove_i2c
+from pylotos.bus import SharedI2C, grove_i2c
 
 # Share internal I2C0 safely alongside C keyboard/PMIC/touch drivers:
 internal = SharedI2C(0)

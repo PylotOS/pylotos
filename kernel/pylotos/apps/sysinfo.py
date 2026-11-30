@@ -1,13 +1,13 @@
-"""System, Network & Dual-OTA Status screen (`pylot.apps.sysinfo`)."""
+"""System, Network & Dual-OTA Status screen (`pylotos.apps.sysinfo`)."""
 
 import hal
 import sys_ota
 
-from pylot.config import cfg
-from pylot.ota import ota_mgr
-from pylot.ui import theme
-from pylot.ui.widgets import MenuList, draw_footer
-from pylot.wifi import wifi
+from pylotos.config import cfg
+from pylotos.ota import ota_mgr
+from pylotos.ui import theme
+from pylotos.ui.widgets import MenuList, draw_footer
+from pylotos.wifi import wifi
 
 
 class SysInfoScreen:

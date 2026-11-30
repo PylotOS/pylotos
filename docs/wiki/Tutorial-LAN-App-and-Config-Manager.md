@@ -6,11 +6,11 @@ PylotOS preserves the LittleFS `/apps` user partition across Dual-OTA operating 
 
 ## 1. Architecture: Shared Code, Per-Device Config
 
-When running the same MicroPython application across multiple M5Stack boards, store configuration separately from Python code using `pylot.app_config`:
+When running the same MicroPython application across multiple M5Stack boards, store configuration separately from Python code using `pylotos.app_config`:
 
 ```python
 import hal
-from pylot import app_config
+from pylotos import app_config
 
 # Automatically loads & deep-merges /apps/<app>.json over defaults
 cfg = app_config.load({
@@ -28,7 +28,7 @@ def on_ping(arg=None):
 ACTIONS = {"ping": on_ping}
 ```
 
-> Both `APP_CONFIG` and `app_config` are injected automatically when launched via PylotOS (`AppRunnerScreen`), and `from pylot import app_config` also works directly from the REPL or unit tests.
+> Both `APP_CONFIG` and `app_config` are injected automatically when launched via PylotOS (`AppRunnerScreen`), and `from pylotos import app_config` also works directly from the REPL or unit tests.
 
 ---
 
@@ -62,7 +62,7 @@ Open the **GitHub Repo** tab in [pylotos.org/apps/](https://pylotos.org/apps/):
 Headless or field-deployed boards can also pull GitHub updates **on their own** directly over verified TLS (`sys_ota.http_get` with ESP-IDF's Mozilla root CA bundle), even when your PC browser is closed:
 
 1. In the **Autonomous Device Git Auto-Pull** panel (or via USB `pylot> apps git ...`), enable Auto-Pull, choose **Pull on Boot** and/or a poll interval (`60s`–`3600s`).
-2. For private repositories, tick **Store PAT in Device NVS (Write-Only)**. PylotOS stores `gh_token` in encrypted/protected NVS (`SECRET_KEYS` / `HARD_DENIED_KEYS`): it is **masked as `********`** in `config`, hard-denied by `pylot.policy` over LAN, and exposed only as `"has_token": true` on `/api/apps/git/status`.
+2. For private repositories, tick **Store PAT in Device NVS (Write-Only)**. PylotOS stores `gh_token` in encrypted/protected NVS (`SECRET_KEYS` / `HARD_DENIED_KEYS`): it is **masked as `********`** in `config`, hard-denied by `pylotos.policy` over LAN, and exposed only as `"has_token": true` on `/api/apps/git/status`.
 3. **Automatic 5s Crash-Rollback & `G0` Safe-Boot:** Before overwriting an app, PylotOS saves `.bak`. If a newly pulled commit raises an uncaught exception within 5 seconds of startup, PylotOS automatically restores the previous `.bak` file. Hold `G0` / `BtnA` during boot to skip auto-started apps (`boot_mode="app"`) and enter the launcher.
 
 ---

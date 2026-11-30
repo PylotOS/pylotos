@@ -1,4 +1,4 @@
-"""Atomic `/apps` storage, `.bak` rollback, provenance meta, and log ring buffer (`pylot.app_store`).
+"""Atomic `/apps` storage, `.bak` rollback, provenance meta, and log ring buffer (`pylotos.app_store`).
 
 Designed for 100% MicroPython + LittleFS compatibility (zero `os.path` / `os.makedirs`,
 bounded `2 KiB` streaming chunks, and configurable root path for host unit tests).

@@ -1,4 +1,4 @@
-"""Unit tests for Phase 2 Shared Bus Manager (`pylot.bus`), PMIC telemetry & board profiles."""
+"""Unit tests for Phase 2 Shared Bus Manager (`pylotos.bus`), PMIC telemetry & board profiles."""
 
 from __future__ import annotations
 
@@ -257,7 +257,7 @@ def _install_phase2_hal_mock(
     if not hasattr(os, "statvfs"):
         os.statvfs = lambda _p: (4096, 4096, 480, 420, 420, 0, 0, 0, 0, 255)  # type: ignore[attr-defined]
 
-    for mod_name in [m for m in list(sys.modules) if m == "pylot" or m.startswith("pylot.")]:
+    for mod_name in [m for m in list(sys.modules) if m == "pylotos" or m.startswith("pylotos.")]:
         sys.modules.pop(mod_name, None)
 
     return {"ports": ports, "raw_writes": raw_writes, "reg_mem": reg_mem}
@@ -266,7 +266,7 @@ def _install_phase2_hal_mock(
 def test_shared_i2c_and_on_demand_grove_bus() -> None:
     """Verify `SharedI2C` 8/16-bit register ops, buffer reads, recovery, and `grove_i2c()`."""
     state = _install_phase2_hal_mock()
-    bus_mod = importlib.import_module("pylot.bus")
+    bus_mod = importlib.import_module("pylotos.bus")
 
     i2c0 = bus_mod.SharedI2C(0)
     assert i2c0.scan() == [0x18, 0x34, 0x68]
@@ -301,7 +301,7 @@ def test_shared_i2c_and_on_demand_grove_bus() -> None:
 
     # Boards without a dedicated I2C Grove port raise OSError cleanly
     _install_phase2_hal_mock(board_id="m5stack_fire", grove_present=False)
-    bus_fire = importlib.import_module("pylot.bus")
+    bus_fire = importlib.import_module("pylotos.bus")
     with pytest.raises(OSError):
         bus_fire.grove_i2c()
 
@@ -309,7 +309,7 @@ def test_shared_i2c_and_on_demand_grove_bus() -> None:
 def test_i2c_chip_disambiguation_and_grove_only_post() -> None:
     """Verify `0x34` & `0x40` resolve accurately across Cardputer ADV, Core2 v1.0/v1.1 & CoreS3."""
     _install_phase2_hal_mock(board_id="m5stack_cardputer_adv", pmic="GPIO_ADC")
-    post = importlib.import_module("pylot.post")
+    post = importlib.import_module("pylotos.post")
     assert post.resolve_i2c_chip_name(0x34, "m5stack_cardputer_adv", "GPIO_ADC") == "TCA8418-Kbd"
     assert post.resolve_i2c_chip_name(0x34, "m5stack_core2", "AXP192") == "AXP192-PMIC"
     assert post.resolve_i2c_chip_name(0x34, "m5stack_core2", "AXP2101") == "AXP2101-PMIC"
@@ -331,7 +331,7 @@ def test_i2c_chip_disambiguation_and_grove_only_post() -> None:
         grove_sda=2,
         grove_scl=1,
     )
-    post_cp = importlib.import_module("pylot.post")
+    post_cp = importlib.import_module("pylotos.post")
     rep_cp = post_cp.run_checks(trigger_wifi=False)
     assert rep_cp["passed"] is True
     i2c_chk = [c for c in rep_cp["checks"] if c["name"] == "I2C0 Bus"][0]
@@ -352,8 +352,8 @@ def test_pmic_telemetry_in_tty_and_diagnostics() -> None:
         vbus_mv=5060,
         temp_c=36.4,
     )
-    tty = importlib.import_module("pylot.tty")
-    os_mod = importlib.import_module("pylot.os")
+    tty = importlib.import_module("pylotos.tty")
+    os_mod = importlib.import_module("pylotos.os")
 
     out_status, _ = tty.execute_command("status")
     assert "[AXP2101]" in out_status

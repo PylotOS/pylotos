@@ -1,4 +1,4 @@
-"""Non-blocking Wi-Fi station manager with primary + backup SSID failover (`pylot.wifi`).
+"""Non-blocking Wi-Fi station manager with primary + backup SSID failover (`pylotos.wifi`).
 
 Tuned for reliable 2.4 GHz association across all 12 M5Stack ESP32 / ESP32-S3 /
 ESP32-C6 boards (including Cardputer ADV's compact M5Stamp-S3A antenna):
@@ -19,7 +19,7 @@ except ImportError:
 
 import hal
 
-from pylot.config import cfg
+from pylotos.config import cfg
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)

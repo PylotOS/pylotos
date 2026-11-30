@@ -4,8 +4,8 @@ import time
 
 import hal
 
-from pylot.ui import theme
-from pylot.wifi import wifi
+from pylotos.ui import theme
+from pylotos.wifi import wifi
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)

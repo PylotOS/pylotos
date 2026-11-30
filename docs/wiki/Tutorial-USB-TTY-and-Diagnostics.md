@@ -30,7 +30,7 @@ Wi-Fi:    MyLabWiFi  IP=192.168.1.42
 |---|---|
 | `help` | List all available `pylot>` commands |
 | `status` | Concise summary of board, RAM/PSRAM, battery, Wi-Fi IP, and OTA slot |
-| `info` | Machine-readable JSON output of `pylot.describe()` |
+| `info` | Machine-readable JSON output of `pylotos.describe()` |
 | `selftest` | Run all 7 POST hardware checks and print the ASCII report table |
 | `i2c [0\|1\|grove\|info\|recover]` | Scan shared I2C buses, initialize Grove `Port.A` on demand, inspect tx/error counters, or run 9-clock bus recovery |
 | `screenshot` / `stream [on\|off]` | Capture or live-mirror the RGB565 LCD over USB-CDC (`@@PYFB` RLE-565) |
@@ -44,7 +44,7 @@ Wi-Fi:    MyLabWiFi  IP=192.168.1.42
 | `repl` (or `Ctrl+C`) | Exit `pylot>` into the standard MicroPython `>>>` REPL |
 | `reboot` | Soft-reset the microcontroller |
 
-> **Seamless `mpremote` Coexistence:** Whenever `mpremote` (or Thonny / PyMakr) sends `Ctrl+A` (`0x01`) to enter Raw REPL for file transfers (`mpremote ls`, `mpremote cp`), `pylot.tty` detects it instantaneously and yields the serial stream cleanly!
+> **Seamless `mpremote` Coexistence:** Whenever `mpremote` (or Thonny / PyMakr) sends `Ctrl+A` (`0x01`) to enter Raw REPL for file transfers (`mpremote ls`, `mpremote cp`), `pylotos.tty` detects it instantaneously and yields the serial stream cleanly!
 
 ---
 

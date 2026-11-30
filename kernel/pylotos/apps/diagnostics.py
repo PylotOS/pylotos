@@ -1,4 +1,4 @@
-"""Interactive Hardware Diagnostics Suite (`pylot.apps.diagnostics`)."""
+"""Interactive Hardware Diagnostics Suite (`pylotos.apps.diagnostics`)."""
 
 import gc
 import os
@@ -6,9 +6,9 @@ import time
 
 import hal
 
-from pylot.post import resolve_i2c_chip_name
-from pylot.ui import theme
-from pylot.ui.widgets import MenuList, draw_footer, draw_status_bar
+from pylotos.post import resolve_i2c_chip_name
+from pylotos.ui import theme
+from pylotos.ui.widgets import MenuList, draw_footer, draw_status_bar
 
 _sleep_ms = getattr(time, "sleep_ms", lambda ms: time.sleep(ms / 1000.0))
 

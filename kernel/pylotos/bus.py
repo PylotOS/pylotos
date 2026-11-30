@@ -1,4 +1,4 @@
-"""Thread-safe shared I2C bus wrapper (`pylot.bus`) bridged to C `hal_bus.c`.
+"""Thread-safe shared I2C bus wrapper (`pylotos.bus`) bridged to C `hal_bus.c`.
 
 ESP-IDF v5.5's `i2c_master` driver claims hardware I2C controllers exclusively,
 so instantiating `machine.I2C(0)` from Python fails whenever C HAL drivers
