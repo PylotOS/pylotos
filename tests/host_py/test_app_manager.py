@@ -487,15 +487,17 @@ def test_confirm_dialog_session_boot_escape_and_tty(tmp_path: Path) -> None:
 
 
 def test_js_app_mgr_templates_bundles_and_syntax() -> None:
-    """Verify `website/app_mgr.js` & `apps_ui.js` syntax, 3-layer config merge, and bundles."""
+    """Verify `website/app_mgr.js`, `github_source.js`, & `apps_ui.js` syntax, configs, and GitHub client."""
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js not installed")
 
     app_mgr_js = (REPO_ROOT / "website" / "app_mgr.js").as_posix()
+    github_js = (REPO_ROOT / "website" / "github_source.js").as_posix()
     apps_ui_js = (REPO_ROOT / "website" / "apps_ui.js").as_posix()
 
     subprocess.run([node, "--check", app_mgr_js], check=True)
+    subprocess.run([node, "--check", github_js], check=True)
     subprocess.run([node, "--check", apps_ui_js], check=True)
 
     script = f"""
@@ -551,5 +553,94 @@ const roundtrip = Apps.importAppBundle(JSON.stringify(bundle));
 if (roundtrip.app_name !== "sensor" || roundtrip.files[0].path !== "sensor.py") {{
   throw new Error("bundle roundtrip failed");
 }}
+
+if (Apps.parseActionArgInput("   ") !== undefined) throw new Error("empty arg failed");
+if (Apps.parseActionArgInput("42") !== 42) throw new Error("int arg parse failed");
+if (Apps.parseActionArgInput('{{"fast":true}}').fast !== true) throw new Error("json arg parse failed");
+if (Apps.parseActionArgInput("hello world") !== "hello world") throw new Error("string arg failed");
+
+const GH = require({json.dumps(github_js)});
+const p1 = GH.parseRepoInput("https://github.com/PylotOS/sensor-node/tree/dev/apps/temp");
+if (!p1.ok || p1.slug !== "PylotOS/sensor-node" || p1.hintRef !== "dev" || p1.hintSubpath !== "apps/temp") {{
+  throw new Error("parseRepoInput HTTPS tree failed: " + JSON.stringify(p1));
+}}
+const p2 = GH.parseRepoInput("git@github.com:org/private-app.git");
+if (!p2.ok || p2.slug !== "org/private-app") {{
+  throw new Error("parseRepoInput SSH failed: " + JSON.stringify(p2));
+}}
+
+const utfTxt = "Helló PylotOS űáé🚀";
+const dec = GH.decodeBase64Utf8(Buffer.from(utfTxt, "utf8").toString("base64"));
+if (dec !== utfTxt) throw new Error("UTF-8 decode mismatch: " + dec);
+
+const treeItems = [
+  {{ type: "blob", path: "README.md" }},
+  {{ type: "blob", path: "apps/temp/main.py" }},
+  {{ type: "blob", path: "apps/temp/drivers.py" }},
+  {{ type: "blob", path: "apps/temp/config.json" }},
+  {{ type: "blob", path: "apps/temp/nested/ignore.py" }},
+];
+const ext = GH.extractAppEntriesFromTree(treeItems, "apps/temp");
+if (ext.pyFiles.length !== 2 || ext.pyFiles[0].name !== "main.py" || !ext.configFile || ext.defaultAppName !== "temp") {{
+  throw new Error("extractAppEntriesFromTree failed: " + JSON.stringify(ext));
+}}
+
+const driftSame = GH.isDeviceCommitOutdated(
+  {{ apps: [{{ name: "temp", meta: {{ repo: "PylotOS/sensor-node", commit: "abc1234deadbeef" }} }}] }},
+  "temp",
+  "PylotOS/sensor-node",
+  "abc1234deadbeef"
+);
+if (driftSame.outdated) throw new Error("matching commit reported outdated");
+const driftOld = GH.isDeviceCommitOutdated(
+  {{ apps: [{{ name: "temp", meta: {{ repo: "PylotOS/sensor-node", commit: "1111111" }} }}] }},
+  "temp",
+  "PylotOS/sensor-node",
+  "2222222"
+);
+if (!driftOld.outdated) throw new Error("different commit not marked outdated");
+
+(async () => {{
+  const hdr = GH.buildHeaders("ghp_secret", "W/\\"etag1\\"");
+  if (hdr.Authorization !== "Bearer ghp_secret" || hdr["If-None-Match"] !== "W/\\"etag1\\"") {{
+    throw new Error("buildHeaders failed: " + JSON.stringify(hdr));
+  }}
+  const mockFetch = async (url, init) => {{
+    if (url.endsWith("/commits/main") && init.headers["If-None-Match"] === "\\"e1\\"") {{
+      return {{ status: 304, ok: false, headers: new Map([["ETag", "\\"e1\\""], ["X-RateLimit-Remaining", "4999"]]), json: async () => ({{}}) }};
+    }}
+    if (url.endsWith("/commits/main")) {{
+      return {{
+        status: 200,
+        ok: true,
+        headers: new Map([["ETag", "\\"e2\\""], ["X-RateLimit-Remaining", "4998"]]),
+        json: async () => ({{ sha: "abcdef1234567", commit: {{ message: "feat: hi\\nbody", author: {{ name: "dev", date: "2026-11-30" }} }} }}),
+      }};
+    }}
+    if (url.includes("/git/trees/")) {{
+      return {{ status: 200, ok: true, headers: new Map(), json: async () => ({{ tree: treeItems }}) }};
+    }}
+    if (url.includes("/contents/apps/temp/main.py")) {{
+      return {{ status: 200, ok: true, headers: new Map(), json: async () => ({{ encoding: "base64", content: Buffer.from("print('m')").toString("base64") }}) }};
+    }}
+    if (url.includes("/contents/apps/temp/drivers.py")) {{
+      return {{ status: 200, ok: true, headers: new Map(), json: async () => ({{ encoding: "base64", content: Buffer.from("X=1").toString("base64") }}) }};
+    }}
+    if (url.includes("/contents/apps/temp/config.json")) {{
+      return {{ status: 200, ok: true, headers: new Map(), json: async () => ({{ encoding: "base64", content: Buffer.from('{{"room":"Greenhouse"}}').toString("base64") }}) }};
+    }}
+    throw new Error("Unexpected mock fetch URL: " + url);
+  }};
+
+  const r304 = await GH.fetchHeadCommit("org", "repo", "main", "", "\\"e1\\"", mockFetch);
+  if (r304.changed !== false || r304.etag !== "\\"e1\\"") throw new Error("304 handling failed");
+  const r200 = await GH.fetchHeadCommit("org", "repo", "main", "", "\\"e0\\"", mockFetch);
+  if (!r200.changed || r200.short_sha !== "abcdef1") throw new Error("200 head handling failed");
+
+  const loaded = await GH.loadAppFromCommit("org", "repo", "abcdef1234567", "apps/temp", {{ pat: "tok", ref: "main", includeConfig: true }}, mockFetch);
+  if (loaded.app_name !== "temp" || loaded.files.length !== 2 || loaded.files[0].path !== "temp/main.py" || !loaded.has_repo_config || loaded.base_config.room !== "Greenhouse" || loaded.meta.commit !== "abcdef1234567") {{
+    throw new Error("loadAppFromCommit failed: " + JSON.stringify(loaded));
+  }}
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
     subprocess.run([node, "-e", script], check=True)
