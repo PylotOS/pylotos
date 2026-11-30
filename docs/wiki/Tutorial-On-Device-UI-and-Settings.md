@@ -33,28 +33,32 @@ Every display-equipped **PylotOS** controller boots into a responsive, English-l
 
 ---
 
-## 3. On-Device `Settings` App & NVS Persistence
+## 3. Unified Control Center Across All 4 Surfaces (`pylotos.admin`)
 
-Open **Settings** from the PylotOS Home Launcher to configure:
-- **Wi-Fi Scan & Join:** Scans nearby 2.4 GHz networks with live RSSI (`dBm`), prompts for a WPA2 password (using the physical QWERTY keyboard on Cardputer ADV or the on-screen character wheel on button/rotary boards), saves credentials to ESP-IDF NVS, and connects immediately.
-- **Primary & Backup Wi-Fi:** Configure both a primary network (e.g. home/office) and a secondary fallback network (e.g. phone hotspot).
-- **Brightness & System Sound:** Adjust backlight PWM / PMIC brightness (`20%..100%`) in real time and toggle system audio tones.
-- **Startup Mode:** Choose between `launcher` (default GUI), `app` (`/apps` runner), or `repl` (pure MicroPython `>>>` mode).
-- **Hostname & OTA Channel:** Customize the DHCP/mDNS hostname and switch between `stable`, `beta`, and `dev` release channels.
-- **LAN OTA & OTA Key:** Toggle the local network HTTP OTA service (`:8266`) and optionally set a Fleet OTA Key for SHA-256 challenge-response updates without on-device confirmation prompts.
+All device settings share one validated schema (`pylotos.admin`) and one unified **Admin Password / PIN** (`admin_pass`, automatically synchronized with `ota_key`) across four functionally equivalent interfaces:
+
+1. **On-Device Display (`Control Center` — powered by `pylotos.ui` v2):**
+   - Replaces legacy Settings & SysInfo with a 7-category adaptive UI (`Overview`, `Network & IP`, `Ports, SSL & SSH`, `Security & PIN`, `Firmware & Boot`, `Display & Power`, `Apps, Git & System`) that renders cleanly across all 8 display archetypes (320×240 TFT, 240×240 Round `GC9A01`, 128×64 / 72×40 1-bit OLED) and 6 input modes.
+   - Supports optional **Display PIN Lock** (`ui_pin_lock=True`).
+2. **Local Device Web Admin (`:8080` HTTP / `:8443` HTTPS on Core 0):**
+   - Dedicated Core 0 C web control panel separate from the `:80`/`:443` user App UI and `:8266` machine REST API.
+   - Authenticated with pure-JS SHA-256 nonce challenge-response (zero plaintext passwords on LAN), supports live Wi-Fi AP scanning, Static IPv4, Let's Encrypt ACME / custom PEM upload, Native C SSHv2 config, drag-and-drop `*-ota.bin` flashing, and JSON config backup/restore.
+   - **First-Boot Rescue AP:** If **no Wi-Fi SSID is saved** (`wifi_ssid` and `wifi2_ssid` both empty), PylotOS automatically starts `PylotOS-Setup-XXXX` at `http://192.168.4.1:8080`. Once Wi-Fi credentials are stored in NVS, PylotOS **never** opens a Rescue AP during transient router outages.
+3. **Windowed ANSI Admin TUI (`mc` / Linux `menuconfig` style) on USB Serial & Native C SSHv2 (`:22`):**
+   - Launch from USB Serial with `pylot> admin` (or `setup` / `menuconfig` / `mc`), or connect remotely via `ssh admin@<device-ip>` (ECDH P-256, ECDSA P-256 hostkey, AES-128-CTR, HMAC-SHA2-256, password + `ecdsa-sha2-nistp256` publickey auth).
+   - Navigate with Arrow keys, `Tab` (switch panes), `Enter`/`Space` (edit/toggle/action), `F2` / `Ctrl+S` (Save & Apply), `F5` (Refresh), `F9` (CLI), `F10` (Exit). Pressing `Ctrl+A` over USB immediately yields to `mpremote` Raw REPL.
+4. **Central Browser Fleet & Bulk Flasher (`https://pylotos.org/flash/`):**
+   - **Sequential USB Batch Mode:** Auto-increments `{{index02}}` hostnames and Static IPv4 addresses (`192.168.1.101`, `.102`, ...) after each USB flash, rebuilding the 24 KiB NVS v2 image in browser RAM.
+   - **CSV / JSON Fleet Inventory:** Import/export device tables with MAC-first matching and sequential fallback.
+   - **LAN Bulk Config Push / Pull & Drift Check:** Pull `/api/admin/state` across selected devices, inspect `IN SYNC` / `DRIFT` badges, push bulk Wi-Fi / IPv4 / Admin Password / SSL / SSH profiles concurrently, or execute **Bulk Locate, Renew SSL, Reboot, Slot Rollback, and Factory Reset** alongside 1-click `:8080`/`:8443` Admin links.
 
 All settings are stored in the dedicated 24 KiB ESP-IDF `nvs` partition (`0x9000`, namespace `"pylotos"`, key `"cfg"`), surviving both soft reboots and Dual-OTA firmware upgrades.
 
 ---
 
-## 4. Zero-Touch Pre-Provisioning in the Web Flasher
+## 4. Zero-Touch & Offline Provisioning (`tools/provision.py`)
 
-Before flashing at **[https://pylotos.org/flash/](https://pylotos.org/flash/)**, click **Pre-Configure Wi-Fi & Device Settings**:
-
-1. Enter your **Primary Wi-Fi**, optional **Backup Hotspot**, **Hostname**, **Timezone**, **Brightness**, and optional **Fleet OTA Key**.
-2. Click **Apply Settings to Firmware**.
-3. `website/nvs_gen.js` builds a bit-exact 24 KiB ESP-IDF NVS v2 partition (`esp_rom_crc32_le` verified) **100% inside your browser's memory** and patches the `*-full.bin` image at `0x9000 - flash_offset`. Passwords never leave your computer!
-4. Click **Connect & Flash PylotOS** (or **Download Configured `*-full.bin`**). On first boot, your board automatically joins your Wi-Fi network!
+Before flashing at **[https://pylotos.org/flash/](https://pylotos.org/flash/)**, open **Pre-Configure Wi-Fi & Device Settings** to configure Wi-Fi, Static IPv4, Unified Admin Password, `:8080`/`:8443` Admin, `:22` SSH Public Key, Let's Encrypt ACME, or Sequential Batch Mode. `website/nvs_gen.js` builds a bit-exact 24 KiB ESP-IDF NVS v2 partition (`esp_rom_crc32_le` verified) **100% inside your browser's memory**.
 
 You can also provision firmware images offline from the command line using `tools/provision.py`:
 
@@ -72,4 +76,4 @@ python3 tools/provision.py \
 
 ## 5. Writing Custom On-Device Python Apps (`/apps/*.py`)
 
-Drop any `.py` file into `/apps/` on LittleFS (for example via `mpremote cp my_tool.py :/apps/my_tool.py`) and launch it from **Apps** on the Home screen! If your script defines `def run(cv):`, PylotOS passes the active `Canvas` instance directly and isolates any uncaught exception so a buggy script never crashes the OS.
+Drop any `.py` file into `/apps/` on LittleFS (for example via `mpremote cp my_tool.py :/apps/my_tool.py`) and launch it from **Apps** on the Home screen! Using the `pylotos-sdk` declarative `pylotos.ui.App` API, your app renders automatically on physical displays AND Core 0 `:80`/`:443` Web Dashboards.

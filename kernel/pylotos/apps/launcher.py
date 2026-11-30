@@ -13,9 +13,8 @@ class LauncherScreen:
             "PylotOS",
             [
                 ("Apps", "/apps", "apps"),
-                ("Settings", self._wifi_badge, "settings"),
+                ("Control Center", self._wifi_badge, "settings"),
                 ("Diagnostics", "Test", "diagnostics"),
-                ("System & OTA", "Info", "sysinfo"),
                 ("Self-Test", "POST", "post"),
                 ("USB REPL", ">>>", "repl"),
             ],
@@ -24,6 +23,8 @@ class LauncherScreen:
 
     def _wifi_badge(self):
         st = wifi.status()
+        if st.get("ap_active"):
+            return "AP"
         if st.get("connected"):
             return st.get("ip", "OK")
         if st.get("connecting"):
@@ -43,8 +44,6 @@ class LauncherScreen:
             self.shell.open_screen("settings")
         elif act == "diagnostics":
             self.shell.open_screen("diagnostics")
-        elif act == "sysinfo":
-            self.shell.open_screen("sysinfo")
         elif act == "post":
             self.shell.rerun_post()
         elif act == "repl":

@@ -60,29 +60,65 @@ def _pack_item_with_crc(
     return head4 + struct.pack("<I", crc) + key16 + data8
 
 
+ALLOWED_KEYS = (
+    "hostname",
+    "wifi_ssid",
+    "wifi_pass",
+    "wifi2_ssid",
+    "wifi2_pass",
+    "wifi_auto",
+    "tz",
+    "brightness",
+    "sound",
+    "sleep_sec",
+    "boot_mode",
+    "post_mode",
+    "ota_repo",
+    "ota_channel",
+    "lan_ota",
+    "ota_key",
+    "ip_mode",
+    "ip_addr",
+    "ip_mask",
+    "ip_gw",
+    "ip_dns1",
+    "ip_dns2",
+    "ntp_server",
+    "ap_setup_enabled",
+    "admin_enabled",
+    "admin_http_port",
+    "admin_https",
+    "admin_https_port",
+    "admin_redirect_https",
+    "admin_pass",
+    "ui_pin_lock",
+    "ssh_enabled",
+    "ssh_port",
+    "ssh_user",
+    "ssh_pubkey",
+    "web_ui",
+    "web_http_port",
+    "web_https",
+    "web_https_port",
+    "acme_enabled",
+    "acme_staging",
+    "acme_domain",
+    "acme_email",
+    "acme_challenge",
+    "acme_dns_provider",
+    "acme_dns_token",
+    "acme_dns_zone_id",
+    "acme_dns_webhook",
+    "charge_ma",
+)
+
+
 def build_config_payload(overrides: dict[str, object]) -> str:
     """Normalize user provisioning fields into a compact PylotOS JSON config string."""
     doc: dict[str, object] = {"ver": 1}
-    allowed = {
-        "hostname",
-        "wifi_ssid",
-        "wifi_pass",
-        "wifi2_ssid",
-        "wifi2_pass",
-        "wifi_auto",
-        "tz",
-        "brightness",
-        "sound",
-        "sleep_sec",
-        "boot_mode",
-        "post_mode",
-        "ota_repo",
-        "ota_channel",
-        "lan_ota",
-        "ota_key",
-    }
-    for k, v in overrides.items():
-        if k in allowed and v is not None and v != "":
+    for k in ALLOWED_KEYS:
+        v = overrides.get(k)
+        if v is not None and v != "":
             doc[k] = v
     return json.dumps(doc, separators=(",", ":"), ensure_ascii=False)
 

@@ -270,11 +270,16 @@ def test_shell_screens_and_usb_tty_commands() -> None:
     launcher.handle_event((theme.EVT_KEY_DOWN, theme.KEY_ENTER, "", 0, 0, 0), shell.cv)
     assert shell.active_name == "settings"
 
-    # Edit Primary SSID via TextInputModal on QWERTY keyboard
+    # Open Network & IP category in Control Center and edit Primary SSID via TextInputModal
     settings = shell._screens["settings"]
-    settings.menu.index = 3  # Primary SSID (after Back, Scan, Reconnect)
+    settings.open_category("network", cv=shell.cv)
+    assert settings._sub_app is not None
+    # Focus the Primary SSID TextField (`id="wifi_ssid"`)
+    fl = settings._sub_app._focus_lists[0]
+    ssid_idx = next(i for i, w in enumerate(fl) if w.id == "wifi_ssid")
+    settings._sub_app.focus_idx = ssid_idx
     settings.handle_event((theme.EVT_KEY_DOWN, theme.KEY_ENTER, "", 0, 0, 0), shell.cv)
-    assert settings.modal is not None
+    assert settings._sub_app._modal is not None
     for ch in "LabNet":
         settings.handle_event((theme.EVT_KEY_DOWN, ord(ch), ch, 0, 0, 0), shell.cv)
     settings.handle_event((theme.EVT_KEY_DOWN, theme.KEY_ENTER, "", 0, 0, 0), shell.cv)

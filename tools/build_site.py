@@ -791,7 +791,7 @@ def write_web_flasher(
     for extra in extra_files:
         shutil.copy2(extra, firmware_out / extra.name)
 
-    for js_name in ("nvs_gen.js", "fb_stream.js", "ota_lan.js"):
+    for js_name in ("nvs_gen.js", "fb_stream.js", "ota_lan.js", "fleet_bulk.js"):
         js_src = WEBSITE_DIR / js_name
         if js_src.is_file():
             shutil.copy2(js_src, flash_dir / js_name)
@@ -952,6 +952,7 @@ def write_web_flasher(
         '\n  <script src="./nvs_gen.js"></script>'
         '\n  <script src="./fb_stream.js"></script>'
         '\n  <script src="./ota_lan.js"></script>'
+        '\n  <script src="./fleet_bulk.js"></script>'
         '\n  <script type="module" '
         'src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>'
     )
@@ -1083,13 +1084,60 @@ def write_web_flasher(
                 </select>
               </label>
               <label class="prov-field" style="grid-column:1 / -1;">
-                <span>Fleet OTA Key / Password (Optional — enables unattended LAN updates)</span>
+                <span>Unified Admin Password / Fleet OTA Key (protects :8080/:8443, :8266, :22 SSH &amp; PIN)</span>
                 <input id="prov-ota-key" type="password" maxlength="48" autocomplete="new-password" placeholder="Leave empty for on-device confirmation">
+              </label>
+              <label class="prov-field">
+                <span>IPv4 Mode</span>
+                <select id="prov-ip-mode">
+                  <option value="dhcp" selected>DHCP (Automatic)</option>
+                  <option value="static">Static IPv4</option>
+                </select>
+              </label>
+              <label class="prov-field">
+                <span>Static IPv4 (or Batch Start IP)</span>
+                <input id="prov-ip-addr" type="text" maxlength="16" placeholder="192.168.1.101">
+              </label>
+              <label class="prov-field">
+                <span>Subnet Mask</span>
+                <input id="prov-ip-mask" type="text" maxlength="16" value="255.255.255.0" placeholder="255.255.255.0">
+              </label>
+              <label class="prov-field">
+                <span>Gateway IPv4</span>
+                <input id="prov-ip-gw" type="text" maxlength="16" placeholder="192.168.1.1">
+              </label>
+              <label class="prov-field">
+                <span>Primary DNS</span>
+                <input id="prov-ip-dns1" type="text" maxlength="16" value="1.1.1.1" placeholder="1.1.1.1">
+              </label>
+              <label class="prov-field">
+                <span>NTP Server</span>
+                <input id="prov-ntp" type="text" maxlength="48" value="pool.ntp.org" placeholder="pool.ntp.org">
+              </label>
+              <label class="prov-field">
+                <span>Let&rsquo;s Encrypt Domain (Optional)</span>
+                <input id="prov-acme-domain" type="text" maxlength="64" placeholder="node-{{{{index02}}}}.duckdns.org">
+              </label>
+              <label class="prov-field">
+                <span>ACME DNS-01 Token (Write-Only)</span>
+                <input id="prov-acme-token" type="password" maxlength="96" autocomplete="new-password" placeholder="DuckDNS / Cloudflare token">
+              </label>
+              <label class="prov-field" style="grid-column:1 / -1;">
+                <span>SSH Authorized Public Key (Optional, ecdsa-sha2-nistp256)</span>
+                <input id="prov-ssh-pubkey" type="text" maxlength="240" autocomplete="off" placeholder="ecdsa-sha2-nistp256 AAAA... admin@host">
               </label>
             </div>
             <label class="prov-check">
               <input id="prov-lan-ota" type="checkbox" checked>
-              <span>Enable LAN Wireless OTA server (:8266)</span>
+              <span>Enable LAN Wireless OTA &amp; REST API (:8266)</span>
+            </label>
+            <label class="prov-check" style="margin-top:-4px;">
+              <input id="prov-admin-enabled" type="checkbox" checked>
+              <span>Enable Device Web Admin (:8080) &amp; Native C SSHv2 (:22)</span>
+            </label>
+            <label class="prov-check" style="margin-top:-4px;">
+              <input id="prov-admin-https" type="checkbox">
+              <span>Enable Admin HTTPS (:8443) + Display PIN Lock</span>
             </label>
             <label class="prov-check" style="margin-top:-4px;">
               <input id="prov-sound" type="checkbox" checked>
@@ -1099,6 +1147,19 @@ def write_web_flasher(
               <input id="prov-remember" type="checkbox" checked>
               <span>Remember settings locally in this browser</span>
             </label>
+            <div style="margin-top:8px;padding:10px;border:1px solid rgba(56,189,248,0.35);border-radius:10px;background:rgba(15,23,42,0.55);">
+              <label class="prov-check" style="margin:0 0 6px 0;">
+                <input id="prov-batch-enable" type="checkbox">
+                <span><strong>Sequential USB Batch Flash Mode</strong> (auto-increment <code>{{{{index02}}}}</code> &amp; Static IP)</span>
+              </label>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <label style="font-size:0.8rem;color:var(--pylot-muted);">Next Unit #
+                  <input id="prov-batch-index" type="number" min="1" max="250" value="1" style="width:68px;margin-left:4px;">
+                </label>
+                <button type="button" class="btn btn-secondary btn-sm" id="prov-batch-next">Next Unit +1</button>
+                <span id="prov-batch-preview" style="font-size:0.78rem;color:var(--pylot-cyan);font-family:monospace;"></span>
+              </div>
+            </div>
             <div class="prov-actions">
               <button type="button" class="btn btn-gold btn-sm" id="prov-apply-btn" style="flex:1;">
                 Apply Settings to Firmware
@@ -1260,6 +1321,105 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           </div>
         </div>
 
+        <details class="prov-panel" id="bulk-drawer" style="margin:12px 0;">
+          <summary class="prov-summary">
+            <span>&#128736; Fleet Bulk Settings, Static IPv4, SSL / ACME, SSH &amp; CSV/JSON Inventory</span>
+            <span class="prov-pill" id="bulk-inv-badge">Bulk Admin</span>
+          </summary>
+          <div class="prov-body">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+              <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+                Import CSV / JSON Inventory
+                <input id="bulk-inv-file" type="file" accept=".csv,.json,text/csv,application/json" style="display:none;">
+              </label>
+              <button type="button" class="btn btn-secondary btn-sm" id="bulk-export-csv">Export Fleet CSV</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="bulk-export-json">Export Fleet JSON</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="bulk-copy-usb">Copy from USB Pre-Config</button>
+              <span id="bulk-inv-status" style="font-size:0.8rem;color:var(--pylot-muted);"></span>
+            </div>
+            <div class="prov-grid">
+              <label class="prov-field">
+                <span>Hostname Template</span>
+                <input id="bulk-hostname" type="text" placeholder="pylot-node-{{{{index02}}}}">
+              </label>
+              <label class="prov-field">
+                <span>Wi-Fi SSID (Optional Bulk Update)</span>
+                <input id="bulk-ssid1" type="text" placeholder="Leave blank to keep">
+              </label>
+              <label class="prov-field">
+                <span>Wi-Fi Password</span>
+                <input id="bulk-pass1" type="password" autocomplete="new-password" placeholder="Leave blank to keep">
+              </label>
+              <label class="prov-field">
+                <span>IPv4 Mode</span>
+                <select id="bulk-ip-mode">
+                  <option value="">(Keep Existing)</option>
+                  <option value="dhcp">DHCP</option>
+                  <option value="static">Static IPv4 Range</option>
+                </select>
+              </label>
+              <label class="prov-field">
+                <span>Static Start IP (Auto +1 / Device)</span>
+                <input id="bulk-ip-start" type="text" placeholder="192.168.1.101">
+              </label>
+              <label class="prov-field">
+                <span>Subnet Mask</span>
+                <input id="bulk-ip-mask" type="text" value="255.255.255.0">
+              </label>
+              <label class="prov-field">
+                <span>Gateway IPv4</span>
+                <input id="bulk-ip-gw" type="text" placeholder="192.168.1.1">
+              </label>
+              <label class="prov-field">
+                <span>Primary DNS</span>
+                <input id="bulk-ip-dns1" type="text" value="1.1.1.1">
+              </label>
+              <label class="prov-field">
+                <span>Rotate Unified Admin Password / PIN</span>
+                <input id="bulk-admin-pass" type="password" autocomplete="new-password" placeholder="Leave blank to keep current">
+              </label>
+              <label class="prov-field">
+                <span>OTA Release Channel</span>
+                <select id="bulk-ota-channel">
+                  <option value="">(Keep Existing)</option>
+                  <option value="stable">stable</option>
+                  <option value="beta">beta</option>
+                  <option value="dev">dev</option>
+                </select>
+              </label>
+              <label class="prov-field">
+                <span>Let&rsquo;s Encrypt Domain Template</span>
+                <input id="bulk-acme-domain" type="text" placeholder="node-{{{{index02}}}}.duckdns.org">
+              </label>
+              <label class="prov-field">
+                <span>ACME DNS-01 Token</span>
+                <input id="bulk-acme-token" type="password" autocomplete="new-password" placeholder="Write-only DNS token">
+              </label>
+              <label class="prov-field" style="grid-column:1 / -1;">
+                <span>SSH Authorized Public Key (Fleet-Wide)</span>
+                <input id="bulk-ssh-pubkey" type="text" placeholder="ecdsa-sha2-nistp256 AAAA... ops@fleet">
+              </label>
+            </div>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;margin:8px 0;">
+              <label class="prov-check" style="margin:0;"><input id="bulk-admin-en" type="checkbox" checked><span>Admin Web :8080</span></label>
+              <label class="prov-check" style="margin:0;"><input id="bulk-admin-https" type="checkbox"><span>Admin HTTPS :8443</span></label>
+              <label class="prov-check" style="margin:0;"><input id="bulk-ssh-en" type="checkbox" checked><span>Native C SSHv2 :22</span></label>
+              <label class="prov-check" style="margin:0;"><input id="bulk-acme-en" type="checkbox"><span>ACME Auto-Renew</span></label>
+              <label class="prov-check" style="margin:0;"><input id="bulk-ui-pin" type="checkbox"><span>Display PIN Lock</span></label>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid rgba(51,65,85,0.6);">
+              <button type="button" class="btn btn-secondary btn-sm" id="bulk-pull-btn">Pull &amp; Check Drift</button>
+              <button type="button" class="btn btn-primary btn-sm" id="bulk-push-btn">Push Config to Selected</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="bulk-act-locate">Bulk Locate</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="bulk-act-renew-ssl">Bulk Renew SSL</button>
+              <button type="button" class="btn btn-gold btn-sm" id="bulk-act-reboot">Bulk Reboot</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="bulk-act-rollback">Bulk Rollback Slot</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="bulk-act-reset" style="border-color:#ef4444;color:#fca5a5;">Bulk Factory Reset</button>
+            </div>
+            <div id="bulk-status" class="prov-status" aria-live="polite"></div>
+          </div>
+        </details>
+
         <div class="table-wrap">
           <table class="ota-table" id="ota-fleet-table">
             <thead>
@@ -1399,8 +1559,14 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     }});
   }}
 
-  function readProvisioningFields() {{
-    return {{
+  function readRawProvisioningFields() {{
+    const keyVal = document.getElementById('prov-ota-key').value;
+    const admEn = document.getElementById('prov-admin-enabled').checked;
+    const admHttps = document.getElementById('prov-admin-https').checked;
+    const acmeDom = document.getElementById('prov-acme-domain').value.trim();
+    const acmeTok = document.getElementById('prov-acme-token').value;
+    const ipMode = document.getElementById('prov-ip-mode').value || 'dhcp';
+    const raw = {{
       wifi_ssid: document.getElementById('prov-ssid1').value.trim(),
       wifi_pass: document.getElementById('prov-pass1').value,
       wifi2_ssid: document.getElementById('prov-ssid2').value.trim(),
@@ -1412,14 +1578,64 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       sound: document.getElementById('prov-sound').checked,
       boot_mode: document.getElementById('prov-boot').value || 'launcher',
       lan_ota: document.getElementById('prov-lan-ota').checked,
-      ota_key: document.getElementById('prov-ota-key').value,
+      ota_key: keyVal,
+      admin_pass: keyVal,
+      ip_mode: ipMode,
+      ip_addr: document.getElementById('prov-ip-addr').value.trim(),
+      ip_mask: document.getElementById('prov-ip-mask').value.trim() || '255.255.255.0',
+      ip_gw: document.getElementById('prov-ip-gw').value.trim(),
+      ip_dns1: document.getElementById('prov-ip-dns1').value.trim() || '1.1.1.1',
+      ntp_server: document.getElementById('prov-ntp').value.trim() || 'pool.ntp.org',
+      admin_enabled: admEn,
+      admin_https: admHttps,
+      ui_pin_lock: admHttps && Boolean(keyVal),
+      ssh_enabled: admEn,
+      ssh_pubkey: document.getElementById('prov-ssh-pubkey').value.trim(),
+      acme_enabled: Boolean(acmeDom),
+      acme_domain: acmeDom,
+      acme_dns_token: acmeTok,
     }};
+    return raw;
+  }}
+
+  function readProvisioningFields() {{
+    const raw = readRawProvisioningFields();
+    const batchOn = document.getElementById('prov-batch-enable') && document.getElementById('prov-batch-enable').checked;
+    const idx1 = Math.max(1, parseInt((document.getElementById('prov-batch-index') || {{ value: '1' }}).value, 10) || 1);
+    if (batchOn && window.PylotBulk) {{
+      const base = Object.assign({{}}, raw, {{ ip_start: raw.ip_addr }});
+      return window.PylotBulk.resolveBulkProfile(base, idx1 - 1, {{
+        board_id: activeEntry ? activeEntry.board_id : 'esp32',
+      }}, window._pylotFleetInventory || []);
+    }}
+    return raw;
+  }}
+
+  function updateBatchPreview() {{
+    const prevEl = document.getElementById('prov-batch-preview');
+    if (!prevEl) return;
+    const batchOn = document.getElementById('prov-batch-enable') && document.getElementById('prov-batch-enable').checked;
+    if (!batchOn) {{
+      prevEl.textContent = '';
+      return;
+    }}
+    try {{
+      const resolved = readProvisioningFields();
+      const idx1 = Math.max(1, parseInt(document.getElementById('prov-batch-index').value, 10) || 1);
+      prevEl.textContent =
+        'Unit #' + String(idx1).padStart(2, '0') + ': ' +
+        (resolved.hostname || '(default)') +
+        (resolved.ip_mode === 'static' && resolved.ip_addr ? ' · ' + resolved.ip_addr : ' · DHCP');
+    }} catch (err) {{
+      prevEl.textContent = err.message;
+    }}
   }}
 
   async function applyProvisioningToBoard(entry) {{
     const statusEl = document.getElementById('prov-status');
     const badgeEl = document.getElementById('prov-badge');
     const dl = document.getElementById('sel-download');
+    updateBatchPreview();
     if (!entry || !entry.ready || !entry.download || !window.PylotNVS) {{
       if (statusEl) {{
         statusEl.textContent = 'Staged firmware binary required to inject NVS settings.';
@@ -1440,7 +1656,8 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         rawFwCache.set(entry.download, baseBytes);
       }}
 
-      const cfgJson = window.PylotNVS.buildConfigJson(readProvisioningFields());
+      const resolvedFields = readProvisioningFields();
+      const cfgJson = window.PylotNVS.buildConfigJson(resolvedFields);
       const nvsBytes = window.PylotNVS.generateNvsPartition(cfgJson);
       const patched = window.PylotNVS.patchFullFirmwareImage(
         baseBytes,
@@ -1476,7 +1693,9 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       badgeEl.textContent = 'Active';
       badgeEl.classList.add('active');
       statusEl.textContent =
-        'Ready! Custom NVS v2 partition (0x9000) injected into Web Installer & Download.';
+        'Ready! Custom NVS v2 (0x9000) injected: ' +
+        (resolvedFields.hostname || entry.board_id) +
+        (resolvedFields.ip_mode === 'static' && resolvedFields.ip_addr ? ' (' + resolvedFields.ip_addr + ')' : '');
       statusEl.className = 'prov-status ok';
     }} catch (err) {{
       statusEl.textContent = 'Provisioning error: ' + err.message;
@@ -1491,7 +1710,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     const rem = document.getElementById('prov-remember');
     try {{
       if (rem && rem.checked) {{
-        localStorage.setItem(PROV_STORAGE_KEY, JSON.stringify(readProvisioningFields()));
+        const data = readRawProvisioningFields();
+        data._batch_en = Boolean(document.getElementById('prov-batch-enable') && document.getElementById('prov-batch-enable').checked);
+        data._batch_idx = parseInt((document.getElementById('prov-batch-index') || {{ value: '1' }}).value, 10) || 1;
+        localStorage.setItem(PROV_STORAGE_KEY, JSON.stringify(data));
       }} else {{
         localStorage.removeItem(PROV_STORAGE_KEY);
       }}
@@ -1517,9 +1739,23 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       if (typeof d.sound === 'boolean') document.getElementById('prov-sound').checked = d.sound;
       if (d.boot_mode) document.getElementById('prov-boot').value = d.boot_mode;
       if (typeof d.lan_ota === 'boolean') document.getElementById('prov-lan-ota').checked = d.lan_ota;
-      if (d.ota_key) document.getElementById('prov-ota-key').value = d.ota_key;
+      if (d.ota_key || d.admin_pass) document.getElementById('prov-ota-key').value = d.ota_key || d.admin_pass;
+      if (d.ip_mode) document.getElementById('prov-ip-mode').value = d.ip_mode;
+      if (d.ip_addr) document.getElementById('prov-ip-addr').value = d.ip_addr;
+      if (d.ip_mask) document.getElementById('prov-ip-mask').value = d.ip_mask;
+      if (d.ip_gw) document.getElementById('prov-ip-gw').value = d.ip_gw;
+      if (d.ip_dns1) document.getElementById('prov-ip-dns1').value = d.ip_dns1;
+      if (d.ntp_server) document.getElementById('prov-ntp').value = d.ntp_server;
+      if (typeof d.admin_enabled === 'boolean') document.getElementById('prov-admin-enabled').checked = d.admin_enabled;
+      if (typeof d.admin_https === 'boolean') document.getElementById('prov-admin-https').checked = d.admin_https;
+      if (d.ssh_pubkey) document.getElementById('prov-ssh-pubkey').value = d.ssh_pubkey;
+      if (d.acme_domain) document.getElementById('prov-acme-domain').value = d.acme_domain;
+      if (d.acme_dns_token) document.getElementById('prov-acme-token').value = d.acme_dns_token;
+      if (typeof d._batch_en === 'boolean') document.getElementById('prov-batch-enable').checked = d._batch_en;
+      if (d._batch_idx) document.getElementById('prov-batch-index').value = String(d._batch_idx);
+      updateBatchPreview();
       return Boolean(
-        d.wifi_ssid || d.wifi2_ssid || d.hostname || d.ota_key ||
+        d.wifi_ssid || d.wifi2_ssid || d.hostname || d.ota_key || d.admin_pass || d.ip_addr || d.acme_domain ||
         (typeof d.lan_ota === 'boolean' && d.lan_ota === false) ||
         (d.tz && d.tz !== 'UTC0') ||
         (d.brightness && d.brightness !== 85) ||
@@ -1547,6 +1783,20 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     document.getElementById('prov-sound').checked = true;
     document.getElementById('prov-lan-ota').checked = true;
     document.getElementById('prov-ota-key').value = '';
+    document.getElementById('prov-ip-mode').value = 'dhcp';
+    document.getElementById('prov-ip-addr').value = '';
+    document.getElementById('prov-ip-mask').value = '255.255.255.0';
+    document.getElementById('prov-ip-gw').value = '';
+    document.getElementById('prov-ip-dns1').value = '1.1.1.1';
+    document.getElementById('prov-ntp').value = 'pool.ntp.org';
+    document.getElementById('prov-admin-enabled').checked = true;
+    document.getElementById('prov-admin-https').checked = false;
+    document.getElementById('prov-ssh-pubkey').value = '';
+    document.getElementById('prov-acme-domain').value = '';
+    document.getElementById('prov-acme-token').value = '';
+    document.getElementById('prov-batch-enable').checked = false;
+    document.getElementById('prov-batch-index').value = '1';
+    updateBatchPreview();
     const badgeEl = document.getElementById('prov-badge');
     badgeEl.textContent = 'Optional';
     badgeEl.classList.remove('active');
@@ -1555,17 +1805,38 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     selectBoard(activeEntry.board_id, false);
   }}
 
+  function advanceUsbBatchUnit() {{
+    const idxIn = document.getElementById('prov-batch-index');
+    if (!idxIn) return;
+    idxIn.value = String((parseInt(idxIn.value, 10) || 1) + 1);
+    saveProvisioningLocal();
+    updateBatchPreview();
+    if (activeEntry && activeEntry.ready) applyProvisioningToBoard(activeEntry);
+  }}
+
   document.getElementById('prov-apply-btn').addEventListener('click', () => {{
     saveProvisioningLocal();
     applyProvisioningToBoard(activeEntry);
   }});
   document.getElementById('prov-clear-btn').addEventListener('click', clearProvisioning);
+  if (document.getElementById('prov-batch-next')) {{
+    document.getElementById('prov-batch-next').addEventListener('click', advanceUsbBatchUnit);
+  }}
+  if (installBtn) {{
+    installBtn.addEventListener('state-changed', (ev) => {{
+      const st = ev && ev.detail && ev.detail.state;
+      if (st === 'finished' && document.getElementById('prov-batch-enable') && document.getElementById('prov-batch-enable').checked) {{
+        advanceUsbBatchUnit();
+      }}
+    }});
+  }}
 
   // Auto-save to localStorage & auto-apply provisioning settings (debounced) on edit
   let provDebounce = null;
   document.querySelectorAll('#prov-panel input, #prov-panel select').forEach((el) => {{
     const sched = () => {{
       saveProvisioningLocal();
+      updateBatchPreview();
       if (!activeEntry || !activeEntry.ready) return;
       clearTimeout(provDebounce);
       provDebounce = setTimeout(() => applyProvisioningToBoard(activeEntry), 350);
@@ -2639,12 +2910,21 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       const appBadge = runApp
         ? ' &middot; <span class="apps-badge run">&#9654; ' + escHtml(runApp) + '</span>'
         : '';
+      const driftBadge = dev._drift
+        ? (dev._drift.inSync
+            ? ' <span class="ota-pill key">IN SYNC</span>'
+            : ' <span class="ota-pill ask">DRIFT: ' + escHtml((dev._drift.groups || []).join(', ')) + '</span>')
+        : '';
+      const adminUrl = window.PylotBulk ? window.PylotBulk.adminPanelUrl(dev) : '';
+      const adminLink = adminUrl
+        ? '<a class="btn btn-secondary btn-sm ota-admin-link" data-url="' + escHtml(adminUrl) + '" target="_blank" rel="noopener noreferrer">Admin</a>'
+        : '';
 
       return (
         '<tr data-dev="' + key + '">' +
         '<td><input type="checkbox" class="ota-row-chk" data-dev="' + key + '"' +
         (dev._selected ? ' checked' : '') + (dev._busy ? ' disabled' : '') + '></td>' +
-        '<td><div class="ota-dev-name">' + escHtml(dev.hostname || dev.device_id) + '</div>' +
+        '<td><div class="ota-dev-name">' + escHtml(dev.hostname || dev.device_id) + driftBadge + '</div>' +
         '<div class="ota-dev-sub"><code>' + host + '</code> &middot; ' + escHtml(dev.mac || '') + '</div></td>' +
         '<td><div>' + escHtml(dev.board_name || dev.board_id) + '</div>' +
         '<div class="ota-dev-sub"><code>' + escHtml(dev.board_id) + '</code> &middot; ' + escHtml((dev.chip || '').toUpperCase()) + appBadge + '</div></td>' +
@@ -2654,6 +2934,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         '<td><div class="ota-progress-wrap"><div class="ota-progress-bar ' + stateCls + '" style="width:' + (dev._pct || 0) + '%;"></div></div>' +
         '<div class="ota-row-msg ' + stateCls + '">' + escHtml(dev._msg || 'Online') + '</div></td>' +
         '<td><div style="display:flex;gap:6px;flex-wrap:nowrap;">' +
+        adminLink +
         '<a class="btn btn-secondary btn-sm" href="../apps/index.html?device=' + encodeURIComponent(dev._host || dev.ip || dev._query_host || '') + '">Apps</a>' +
         '<button type="button" class="btn btn-secondary btn-sm ota-live-btn" data-dev="' + key + '"' +
         (dev._busy ? ' disabled' : '') + '>' +
@@ -2664,6 +2945,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         '</tr>'
       );
     }}).join('');
+
+    otaFleetBody.querySelectorAll('.ota-admin-link').forEach((a) => {{
+      if (a.dataset.url) a.setAttribute('href', a.dataset.url);
+    }});
 
     otaFleetBody.querySelectorAll('.ota-row-chk').forEach((chk) => {{
       chk.addEventListener('change', () => {{
@@ -2938,6 +3223,229 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         'Bulk OTA finished: ' + okCount + '/' + targets.length + ' device(s) updated.';
       updateBulkButton();
     }});
+  }}
+
+  // --- Fleet Bulk Settings, CSV/JSON Inventory, Drift Check & Bulk Actions ---
+  window._pylotFleetInventory = [];
+  const bulkStatusEl = document.getElementById('bulk-status');
+  const bulkInvStatusEl = document.getElementById('bulk-inv-status');
+  const bulkInvBadgeEl = document.getElementById('bulk-inv-badge');
+
+  function setBulkStatus(msg, cls) {{
+    if (!bulkStatusEl) return;
+    bulkStatusEl.textContent = msg || '';
+    bulkStatusEl.className = 'prov-status' + (cls ? ' ' + cls : '');
+  }}
+
+  function readBulkBaseProfile() {{
+    const p = {{}};
+    const v = (id) => (document.getElementById(id) ? document.getElementById(id).value.trim() : '');
+    const chk = (id) => Boolean(document.getElementById(id) && document.getElementById(id).checked);
+    if (v('bulk-hostname')) p.hostname = v('bulk-hostname');
+    if (v('bulk-ssid1')) p.wifi_ssid = v('bulk-ssid1');
+    if (document.getElementById('bulk-pass1') && document.getElementById('bulk-pass1').value) {{
+      p.wifi_pass = document.getElementById('bulk-pass1').value;
+    }}
+    const ipm = v('bulk-ip-mode');
+    if (ipm) {{
+      p.ip_mode = ipm;
+      if (ipm === 'static') {{
+        if (v('bulk-ip-start')) p.ip_start = v('bulk-ip-start');
+        if (v('bulk-ip-mask')) p.ip_mask = v('bulk-ip-mask');
+        if (v('bulk-ip-gw')) p.ip_gw = v('bulk-ip-gw');
+        if (v('bulk-ip-dns1')) p.ip_dns1 = v('bulk-ip-dns1');
+      }}
+    }}
+    if (document.getElementById('bulk-admin-pass') && document.getElementById('bulk-admin-pass').value) {{
+      p.admin_pass = document.getElementById('bulk-admin-pass').value;
+    }}
+    if (v('bulk-ota-channel')) p.ota_channel = v('bulk-ota-channel');
+    if (v('bulk-acme-domain')) p.acme_domain = v('bulk-acme-domain');
+    if (document.getElementById('bulk-acme-token') && document.getElementById('bulk-acme-token').value) {{
+      p.acme_dns_token = document.getElementById('bulk-acme-token').value;
+    }}
+    if (v('bulk-ssh-pubkey')) p.ssh_pubkey = v('bulk-ssh-pubkey');
+    p.admin_enabled = chk('bulk-admin-en');
+    p.admin_https = chk('bulk-admin-https');
+    p.ssh_enabled = chk('bulk-ssh-en');
+    p.acme_enabled = chk('bulk-acme-en');
+    p.ui_pin_lock = chk('bulk-ui-pin');
+    return p;
+  }}
+
+  function selectedFleetTargets() {{
+    return Array.from(fleetMap.values()).filter((d) => d._selected && !d._busy);
+  }}
+
+  function downloadTextFile(filename, content, mime) {{
+    const blob = new Blob([content], {{ type: mime || 'text/plain;charset=utf-8' }});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }}
+
+  if (document.getElementById('bulk-inv-file')) {{
+    document.getElementById('bulk-inv-file').addEventListener('change', async (ev) => {{
+      const file = ev.target.files && ev.target.files[0];
+      if (!file || !window.PylotBulk) return;
+      try {{
+        const text = await file.text();
+        const rows = window.PylotBulk.parseFleetInventory(text);
+        window._pylotFleetInventory = rows;
+        if (bulkInvStatusEl) bulkInvStatusEl.textContent = 'Loaded ' + rows.length + ' row(s) from ' + file.name;
+        if (bulkInvBadgeEl) {{
+          bulkInvBadgeEl.textContent = rows.length + ' Rows';
+          bulkInvBadgeEl.classList.add('active');
+        }}
+        updateBatchPreview();
+        setBulkStatus('Imported ' + rows.length + ' fleet inventory rows (MAC + sequential fallback).', 'ok');
+      }} catch (err) {{
+        setBulkStatus('Inventory import error: ' + err.message, 'warn');
+      }}
+    }});
+  }}
+
+  if (document.getElementById('bulk-export-csv')) {{
+    document.getElementById('bulk-export-csv').addEventListener('click', () => {{
+      if (!window.PylotBulk) return;
+      const csv = window.PylotBulk.exportFleetCsv(Array.from(fleetMap.values()));
+      downloadTextFile('pylotos-fleet-inventory.csv', csv, 'text/csv;charset=utf-8');
+    }});
+  }}
+
+  if (document.getElementById('bulk-export-json')) {{
+    document.getElementById('bulk-export-json').addEventListener('click', () => {{
+      const list = Array.from(fleetMap.values()).map((d) => ({{
+        mac: d.mac || (d._admin_snap && d._admin_snap.mac) || '',
+        hostname: d.hostname || '',
+        board_id: d.board_id || '',
+        ip: d._host || d.ip || '',
+        config: (d._admin_snap && d._admin_snap.config) || {{}},
+      }}));
+      downloadTextFile('pylotos-fleet-inventory.json', JSON.stringify({{ devices: list }}, null, 2), 'application/json');
+    }});
+  }}
+
+  if (document.getElementById('bulk-copy-usb')) {{
+    document.getElementById('bulk-copy-usb').addEventListener('click', () => {{
+      const u = readRawProvisioningFields();
+      if (u.hostname) document.getElementById('bulk-hostname').value = u.hostname;
+      if (u.wifi_ssid) document.getElementById('bulk-ssid1').value = u.wifi_ssid;
+      if (u.wifi_pass) document.getElementById('bulk-pass1').value = u.wifi_pass;
+      if (u.ip_mode) document.getElementById('bulk-ip-mode').value = u.ip_mode;
+      if (u.ip_addr) document.getElementById('bulk-ip-start').value = u.ip_addr;
+      if (u.ip_mask) document.getElementById('bulk-ip-mask').value = u.ip_mask;
+      if (u.ip_gw) document.getElementById('bulk-ip-gw').value = u.ip_gw;
+      if (u.ip_dns1) document.getElementById('bulk-ip-dns1').value = u.ip_dns1;
+      if (u.acme_domain) document.getElementById('bulk-acme-domain').value = u.acme_domain;
+      if (u.acme_dns_token) document.getElementById('bulk-acme-token').value = u.acme_dns_token;
+      if (u.ssh_pubkey) document.getElementById('bulk-ssh-pubkey').value = u.ssh_pubkey;
+      document.getElementById('bulk-admin-en').checked = Boolean(u.admin_enabled);
+      document.getElementById('bulk-admin-https').checked = Boolean(u.admin_https);
+      document.getElementById('bulk-ssh-en').checked = Boolean(u.ssh_enabled);
+      document.getElementById('bulk-acme-en').checked = Boolean(u.acme_enabled);
+      setBulkStatus('Copied fields from USB Pre-Config panel.', 'ok');
+    }});
+  }}
+
+  if (document.getElementById('bulk-pull-btn')) {{
+    document.getElementById('bulk-pull-btn').addEventListener('click', async () => {{
+      if (!window.PylotBulk) return;
+      const targets = selectedFleetTargets();
+      if (!targets.length) {{ setBulkStatus('Select at least one LAN device first.', 'warn'); return; }}
+      const conc = parseInt((otaConcSel && otaConcSel.value) || '3', 10) || 3;
+      setBulkStatus('Pulling /api/admin/state & computing config drift for ' + targets.length + ' device(s)...');
+      const res = await window.PylotBulk.bulkPullFleet(targets, readBulkBaseProfile(), window._pylotFleetInventory, {{ concurrency: conc }});
+      const okN = res.filter((r) => r.ok).length;
+      const driftN = res.filter((r) => r.ok && r.result && !r.result.drift.inSync).length;
+      res.forEach((r) => {{
+        if (r.ok && r.device) {{
+          r.device._msg = r.result.drift.inSync ? 'Config IN SYNC' : 'Drift: ' + r.result.drift.groups.join(', ');
+          r.device._state = r.result.drift.inSync ? 'done' : 'idle';
+        }} else if (r.device && r.error) {{
+          r.device._msg = r.error.message;
+          r.device._state = 'error';
+        }}
+      }});
+      renderFleetTable();
+      setBulkStatus('Pulled ' + okN + '/' + targets.length + ' device(s) (' + driftN + ' with config drift).', driftN ? 'warn' : 'ok');
+    }});
+  }}
+
+  if (document.getElementById('bulk-push-btn')) {{
+    document.getElementById('bulk-push-btn').addEventListener('click', async () => {{
+      if (!window.PylotBulk) return;
+      const targets = selectedFleetTargets();
+      if (!targets.length) {{ setBulkStatus('Select at least one LAN device first.', 'warn'); return; }}
+      const conc = parseInt((otaConcSel && otaConcSel.value) || '3', 10) || 3;
+      const adminPass = (otaKeyIn && otaKeyIn.value) || '';
+      setBulkStatus('Pushing bulk config to ' + targets.length + ' device(s)...');
+      try {{
+        const res = await window.PylotBulk.bulkPushFleet(
+          targets,
+          readBulkBaseProfile(),
+          window._pylotFleetInventory,
+          {{ concurrency: conc, adminPass }}
+        );
+        const okN = res.filter((r) => r.ok).length;
+        res.forEach((r) => {{
+          if (r.ok && r.device) {{
+            r.device._msg = 'Config applied (' + ((r.result && r.result.updated) || []).length + ' keys)';
+            r.device._state = 'done';
+            r.device._pct = 100;
+          }} else if (r.device && r.error) {{
+            r.device._msg = r.error.message;
+            r.device._state = 'error';
+          }}
+        }});
+        renderFleetTable();
+        setBulkStatus('Bulk Push complete: ' + okN + '/' + targets.length + ' device(s) updated.', okN === targets.length ? 'ok' : 'warn');
+      }} catch (err) {{
+        setBulkStatus('Bulk Push blocked: ' + err.message, 'warn');
+      }}
+    }});
+  }}
+
+  async function runBulkToolbarAction(action, label, confirmLevel) {{
+    if (!window.PylotBulk) return;
+    const targets = selectedFleetTargets();
+    if (!targets.length) {{ setBulkStatus('Select at least one LAN device first.', 'warn'); return; }}
+    if (confirmLevel >= 1 && !confirm(label + ' on ' + targets.length + ' selected device(s)?')) return;
+    if (confirmLevel >= 2 && !confirm('FINAL CONFIRMATION: Erase NVS factory settings on ' + targets.length + ' device(s)?')) return;
+    const conc = parseInt((otaConcSel && otaConcSel.value) || '3', 10) || 3;
+    const adminPass = (otaKeyIn && otaKeyIn.value) || '';
+    setBulkStatus('Running ' + label + ' on ' + targets.length + ' device(s)...');
+    const res = await window.PylotBulk.bulkActionFleet(targets, action, {{}}, {{ concurrency: conc, adminPass }});
+    const okN = res.filter((r) => r.ok).length;
+    res.forEach((r) => {{
+      if (r.ok && r.device) {{
+        r.device._msg = label + ' OK';
+        r.device._state = 'done';
+      }} else if (r.device && r.error) {{
+        r.device._msg = r.error.message;
+        r.device._state = 'error';
+      }}
+    }});
+    renderFleetTable();
+    setBulkStatus(label + ' complete: ' + okN + '/' + targets.length + ' succeeded.', okN === targets.length ? 'ok' : 'warn');
+  }}
+
+  if (document.getElementById('bulk-act-locate')) {{
+    document.getElementById('bulk-act-locate').addEventListener('click', () => runBulkToolbarAction('locate', 'Bulk Locate', 0));
+  }}
+  if (document.getElementById('bulk-act-renew-ssl')) {{
+    document.getElementById('bulk-act-renew-ssl').addEventListener('click', () => runBulkToolbarAction('acme_renew', 'Bulk Renew SSL', 0));
+  }}
+  if (document.getElementById('bulk-act-reboot')) {{
+    document.getElementById('bulk-act-reboot').addEventListener('click', () => runBulkToolbarAction('reboot', 'Bulk Reboot', 1));
+  }}
+  if (document.getElementById('bulk-act-rollback')) {{
+    document.getElementById('bulk-act-rollback').addEventListener('click', () => runBulkToolbarAction('ota_rollback', 'Bulk Rollback Slot', 1));
+  }}
+  if (document.getElementById('bulk-act-reset')) {{
+    document.getElementById('bulk-act-reset').addEventListener('click', () => runBulkToolbarAction('factory_reset', 'Bulk Factory Reset', 2));
   }}
 
   // Quiet background auto-probe on page load (saved devices + .local mDNS) to pre-populate Fleet & subnet

@@ -14,17 +14,18 @@ import time
 
 import hal
 
+from pylotos.admin import AdminController
 from pylotos.apps.app_runner import AppRunnerScreen
 from pylotos.apps.diagnostics import DiagnosticsScreen
 from pylotos.apps.launcher import LauncherScreen
-from pylotos.apps.settings import SettingsScreen
-from pylotos.apps.sysinfo import SysInfoScreen
+from pylotos.apps.settings import ControlCenterScreen
 from pylotos.config import cfg
 from pylotos.git_sync import git_sync
 from pylotos.lan_ota import LanOtaServer
 from pylotos.ota import ota_mgr
 from pylotos.post import run_boot_post
-from pylotos.tty import USBTTYService
+from pylotos.tty import USBTTYService, execute_command
+from pylotos.tui import AdminTUI
 from pylotos.ui import theme
 from pylotos.ui.canvas import Canvas
 from pylotos.ui.widgets import ConfirmDialog, draw_footer, draw_status_bar
@@ -75,18 +76,18 @@ def _encode_rle_band_py(scr_w, scr_h, x, y, w, h, buf):
 
 
 class PylotOSShell:
-    """Main event-loop controller unifying display UI and USB TTY services."""
+    """Main event-loop controller unifying display UI, Admin services, SSH TUI, and USB TTY."""
 
     def __init__(self):
         self.cv = Canvas()
         self.running = False
         self.exit_reason = "repl"
         self._dirty = True
+        self.admin = AdminController(self)
         self._screens = {
             "launcher": LauncherScreen(self),
-            "settings": SettingsScreen(self),
+            "settings": ControlCenterScreen(self),
             "diagnostics": DiagnosticsScreen(self),
-            "sysinfo": SysInfoScreen(self),
             "apps": AppRunnerScreen(self),
         }
         self.active_name = "launcher"
@@ -96,6 +97,9 @@ class PylotOSShell:
         self.app_stop_requested = False
         self.active_ui_app = None
         self._remote_keys = []
+        self._ssh_tui = None
+        self._ssh_cli_mode = False
+        self._ssh_cli_buf = ""
         self.tty = USBTTYService(self)
         self.lan_ota = LanOtaServer(self)
         self.web_svc = WebService(self)
@@ -164,6 +168,14 @@ class PylotOSShell:
             self._screens[self.active_name].draw(cv)
 
     def open_screen(self, name):
+        if name == "sysinfo":
+            self.active_name = "settings"
+            scr = self._screens["settings"]
+            scr.refresh()
+            if getattr(scr, "_pin_modal", None) is None:
+                scr.open_category("firmware", cv=self.cv)
+            self._dirty = True
+            return
         if name in self._screens:
             self.active_name = name
             if hasattr(self._screens[name], "refresh"):
@@ -292,13 +304,105 @@ class PylotOSShell:
                 c.text_center("Ctrl+D to restart UI", c.height // 2 + 6, theme.MUTED)
             self.cv.render(_draw_repl_banner)
 
+    def poll_ssh_once(self):
+        """Pump active Core 0 SSHv2 session (`AdminTUI` by default, `F9` switches to `pylot>` CLI)."""
+        if not self.web_svc.ssh_connected():
+            if self._ssh_tui is not None:
+                self._ssh_tui.active = False
+                self._ssh_tui = None
+            self._ssh_cli_mode = False
+            self._ssh_cli_buf = ""
+            return None
+
+        # Launch windowed AdminTUI automatically when a new SSH PTY session connects
+        if self._ssh_tui is None and not self._ssh_cli_mode:
+            cols, rows = self.web_svc.ssh_win_size()
+            self._ssh_tui = AdminTUI(
+                self,
+                write_fn=self.web_svc.ssh_write,
+                cols=cols,
+                rows=rows,
+                transport="ssh",
+            )
+            self._ssh_tui.open()
+
+        if self._ssh_tui is not None and self._ssh_tui.active:
+            cols, rows = self.web_svc.ssh_win_size()
+            self._ssh_tui.resize(cols, rows)
+
+        data = self.web_svc.ssh_read(64)
+        if not data:
+            if self._ssh_tui is not None and self._ssh_tui.active:
+                res = self._ssh_tui.flush_esc()
+                if res == "exit":
+                    self._ssh_tui = None
+                    self.web_svc.ssh_disconnect_client()
+            return None
+
+        if self._ssh_tui is not None and self._ssh_tui.active:
+            res = self._ssh_tui.feed(data)
+            if res == "cli":
+                self._ssh_tui = None
+                self._ssh_cli_mode = True
+                self._ssh_cli_buf = ""
+                self.web_svc.ssh_write("\r\nPylotOS SSH CLI (type 'admin' for TUI, 'exit' to disconnect)\r\npylot> ")
+            elif res in ("exit", "raw_repl"):
+                self._ssh_tui = None
+                self.web_svc.ssh_disconnect_client()
+            elif res == "reboot":
+                self._ssh_tui = None
+                return "reboot"
+            return None
+
+        # SSH CLI mode (`F9` from TUI)
+        text = data.decode("utf-8", "ignore") if isinstance(data, (bytes, bytearray)) else str(data)
+        for ch in text:
+            code = ord(ch)
+            if code in (0x03, 0x04):
+                self._ssh_cli_mode = False
+                self.web_svc.ssh_disconnect_client()
+                return None
+            if ch in ("\r", "\n"):
+                self.web_svc.ssh_write("\r\n")
+                line = self._ssh_cli_buf.strip()
+                self._ssh_cli_buf = ""
+                if line.lower() in ("exit", "quit", "logout"):
+                    self._ssh_cli_mode = False
+                    self.web_svc.ssh_disconnect_client()
+                    return None
+                out, action = execute_command(line, self)
+                if out:
+                    self.web_svc.ssh_write(out.replace("\n", "\r\n") + "\r\n")
+                if action == "tui":
+                    self._ssh_cli_mode = False
+                    cols, rows = self.web_svc.ssh_win_size()
+                    self._ssh_tui = AdminTUI(
+                        self, write_fn=self.web_svc.ssh_write, cols=cols, rows=rows, transport="ssh"
+                    )
+                    self._ssh_tui.open()
+                    return None
+                if action == "reboot":
+                    return "reboot"
+                self.web_svc.ssh_write("pylot> ")
+            elif code in (0x08, 0x7F):
+                if self._ssh_cli_buf:
+                    self._ssh_cli_buf = self._ssh_cli_buf[:-1]
+                    self.web_svc.ssh_write("\b \b")
+            elif 0x20 <= code <= 0x7E:
+                self._ssh_cli_buf += ch
+                self.web_svc.ssh_write(ch)
+        return None
+
     async def run_async(self):
-        """Cooperative loop polling input, rendering dirty frames, and serving USB TTY."""
+        """Cooperative loop polling input, rendering LCD, serving Admin/SSH TUI, and USB TTY."""
         self.running = True
         self._dirty = True
         last_status_ms = _ticks_ms()
         last_live_ms = last_status_ms
         self.tty.print_prompt()
+
+        # First-boot Rescue AP starts ONLY if both primary and backup SSIDs are empty
+        wifi.start_rescue_ap_if_unconfigured()
 
         # Auto-start configured boot_app unless Boot/BtnA is held (safe-boot escape)
         if cfg.get("boot_mode", "launcher") == "app" and cfg.get("boot_app", ""):
@@ -340,7 +444,7 @@ class PylotOSShell:
                         if self.app_running:
                             break
 
-                # 2. Periodic status bar, modal timeout, LAN OTA lifecycle & live refresh
+                # 2. Periodic status bar, modal timeout, LAN/Admin/Web/SSH lifecycle & live refresh
                 now = _ticks_ms()
                 if self._identify_until_ms and _ticks_diff(self._identify_until_ms, now) <= 0:
                     self._identify_until_ms = 0
@@ -359,7 +463,8 @@ class PylotOSShell:
                 elif _ticks_diff(now, last_status_ms) >= 1000:
                     last_status_ms = now
                     wifi.poll()
-                    want_lan = bool(cfg.get("lan_ota", True)) and wifi.is_connected()
+                    net_up = wifi.has_network()
+                    want_lan = bool(cfg.get("lan_ota", True)) and net_up
                     if want_lan and not self.lan_ota.is_running:
                         try:
                             await self.lan_ota.start()
@@ -367,7 +472,8 @@ class PylotOSShell:
                             pass
                     elif not want_lan and self.lan_ota.is_running:
                         await self.lan_ota.stop()
-                    want_web = bool(cfg.get("web_ui", True)) and wifi.is_connected()
+
+                    want_web = bool(cfg.get("web_ui", True)) and net_up
                     if want_web and not self.web_svc.running:
                         try:
                             self.web_svc.start()
@@ -380,6 +486,25 @@ class PylotOSShell:
                             self.web_svc.publish_system_snapshot()
                         except Exception:
                             pass
+
+                    want_admin = bool(cfg.get("admin_enabled", True)) and net_up
+                    if want_admin and not self.web_svc.admin_running:
+                        try:
+                            self.web_svc.sync_admin()
+                        except Exception:
+                            pass
+                    elif not want_admin and self.web_svc.admin_running:
+                        self.web_svc.stop_admin()
+
+                    want_ssh = bool(cfg.get("ssh_enabled", True)) and net_up
+                    if want_ssh and not self.web_svc.ssh_running:
+                        try:
+                            self.web_svc.sync_ssh()
+                        except Exception:
+                            pass
+                    elif not want_ssh and self.web_svc.ssh_running:
+                        self.web_svc.stop_ssh()
+
                     if not ota_active and wifi.is_connected() and git_sync.should_poll(now, True):
                         try:
                             await git_sync.sync_async(force=False, shell=self)
@@ -388,12 +513,24 @@ class PylotOSShell:
                     if not suppress_ui:
                         self._dirty = True
 
-                # 3. Render LCD frame via dirty-band compositor when state changed
+                # 3. Service Core 0 :8080/:8443 Admin RPC requests & :22 SSHv2 TUI session
+                if self.web_svc.admin_running:
+                    try:
+                        self.web_svc.pump_admin_requests(self.admin, self.lan_ota)
+                    except Exception:
+                        pass
+                ssh_act = self.poll_ssh_once()
+                if ssh_act == "reboot":
+                    import machine  # type: ignore
+
+                    machine.reset()
+
+                # 4. Render LCD frame via dirty-band compositor when state changed
                 if self.cv.present and self._dirty and not (ota_active or self.app_running):
                     self._dirty = False
                     self.cv.render(self._draw_active)
 
-                # 4. Poll USB Serial `pylot>` CLI without blocking
+                # 5. Poll USB Serial `pylot>` CLI & windowed AdminTUI without blocking
                 tty_act = self.tty.poll_once()
                 if tty_act in ("repl", "raw_repl"):
                     if hasattr(hal, "display_stream"):
@@ -414,7 +551,7 @@ class PylotOSShell:
                 else:
                     await asyncio.sleep(0.025)
         finally:
-            self.web_svc.stop()
+            self.web_svc.stop_all()
             await self.lan_ota.stop()
 
 
