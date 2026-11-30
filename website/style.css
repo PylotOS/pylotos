@@ -1306,6 +1306,57 @@ esp-web-install-button {
   border-color: transparent !important;
 }
 
+/* Multi-Brand Web Flasher Controls & Tags */
+.flasher-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.flasher-filters .filter-bar {
+  margin-bottom: 0;
+}
+
+.board-search-input {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--pylot-border);
+  background: rgba(15, 23, 42, 0.92);
+  color: var(--pylot-white);
+  font-size: 0.9rem;
+}
+
+.board-search-input:focus {
+  outline: none;
+  border-color: var(--pylot-cyan);
+}
+
+.board-card-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vendor-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.chip-esp32c3 {
+  background: rgba(168, 85, 247, 0.16);
+  color: #c084fc;
+  border-color: rgba(168, 85, 247, 0.35);
+}
+
 /* LAN Wireless OTA & Fleet Manager */
 .ota-section {
   padding-bottom: 56px;

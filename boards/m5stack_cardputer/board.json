@@ -1,6 +1,8 @@
 {
   "board_id": "m5stack_cardputer",
   "board_name": "M5Stack Cardputer (v1.0 / v1.1)",
+  "vendor": "M5Stack",
+  "category": "handheld",
   "chip": "esp32s3",
   "flash_mb": 8,
   "psram_mb": 0,

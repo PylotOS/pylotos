@@ -25,14 +25,18 @@ permissions:
 
 jobs:
   prepare:
-    name: Resolve Release Version
+    name: Resolve Release Version & Board Matrix
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       channel: ${{ steps.meta.outputs.channel }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      boards: ${{ steps.meta.outputs.boards }}
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - id: meta
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -51,10 +55,12 @@ jobs:
           if [[ "$VER" == *-* ]] || [ "$CHANNEL" != "stable" ]; then
             PRERELEASE="true"
           fi
+          BOARDS_JSON=$(python3 -c 'import json; from pathlib import Path; print(json.dumps(sorted(p.parent.name for p in Path("boards").glob("*/board.json"))))')
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "boards=$BOARDS_JSON" >> "$GITHUB_OUTPUT"
 
   build-firmware:
     name: Build Release (${{ matrix.board }})
@@ -65,19 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board:
-          - m5stack_core2
-          - m5stack_cardputer_adv
-          - m5stack_cardputer
-          - m5stack_cores3
-          - m5stack_core_basic
-          - m5stack_fire
-          - m5stack_stickc_plus2
-          - m5stack_atoms3
-          - m5stack_atoms3r
-          - m5stack_atom_lite
-          - m5stack_dial
-          - m5stack_nanoc6
+        board: ${{ fromJson(needs.prepare.outputs.boards) }}
     steps:
       - name: Configure git safe directories
         run: git config --global --add safe.directory "*"

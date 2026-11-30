@@ -1,6 +1,8 @@
 {
   "board_id": "m5stack_atoms3r",
   "board_name": "M5Stack AtomS3R",
+  "vendor": "M5Stack",
+  "category": "compact",
   "chip": "esp32s3",
   "flash_mb": 8,
   "psram_mb": 8,

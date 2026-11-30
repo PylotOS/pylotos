@@ -1,6 +1,8 @@
 {
   "board_id": "m5stack_core2",
   "board_name": "M5Stack Core2 (v1.0 & v1.1)",
+  "vendor": "M5Stack",
+  "category": "core",
   "chip": "esp32",
   "flash_mb": 16,
   "psram_mb": 8,

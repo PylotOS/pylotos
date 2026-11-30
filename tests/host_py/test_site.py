@@ -57,13 +57,16 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     out_dir = tmp_path / "_site"
     summary = build_site(out_dir)
 
-    assert summary["boards"] >= 12
+    assert summary["boards"] >= 16
     assert summary["docs"] >= 8
 
     index_html = (out_dir / "index.html").read_text(encoding="utf-8")
     assert "m5stack_cardputer_adv" in index_html
     assert "m5stack_core2" in index_html
     assert "m5stack_nanoc6" in index_html
+    assert "generic_esp32c3" in index_html
+    assert "github.com/sponsors/PylotOS" in index_html
+    assert "patreon.com/PylotOS" in index_html
     assert "./assets/brand/pylotos-mark.svg" in index_html
     assert "Brand Kit" not in index_html
     assert not (out_dir / "docs" / "Brand-Guidelines.html").exists()
@@ -81,6 +84,10 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert "lcd-canvas" in flash_html
     assert "lcd-stream-btn" in flash_html
     assert "lcd-shot-btn" in flash_html
+    assert "vendor-filter-bar" in flash_html
+    assert "board-search" in flash_html
+    assert 'data-chip-filter="esp32c3"' in flash_html
+    assert 'data-vendor-filter="Generic"' in flash_html
     assert (out_dir / "flash" / "fb_stream.js").is_file()
     assert (out_dir / "flash" / "ota_lan.js").is_file()
     assert (out_dir / "apps" / "index.html").is_file()
@@ -134,6 +141,8 @@ def test_web_flasher_manifests_and_offsets(tmp_path: Path) -> None:
         ("m5stack_cardputer_adv", "ESP32-S3", 0),
         ("m5stack_core2", "ESP32", 4096),
         ("m5stack_nanoc6", "ESP32-C6", 0),
+        ("generic_esp32c3", "ESP32-C3", 0),
+        ("generic_esp32", "ESP32", 4096),
     ]
     for board_id, _, _ in samples:
         art_dir = fw_dir / f"pylotos-{board_id}-firmware"
