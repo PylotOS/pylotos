@@ -1,4 +1,4 @@
-"""Autonomous on-device GitHub branch Auto-Pull engine (`pylot.git_sync`).
+"""Autonomous on-device GitHub branch Auto-Pull engine (`pylotos.git_sync`).
 
 Fetches updates directly from GitHub REST API v3 over verified TLS
 (`sys_ota.http_get`), supports conditional `ETag` (`304 Not Modified`) polling,
@@ -17,9 +17,9 @@ import time
 
 import sys_ota
 
-from pylot import app_store
-from pylot.config import cfg
-from pylot.ota import ota_mgr
+from pylotos import app_store
+from pylotos.config import cfg
+from pylotos.ota import ota_mgr
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)

@@ -10,7 +10,7 @@ import os
 _LEGACY_SAMPLE_APP = """\"\"\"Sample PylotOS app (`/apps/hello_pylot.py`).\"\"\"
 import time
 import hal
-from pylot.ui import theme
+from pylotos.ui import theme
 
 
 def run(cv):
@@ -39,7 +39,7 @@ try:
 except ImportError:
     import uasyncio as asyncio
 import hal
-from pylot.ui import theme
+from pylotos.ui import theme
 
 
 async def run(cv):
@@ -86,8 +86,8 @@ def _ensure_apps_dir():
 _ensure_apps_dir()
 
 try:
-    import pylot.os
+    import pylotos.os
 
-    pylot.os.start()
+    pylotos.os.start()
 except KeyboardInterrupt:
-    print("\n[PylotOS] Dropped to MicroPython REPL (run `import pylot.os; pylot.os.start()` to resume).")
+    print("\n[PylotOS] Dropped to MicroPython REPL (run `import pylotos.os; pylotos.os.start()` to resume).")

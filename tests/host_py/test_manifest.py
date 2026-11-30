@@ -13,8 +13,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load_ota_semver_fn():
-    """Compile `parse_semver`, `_compare_prerelease`, `is_newer_version` from `kernel/pylot/ota.py`."""
-    ota_path = REPO_ROOT / "kernel" / "pylot" / "ota.py"
+    """Compile `parse_semver`, `_compare_prerelease`, `is_newer_version` from `kernel/pylotos/ota.py`."""
+    ota_path = REPO_ROOT / "kernel" / "pylotos" / "ota.py"
     tree = ast.parse(ota_path.read_text(encoding="utf-8"), str(ota_path))
     wanted = {"parse_semver", "_compare_prerelease", "is_newer_version"}
     body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]

@@ -1,4 +1,4 @@
-"""Persistent NVS configuration store for PylotOS (`pylot.config`).
+"""Persistent NVS configuration store for PylotOS (`pylotos.config`).
 
 Stores user and Web-Flasher pre-provisioned settings as a compact JSON string
 in the ESP-IDF NVS `pylotos` namespace under key `"cfg"` (`NVS_TYPE_STR`).

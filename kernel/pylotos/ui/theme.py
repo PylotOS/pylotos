@@ -1,4 +1,4 @@
-"""Official PylotOS 2B-2 RGB565 design tokens and semantic key constants (`pylot.ui.theme`)."""
+"""Official PylotOS 2B-2 RGB565 design tokens and semantic key constants (`pylotos.ui.theme`)."""
 
 # Little-endian RGB565 constants matching `framebuf.RGB565` (byte-swapped by C DMA blit)
 BG_MIDNIGHT = 0x0884   # #0B1120 Deep Midnight

@@ -1,4 +1,4 @@
-"""Non-blocking USB Serial `pylot>` CLI service (`pylot.tty`).
+"""Non-blocking USB Serial `pylot>` CLI service (`pylotos.tty`).
 
 Coexists peacefully with the on-device LCD UI AND automatically yields to
 MicroPython's native REPL whenever the user types `repl` / `Ctrl+C` OR when host
@@ -21,15 +21,15 @@ except ImportError:
 import hal
 import sys_ota
 
-import pylot
-from pylot import app_store
-from pylot.bus import grove_i2c
-from pylot.config import cfg
-from pylot.git_sync import git_sync
-from pylot.ota import ota_mgr
-from pylot.post import format_tty_report, resolve_i2c_chip_name, run_checks
-from pylot.ui import theme
-from pylot.wifi import wifi
+import pylotos
+from pylotos import app_store
+from pylotos.bus import grove_i2c
+from pylotos.config import cfg
+from pylotos.git_sync import git_sync
+from pylotos.ota import ota_mgr
+from pylotos.post import format_tty_report, resolve_i2c_chip_name, run_checks
+from pylotos.ui import theme
+from pylotos.wifi import wifi
 
 _REMOTE_KEYS = {
     "up": theme.KEY_UP,
@@ -49,7 +49,7 @@ PylotOS USB TTY Commands:
   help                       Show this command reference
   status                     Board, memory, battery, Wi-Fi, and OTA summary
   mem [json]                 Heap fragmentation, DMA, OOM, and UI band stats
-  info                       Machine-readable JSON `pylot.describe()`
+  info                       Machine-readable JSON `pylotos.describe()`
   selftest                   Run full 7-stage hardware POST self-test
   splash                     Replay the C boot logo & live POST on LCD
   i2c [0|1|grove|info|recover]  Scan/inspect/recover shared I2C buses
@@ -87,13 +87,13 @@ def execute_command(line, shell=None):
         return (HELP_TEXT, None)
 
     if cmd in ("repl", "exit", "quit", "python"):
-        return ("Entering MicroPython >>> REPL (Ctrl+D or `pylot.os.start()` to resume UI)...", "repl")
+        return ("Entering MicroPython >>> REPL (Ctrl+D or `pylotos.os.start()` to resume UI)...", "repl")
 
     if cmd == "reboot":
         return ("Rebooting...", "reboot")
 
     if cmd == "info":
-        return (json.dumps(pylot.describe()), None)
+        return (json.dumps(pylotos.describe()), None)
 
     if cmd == "status":
         desc = hal.describe()

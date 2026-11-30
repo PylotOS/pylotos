@@ -1,7 +1,7 @@
-"""PylotOS Home Launcher screen (`pylot.apps.launcher`)."""
+"""PylotOS Home Launcher screen (`pylotos.apps.launcher`)."""
 
-from pylot.ui.widgets import MenuList
-from pylot.wifi import wifi
+from pylotos.ui.widgets import MenuList
+from pylotos.wifi import wifi
 
 
 class LauncherScreen:

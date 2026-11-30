@@ -1,4 +1,4 @@
-"""Power-On Self-Test (`pylot.post`) — visual LCD + USB TTY boot health verification."""
+"""Power-On Self-Test (`pylotos.post`) — visual LCD + USB TTY boot health verification."""
 
 import gc
 import os
@@ -6,10 +6,10 @@ import time
 
 import hal
 
-import pylot
-from pylot.config import cfg
-from pylot.ui import theme
-from pylot.wifi import wifi
+import pylotos
+from pylotos.config import cfg
+from pylotos.ui import theme
+from pylotos.wifi import wifi
 
 _sleep_ms = getattr(time, "sleep_ms", lambda ms: time.sleep(ms / 1000.0))
 
@@ -88,7 +88,7 @@ def run_checks(trigger_wifi=True):
     desc = hal.describe()
     board_id = desc.get("board_id", "unknown")
     slot = desc.get("ota", {}).get("running_slot", "ota_0")
-    confirmed = pylot.safe_boot_check()
+    confirmed = pylotos.safe_boot_check()
     checks.append({
         "name": "Kernel & OTA",
         "ok": True,

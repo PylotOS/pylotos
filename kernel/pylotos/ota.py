@@ -1,4 +1,4 @@
-"""PylotOS Dual-OTA firmware manager (`pylot.ota`).
+"""PylotOS Dual-OTA firmware manager (`pylotos.ota`).
 
 Coordinates native C `sys_ota` streaming Push OTA (for LAN Web Flasher updates)
 and HTTPS Pull OTA (for GitHub Releases), keeping user NVS configuration and
@@ -23,11 +23,11 @@ import time
 import hal
 import sys_ota
 
-from pylot import app_store
-from pylot.config import cfg
-from pylot.ui import theme
-from pylot.ui.widgets import draw_footer, draw_status_bar
-from pylot.wifi import wifi
+from pylotos import app_store
+from pylotos.config import cfg
+from pylotos.ui import theme
+from pylotos.ui.widgets import draw_footer, draw_status_bar
+from pylotos.wifi import wifi
 
 ESP_IMAGE_MAGIC = 0xE9
 ESP_APP_DESC_MAGIC = 0xABCD5432

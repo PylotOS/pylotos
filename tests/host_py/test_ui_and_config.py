@@ -166,7 +166,7 @@ def _install_mock_firmware_modules(
     if not hasattr(os, "statvfs"):
         os.statvfs = lambda _p: (4096, 4096, 480, 420, 420, 0, 0, 0, 0, 255)  # type: ignore[attr-defined]
 
-    for mod_name in [m for m in list(sys.modules) if m == "pylot" or m.startswith("pylot.")]:
+    for mod_name in [m for m in list(sys.modules) if m == "pylotos" or m.startswith("pylotos.")]:
         sys.modules.pop(mod_name, None)
 
     return {
@@ -193,7 +193,7 @@ def test_config_store_nvs_persistence_and_masking() -> None:
         }
     )
 
-    cfg_mod = importlib.import_module("pylot.config")
+    cfg_mod = importlib.import_module("pylotos.config")
     cfg = cfg_mod.cfg
     assert cfg.get("wifi_ssid") == "PreFlashedNet"
     assert cfg.get("wifi_pass") == "TopSecret"
@@ -219,8 +219,8 @@ def test_config_store_nvs_persistence_and_masking() -> None:
 def test_post_self_test_and_canvas_modes() -> None:
     """Verify 7-stage POST checks + 16-row strip mode (no PSRAM) and full-frame mode (PSRAM)."""
     state = _install_mock_firmware_modules(width=240, height=135, psram_bytes=0)
-    post = importlib.import_module("pylot.post")
-    canvas_mod = importlib.import_module("pylot.ui.canvas")
+    post = importlib.import_module("pylotos.post")
+    canvas_mod = importlib.import_module("pylotos.ui.canvas")
 
     cv = canvas_mod.Canvas()
     assert cv.present is True
@@ -236,7 +236,7 @@ def test_post_self_test_and_canvas_modes() -> None:
     state2 = _install_mock_firmware_modules(
         board_id="m5stack_core_basic", width=320, height=240, psram_bytes=0
     )
-    canvas_mod2 = importlib.import_module("pylot.ui.canvas")
+    canvas_mod2 = importlib.import_module("pylotos.ui.canvas")
     cv_tiled = canvas_mod2.Canvas()
     assert len(cv_tiled.buf) == 320 * 16 * 2
     cv_tiled.render(lambda c: c.fill(0))
@@ -248,7 +248,7 @@ def test_post_self_test_and_canvas_modes() -> None:
     _install_mock_firmware_modules(
         board_id="m5stack_core2", width=320, height=240, psram_bytes=8 * 1024 * 1024
     )
-    canvas_mod3 = importlib.import_module("pylot.ui.canvas")
+    canvas_mod3 = importlib.import_module("pylotos.ui.canvas")
     cv_psram = canvas_mod3.Canvas()
     assert len(cv_psram.buf) == 320 * 240 * 2
 
@@ -256,10 +256,10 @@ def test_post_self_test_and_canvas_modes() -> None:
 def test_shell_screens_and_usb_tty_commands() -> None:
     """Exercise Launcher, Settings, Diagnostics, and `pylot>` USB CLI commands."""
     _install_mock_firmware_modules()
-    os_mod = importlib.import_module("pylot.os")
-    tty_mod = importlib.import_module("pylot.tty")
-    theme = importlib.import_module("pylot.ui.theme")
-    cfg = importlib.import_module("pylot.config").cfg
+    os_mod = importlib.import_module("pylotos.os")
+    tty_mod = importlib.import_module("pylotos.tty")
+    theme = importlib.import_module("pylotos.ui.theme")
+    cfg = importlib.import_module("pylotos.config").cfg
 
     shell = os_mod.PylotOSShell()
     shell.cv.render(lambda _c: shell._screens["launcher"].draw(shell.cv))

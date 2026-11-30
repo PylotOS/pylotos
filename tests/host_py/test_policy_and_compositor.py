@@ -128,7 +128,7 @@ def _install_pixel_framebuffer_mocks(width: int = 240, height: int = 135, psram_
     sys.modules["hal"] = hal_mod
     sys.modules["sys_ota"] = ota_mod
     sys.modules["framebuf"] = fb_mod
-    for mod_name in [m for m in list(sys.modules) if m == "pylot" or m.startswith("pylot.")]:
+    for mod_name in [m for m in list(sys.modules) if m == "pylotos" or m.startswith("pylotos.")]:
         sys.modules.pop(mod_name, None)
 
     return blits
@@ -137,7 +137,7 @@ def _install_pixel_framebuffer_mocks(width: int = 240, height: int = 135, psram_
 def test_compositor_skips_unchanged_bands_and_pushes_dirty_only() -> None:
     """Unchanged frames push 0 bands; partial updates push only touched bands."""
     blits = _install_pixel_framebuffer_mocks(width=240, height=135, psram_bytes=0)
-    canvas_mod = importlib.import_module("pylot.ui.canvas")
+    canvas_mod = importlib.import_module("pylotos.ui.canvas")
     cv = canvas_mod.Canvas()
 
     # 240x135 without PSRAM -> 16-row strip buffer (7680 B <= 8192 B), 9 bands total
@@ -185,7 +185,7 @@ def test_compositor_skips_unchanged_bands_and_pushes_dirty_only() -> None:
 def test_compositor_psram_full_frame_still_diffs_per_band() -> None:
     """PSRAM boards keep a full-frame buffer while still skipping unchanged 16-row bands."""
     blits = _install_pixel_framebuffer_mocks(width=320, height=240, psram_bytes=8 * 1024 * 1024)
-    canvas_mod = importlib.import_module("pylot.ui.canvas")
+    canvas_mod = importlib.import_module("pylotos.ui.canvas")
     cv = canvas_mod.Canvas()
 
     assert len(cv.buf) == 320 * 240 * 2
@@ -212,7 +212,7 @@ def test_compositor_psram_full_frame_still_diffs_per_band() -> None:
 def test_policy_engine_allow_ask_and_hard_deny() -> None:
     """Verify read-only ALLOW, mutating ASK, and non-overridable credential DENY."""
     _install_pixel_framebuffer_mocks()
-    pol_mod = importlib.import_module("pylot.policy")
+    pol_mod = importlib.import_module("pylotos.policy")
     eng = pol_mod.PolicyEngine()
 
     # Read-only operations allowed remotely
@@ -248,9 +248,9 @@ def test_policy_engine_allow_ask_and_hard_deny() -> None:
 def test_confirm_dialog_and_shell_modal_routing() -> None:
     """Verify ConfirmDialog Enter/Y approval, Esc/N denial, timeout, and shell routing."""
     _install_pixel_framebuffer_mocks()
-    os_mod = importlib.import_module("pylot.os")
-    theme = importlib.import_module("pylot.ui.theme")
-    widgets = importlib.import_module("pylot.ui.widgets")
+    os_mod = importlib.import_module("pylotos.os")
+    theme = importlib.import_module("pylotos.ui.theme")
+    widgets = importlib.import_module("pylotos.ui.widgets")
 
     # Direct Y / N / Timeout tests
     results: list[bool] = []

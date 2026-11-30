@@ -1,4 +1,4 @@
-"""Cooperative LAN HTTP OTA server for PylotOS (`pylot.lan_ota`).
+"""Cooperative LAN HTTP OTA server for PylotOS (`pylotos.lan_ota`).
 
 Listens on TCP port `8266` whenever Wi-Fi is connected and `cfg.get("lan_ota", True)`
 is enabled, allowing the browser Web Flasher (`flash/index.html`) to discover,
@@ -27,11 +27,11 @@ import time
 
 import hal
 
-from pylot import app_store
-from pylot.config import cfg
-from pylot.git_sync import git_sync
-from pylot.ota import constant_time_eq, ota_mgr, random_hex, sha256_hex
-from pylot.ui import theme
+from pylotos import app_store
+from pylotos.config import cfg
+from pylotos.git_sync import git_sync
+from pylotos.ota import constant_time_eq, ota_mgr, random_hex, sha256_hex
+from pylotos.ui import theme
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
@@ -710,7 +710,7 @@ class LanOtaServer:
                 )
             return
 
-        from pylot.tty import execute_command
+        from pylotos.tty import execute_command
 
         output, action = execute_command(cmdline, self.shell)
         if action == "reboot":

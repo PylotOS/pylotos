@@ -1,4 +1,4 @@
-"""PylotOS frozen Python kernel package (`import pylot`).
+"""PylotOS frozen Python kernel package (`import pylotos`).
 
 This package is compiled directly into firmware ROM via `kernel/manifest.py`,
 so it remains available even if the LittleFS `/vfs` partition is erased or a

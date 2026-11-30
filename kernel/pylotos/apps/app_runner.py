@@ -1,4 +1,4 @@
-"""Dynamic `/apps/*.py` application launcher with lifecycle, logs, and Dev Hooks (`pylot.apps.app_runner`)."""
+"""Dynamic `/apps/*.py` application launcher with lifecycle, logs, and Dev Hooks (`pylotos.apps.app_runner`)."""
 
 try:
     import asyncio
@@ -12,10 +12,10 @@ import time
 
 import hal
 
-from pylot import app_config, app_store
-from pylot.config import cfg
-from pylot.ui import theme
-from pylot.ui.widgets import MenuList, draw_footer, draw_status_bar
+from pylotos import app_config, app_store
+from pylotos.config import cfg
+from pylotos.ui import theme
+from pylotos.ui.widgets import MenuList, draw_footer, draw_status_bar
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)

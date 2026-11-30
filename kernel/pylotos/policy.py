@@ -1,4 +1,4 @@
-"""Action policy gate for local, USB, and remote LAN/MCP operations (`pylot.policy`).
+"""Action policy gate for local, USB, and remote LAN/MCP operations (`pylotos.policy`).
 
 Classifies operations into `ALLOW`, `ASK` (on-device physical confirmation), or
 `DENY` (hard denial for secret credentials that survives session approvals).

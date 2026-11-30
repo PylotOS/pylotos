@@ -1,11 +1,11 @@
-"""On-device English Settings application (`pylot.apps.settings`)."""
+"""On-device English Settings application (`pylotos.apps.settings`)."""
 
 import hal
 
-from pylot.config import cfg
-from pylot.ui import theme
-from pylot.ui.widgets import MenuList, TextInputModal, draw_footer, draw_status_bar
-from pylot.wifi import wifi
+from pylotos.config import cfg
+from pylotos.ui import theme
+from pylotos.ui.widgets import MenuList, TextInputModal, draw_footer, draw_status_bar
+from pylotos.wifi import wifi
 
 _BRIGHTNESS_STEPS = (20, 40, 60, 80, 100)
 _BOOT_MODES = ("launcher", "app", "repl")

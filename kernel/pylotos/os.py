@@ -1,4 +1,4 @@
-"""Cooperative PylotOS shell orchestrating POST, LCD UI, Wi-Fi, and USB TTY (`pylot.os`)."""
+"""Cooperative PylotOS shell orchestrating POST, LCD UI, Wi-Fi, and USB TTY (`pylotos.os`)."""
 
 try:
     import asyncio
@@ -14,21 +14,21 @@ import time
 
 import hal
 
-from pylot.apps.app_runner import AppRunnerScreen
-from pylot.apps.diagnostics import DiagnosticsScreen
-from pylot.apps.launcher import LauncherScreen
-from pylot.apps.settings import SettingsScreen
-from pylot.apps.sysinfo import SysInfoScreen
-from pylot.config import cfg
-from pylot.git_sync import git_sync
-from pylot.lan_ota import LanOtaServer
-from pylot.ota import ota_mgr
-from pylot.post import run_boot_post
-from pylot.tty import USBTTYService
-from pylot.ui import theme
-from pylot.ui.canvas import Canvas
-from pylot.ui.widgets import ConfirmDialog, draw_footer, draw_status_bar
-from pylot.wifi import wifi
+from pylotos.apps.app_runner import AppRunnerScreen
+from pylotos.apps.diagnostics import DiagnosticsScreen
+from pylotos.apps.launcher import LauncherScreen
+from pylotos.apps.settings import SettingsScreen
+from pylotos.apps.sysinfo import SysInfoScreen
+from pylotos.config import cfg
+from pylotos.git_sync import git_sync
+from pylotos.lan_ota import LanOtaServer
+from pylotos.ota import ota_mgr
+from pylotos.post import run_boot_post
+from pylotos.tty import USBTTYService
+from pylotos.ui import theme
+from pylotos.ui.canvas import Canvas
+from pylotos.ui.widgets import ConfirmDialog, draw_footer, draw_status_bar
+from pylotos.wifi import wifi
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
@@ -304,7 +304,7 @@ class PylotOSShell:
                 try:
                     await self.start_app_async(cfg.get("boot_app"), rollback_guard_ms=5000)
                 except Exception as exc:
-                    from pylot import app_store
+                    from pylotos import app_store
 
                     app_store.log_buf.append(
                         "[AUTOSTART] skipped {}: {}".format(cfg.get("boot_app"), exc), "warn"
