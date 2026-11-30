@@ -46,10 +46,6 @@ jobs:
       matrix:
         board:
           - m5stack_cardputer_adv
-          - generic_esp32
-          - generic_esp32s3
-          - generic_esp32c3
-          - generic_esp32c6
     steps:
       - name: Configure git safe directories
         run: |

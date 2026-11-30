@@ -85,16 +85,9 @@ def test_board_manifests_and_ci_coverage() -> None:
     ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
     all_boards_text = ALL_BOARDS_WORKFLOW.read_text(encoding="utf-8")
     release_text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    for req_ci_board in (
-        "m5stack_cardputer_adv",
-        "generic_esp32",
-        "generic_esp32s3",
-        "generic_esp32c3",
-        "generic_esp32c6",
-    ):
-        assert f"- {req_ci_board}" in ci_text, (
-            f"Core CI board {req_ci_board} missing from .github/workflows/ci.yml"
-        )
+    assert "- m5stack_cardputer_adv" in ci_text, (
+        "Active reference board m5stack_cardputer_adv missing from .github/workflows/ci.yml"
+    )
     all_boards_dynamic = "fromJson(needs.discover.outputs.boards)" in all_boards_text
     release_dynamic = "fromJson(needs.prepare.outputs.boards)" in release_text
 
