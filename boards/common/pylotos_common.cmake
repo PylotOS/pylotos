@@ -11,6 +11,10 @@ endif()
 list(APPEND IDF_COMPONENTS
     esp_https_ota
     esp_http_client
+    esp_http_server
+    esp_https_server
+    http_parser
+    esp-tls
     esp_lcd
     esp_adc
     nvs_flash

@@ -49,9 +49,24 @@ DEFAULTS = {
     "git_sync_on_boot": True,
     "git_sync_merge_cfg": True,
     "git_sync_auto_run": True,
+    "web_ui": True,
+    "web_http_port": 80,
+    "web_https": False,
+    "web_https_port": 443,
+    "web_redirect_https": False,
+    "web_self_signed": True,
+    "acme_enabled": False,
+    "acme_staging": False,
+    "acme_domain": "",
+    "acme_email": "",
+    "acme_challenge": "dns-01",
+    "acme_dns_provider": "duckdns",
+    "acme_dns_token": "",
+    "acme_dns_zone_id": "",
+    "acme_dns_webhook": "",
 }
 
-SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key", "gh_token")
+SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key", "gh_token", "acme_dns_token")
 
 
 def _default_hostname():

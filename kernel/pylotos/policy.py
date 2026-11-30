@@ -16,6 +16,7 @@ HARD_DENIED_KEYS = (
     "ota_token",
     "ota_key",
     "gh_token",
+    "acme_dns_token",
 )
 
 _SECRET_SUFFIXES = ("_pass", "_password", "_secret", "_token", "_pin")
@@ -36,6 +37,8 @@ ALLOW_ACTIONS = (
     "config.public",
     "ota.info",
     "ota.identify",
+    "ui.state",
+    "web.status",
 )
 
 ASK_ACTIONS = (
@@ -54,6 +57,8 @@ ASK_ACTIONS = (
     "apps.autostart",
     "apps.action",
     "apps.git_sync",
+    "web.config",
+    "web.acme",
     "sys.reboot",
 )
 
