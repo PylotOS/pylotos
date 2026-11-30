@@ -156,6 +156,11 @@ def resolve_apps_path(rel_path):
     return (clean_rel, _join(_APPS_ROOT, clean_rel))
 
 
+def _is_app_name_char(ch):
+    o = ord(ch)
+    return (48 <= o <= 57) or (65 <= o <= 90) or (97 <= o <= 122) or ch in ("_", "-")
+
+
 def normalize_app_name(name):
     """Normalize `<name>` or `/apps/<name>.py` into bare app identifier."""
     s = str(name or "").strip()
@@ -171,7 +176,7 @@ def normalize_app_name(name):
     if not s or "/" in s or "\\" in s or not _is_valid_segment(s):
         raise ValueError("Invalid app name")
     for ch in s:
-        if not (ch.isalnum() or ch in ("_", "-")):
+        if not _is_app_name_char(ch):
             raise ValueError("App name may only contain [A-Za-z0-9_-]")
     if len(s) > 48:
         raise ValueError("App name too long (max 48 chars)")
@@ -471,7 +476,12 @@ def vfs_stats():
         return {"total_kb": 0, "free_kb": 0, "used_kb": 0}
     target = _APPS_ROOT if _exists(_APPS_ROOT) else "/"
     try:
-        st = os.statvfs(target)
+        try:
+            st = os.statvfs(target)
+        except OSError:
+            if target == "/":
+                raise
+            st = os.statvfs("/")
         bsize = int(st[0])
         total_kb = (bsize * int(st[2])) // 1024
         free_kb = (bsize * int(st[3])) // 1024
@@ -580,9 +590,10 @@ class AppLogBuffer:
 
     def append(self, text, level="stdout"):
         raw = str(text if text is not None else "")
-        parts = raw.splitlines()
-        if not parts:
-            parts = [""]
+        norm = raw.replace("\r\n", "\n").replace("\r", "\n")
+        parts = norm.split("\n")
+        if len(parts) > 1 and parts[-1] == "":
+            parts.pop()
         for line in parts:
             self._seq += 1
             if len(line) > 512:

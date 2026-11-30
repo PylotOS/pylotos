@@ -260,7 +260,7 @@ void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_lab
             draw_text_region(w, 0, y0, 118, 38, board_label ? board_label : "ESP32 OS", 1,
                              COL_CYAN, w - 4);
             draw_text_region(w, 0, y0, 118, 50, version_str ? version_str : "0.1.0", 1, COL_MUTED,
-                             w - 4);
+                             w - 2);
             draw_rect_region(w, 0, y0, 118, 63, w - 124, 1, COL_BEVEL);
         } else {
             /* Big centered vertical 2B-2 hero leaving bottom strip for live POST */

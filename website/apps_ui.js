@@ -270,7 +270,8 @@
             '<td><input type="checkbox" class="apps-row-chk" data-dev="' + key + '"' +
             (dev._selected ? " checked" : "") + (dev._busy ? " disabled" : "") + "></td>" +
             '<td><div class="ota-dev-name">' + escHtml(dev.hostname || dev.device_id) + "</div>" +
-            '<div class="ota-dev-sub"><code>' + host + "</code> &middot; " + escHtml(dev.board_name || dev.board_id) + "</div></td>" +
+            '<div class="ota-dev-sub"><code>' + host + "</code> &middot; " + escHtml(dev.board_name || dev.board_id) +
+            (dev.version ? " &middot; <code>v" + escHtml(dev.version) + "</code>" : "") + "</div></td>" +
             '<td><select class="lcd-scale-select apps-grp-sel" data-dev="' + key + '">' + opts + "</select></td>" +
             "<td><div>" + runBadge + "</div>" +
             '<div class="ota-dev-sub">' + (freeKb ? freeKb + " KB free" : "LittleFS /apps") + "</div></td>" +

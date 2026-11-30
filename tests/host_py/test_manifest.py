@@ -2,27 +2,48 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
 import pytest
 from gen_manifest import generate_manifest, is_newer_version, parse_semver, write_checksums
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
-@pytest.mark.parametrize(
-    "candidate,current,expected",
-    [
-        ("1.0.0", "0.9.9", True),
-        ("v1.2.0", "v1.1.9", True),
-        ("1.0.0", "1.0.0-beta.1", True),
-        ("1.0.0-beta.2", "1.0.0-beta.1", True),
-        ("1.0.0-beta.1", "1.0.0", False),
-        ("1.0.0", "1.0.0", False),
-        ("0.1.0", "0.2.0", False),
-    ],
-)
+
+def _load_ota_semver_fn():
+    """Compile `parse_semver`, `_compare_prerelease`, `is_newer_version` from `kernel/pylot/ota.py`."""
+    ota_path = REPO_ROOT / "kernel" / "pylot" / "ota.py"
+    tree = ast.parse(ota_path.read_text(encoding="utf-8"), str(ota_path))
+    wanted = {"parse_semver", "_compare_prerelease", "is_newer_version"}
+    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+    mod = ast.Module(body=body, type_ignores=[])
+    ns: dict = {}
+    exec(compile(mod, str(ota_path), "exec"), ns)
+    return ns["is_newer_version"]
+
+
+_SEMVER_CASES = [
+    ("1.0.0", "0.9.9", True),
+    ("v1.2.0", "v1.1.9", True),
+    ("1.0.0", "1.0.0-beta.1", True),
+    ("1.0.0-beta.2", "1.0.0-beta.1", True),
+    ("1.0.0-beta.1", "1.0.0", False),
+    ("1.0.0", "1.0.0", False),
+    ("0.1.0", "0.2.0", False),
+    ("0.1.0-ci.10.bbbbbbb", "0.1.0-ci.9.aaaaaaa", True),
+    ("0.1.0-ci.95.a1b2c3d", "0.1.0-ci", True),
+    ("0.1.0", "0.1.0-ci.95.a1b2c3d", True),
+    ("0.1.0-ci.95.a1b2c3d", "0.1.0-ci.95.a1b2c3d", False),
+]
+
+
+@pytest.mark.parametrize("candidate,current,expected", _SEMVER_CASES)
 def test_semver_comparison(candidate: str, current: str, expected: bool) -> None:
+    ota_is_newer = _load_ota_semver_fn()
     assert is_newer_version(candidate, current) is expected
+    assert ota_is_newer(candidate, current) is expected
 
 
 def test_invalid_semver_raises() -> None:

@@ -37,11 +37,37 @@ def parse_semver(version: str) -> tuple[int, int, int, str]:
     return int(parts[0]), int(parts[1]), int(parts[2]), prerelease
 
 
+def _compare_prerelease(a: str, b: str) -> int:
+    """Compare two SemVer 2.0.0 prerelease strings (`1` if `a > b`, `-1` if `a < b`, `0` if eq)."""
+    if a == b:
+        return 0
+    parts_a = a.split(".") if a else []
+    parts_b = b.split(".") if b else []
+    for pa, pb in zip(parts_a, parts_b, strict=False):
+        if pa == pb:
+            continue
+        na = bool(pa) and all("0" <= c <= "9" for c in pa)
+        nb = bool(pb) and all("0" <= c <= "9" for c in pb)
+        if na and nb:
+            ia, ib = int(pa), int(pb)
+            if ia != ib:
+                return 1 if ia > ib else -1
+        elif na != nb:
+            # Numeric identifiers have lower precedence than non-numeric identifiers
+            return -1 if na else 1
+        else:
+            return 1 if pa > pb else -1
+    if len(parts_a) != len(parts_b):
+        return 1 if len(parts_a) > len(parts_b) else -1
+    return 0
+
+
 def is_newer_version(candidate: str, current: str) -> bool:
     """Return True if `candidate` SemVer is strictly newer than `current`.
 
-    Follows SemVer precedence: a stable release (`1.0.0`) is considered newer
-    than a prerelease of the same core version (`1.0.0-beta.1`).
+    Follows SemVer 2.0.0 precedence: a stable release (`1.0.0`) is considered
+    newer than a prerelease of the same core version (`1.0.0-beta.1`), and
+    numeric dot-separated prerelease identifiers are compared numerically.
     """
     c_maj, c_min, c_pat, c_pre = parse_semver(candidate)
     cur_maj, cur_min, cur_pat, cur_pre = parse_semver(current)
@@ -51,7 +77,7 @@ def is_newer_version(candidate: str, current: str) -> bool:
         return True
     if not cur_pre and c_pre:
         return False
-    return c_pre > cur_pre
+    return _compare_prerelease(c_pre, cur_pre) > 0
 
 
 def generate_manifest(

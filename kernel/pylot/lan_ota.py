@@ -355,12 +355,15 @@ class LanOtaServer:
         dlg_target = target if target is not None else str(body.get("version", "") or "LAN OTA")
         peer = self._peer_label(writer)
         try:
+            def _on_confirm(ok):
+                state["approved"] = bool(ok)
+
             self.shell.request_confirmation(
                 action,
                 target=dlg_target,
                 source=peer,
                 timeout_ms=30000,
-                on_result=lambda ok: state.__setitem__("approved", bool(ok)),
+                on_result=_on_confirm,
             )
             waited_ms = 0
             while state["approved"] is None and waited_ms < 31000:
