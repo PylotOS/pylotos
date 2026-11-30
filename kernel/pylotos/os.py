@@ -22,6 +22,7 @@ from pylotos.apps.settings import ControlCenterScreen
 from pylotos.config import cfg
 from pylotos.git_sync import git_sync
 from pylotos.lan_ota import LanOtaServer
+from pylotos.mdns import mdns
 from pylotos.ota import ota_mgr
 from pylotos.post import run_boot_post
 from pylotos.tty import USBTTYService, execute_command
@@ -228,8 +229,12 @@ class PylotOSShell:
         return True
 
     def render_now(self):
-        """Synchronously flush dirty UI state to LCD when OTA overlay or app is not active."""
-        if self.cv.present and not self.app_running and not (ota_mgr.busy or ota_mgr.stage == "rebooting"):
+        """Synchronously flush dirty UI state to LCD (modals take priority over running apps)."""
+        if (
+            self.cv.present
+            and (self._modal is not None or not self.app_running)
+            and not (ota_mgr.busy or ota_mgr.stage == "rebooting")
+        ):
             self._dirty = False
             self.cv.render(self._draw_active)
 
@@ -263,18 +268,20 @@ class PylotOSShell:
         return (int(self.cv.frame_seq), scr_w, scr_h, b"".join(parts))
 
     def inject_key(self, key_code):
-        """Inject a synthetic navigation key event into the active UI screen or running app."""
-        if not self.cv.present:
+        """Inject a synthetic navigation key event into the active modal, UI screen, or running app."""
+        if not self.cv.present and self._modal is None:
             return False
         evt = (theme.EVT_KEY_DOWN, key_code, "", 0, 0, 0)
-        if self.app_running:
-            if len(self._remote_keys) < 8:
-                self._remote_keys.append(evt)
-            return True
         if self._modal is not None:
             if self._modal.handle_event(evt) is not None:
                 self._modal = None
+                if self.app_running:
+                    self.cv.invalidate()
             self._dirty = True
+            return True
+        if self.app_running:
+            if len(self._remote_keys) < 8:
+                self._remote_keys.append(evt)
             return True
         if key_code == theme.KEY_HOME:
             self.open_screen("launcher")
@@ -420,10 +427,15 @@ class PylotOSShell:
         try:
             while self.running:
                 ota_active = ota_mgr.busy or ota_mgr.stage == "rebooting"
-                suppress_ui = ota_active or self.app_running
+                modal_active = self._modal is not None
+                suppress_ui = ota_active or (self.app_running and not modal_active)
 
-                # 1. Poll physical input events (QWERTY, Touch, Encoder, GPIO Buttons)
-                if (self.cv.present or self._modal is not None) and not self.app_running and hasattr(hal, "input_poll"):
+                # 1. Poll physical input events (modals take priority even while an app is running)
+                if (
+                    (self.cv.present or modal_active)
+                    and (modal_active or not self.app_running)
+                    and hasattr(hal, "input_poll")
+                ):
                     while True:
                         evt = hal.input_poll()
                         if evt is None:
@@ -436,15 +448,18 @@ class PylotOSShell:
                                 evt = (theme.EVT_KEY_DOWN, theme.KEY_ENTER, "y", 0, 0, 0)
                             if self._modal.handle_event(evt) is not None:
                                 self._modal = None
+                                if self.app_running:
+                                    self.cv.invalidate()
+                                    break
                         elif evt[0] == theme.EVT_KEY_DOWN and evt[1] == theme.KEY_HOME:
                             self.open_screen("launcher")
                         else:
                             self._screens[self.active_name].handle_event(evt, self.cv)
                         self._dirty = True
-                        if self.app_running:
+                        if self.app_running and self._modal is None:
                             break
 
-                # 2. Periodic status bar, modal timeout, LAN/Admin/Web/SSH lifecycle & live refresh
+                # 2. Periodic status bar, modal timeout, LAN/Admin/Web/SSH/mDNS lifecycle & live refresh
                 now = _ticks_ms()
                 if self._identify_until_ms and _ticks_diff(self._identify_until_ms, now) <= 0:
                     self._identify_until_ms = 0
@@ -452,7 +467,9 @@ class PylotOSShell:
                         self._dirty = True
                 if self._modal is not None and self._modal.is_expired(now):
                     self._modal = None
-                    if not suppress_ui:
+                    if self.app_running:
+                        self.cv.invalidate()
+                    elif not ota_active:
                         self._dirty = True
                 scr = self._screens[self.active_name]
                 if getattr(scr, "needs_live_refresh", False):
@@ -464,6 +481,10 @@ class PylotOSShell:
                     last_status_ms = now
                     wifi.poll()
                     net_up = wifi.has_network()
+                    try:
+                        mdns.sync()
+                    except Exception:
+                        pass
                     want_lan = bool(cfg.get("lan_ota", True)) and net_up
                     if want_lan and not self.lan_ota.is_running:
                         try:
@@ -525,8 +546,14 @@ class PylotOSShell:
 
                     machine.reset()
 
-                # 4. Render LCD frame via dirty-band compositor when state changed
-                if self.cv.present and self._dirty and not (ota_active or self.app_running):
+                # 4. Render LCD frame via dirty-band compositor (modals preempt running apps)
+                modal_active = self._modal is not None
+                if (
+                    self.cv.present
+                    and self._dirty
+                    and not ota_active
+                    and (modal_active or not self.app_running)
+                ):
                     self._dirty = False
                     self.cv.render(self._draw_active)
 
@@ -551,6 +578,7 @@ class PylotOSShell:
                 else:
                     await asyncio.sleep(0.025)
         finally:
+            mdns.stop()
             self.web_svc.stop_all()
             await self.lan_ota.stop()
 

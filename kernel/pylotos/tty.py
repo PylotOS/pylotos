@@ -26,6 +26,7 @@ from pylotos import app_store
 from pylotos.bus import grove_i2c
 from pylotos.config import cfg
 from pylotos.git_sync import git_sync
+from pylotos.mdns import mdns
 from pylotos.ota import ota_mgr
 from pylotos.post import format_tty_report, resolve_i2c_chip_name, run_checks
 from pylotos.ui import theme
@@ -62,6 +63,7 @@ PylotOS USB TTY Commands:
   wifi status                Show current Wi-Fi SSID, IPv4, and RSSI
   wifi scan                  Scan nearby 2.4 GHz Wi-Fi networks
   wifi set <ssid> [password] Save primary Wi-Fi credentials to NVS & connect
+  mdns [status|json|sync]    Show or re-announce `.local` mDNS hostname & services
   config                     Show persisted NVS settings (passwords masked)
   set <key> <value>          Update an NVS setting (e.g. `set brightness 90`)
   reset-config               Restore factory NVS defaults
@@ -137,6 +139,10 @@ def execute_command(line, shell=None):
             "Wi-Fi:    {}  IP={}".format(
                 wf["ssid"] if wf["connected"] else ("connecting..." if wf["connecting"] else "disconnected"),
                 wf["ip"] or "-",
+            ),
+            "mDNS:     {} ({})".format(
+                mdns.fqdn,
+                "active" if mdns.active else "idle",
             ),
         ]
         return ("\n".join(lines), None)
@@ -294,6 +300,31 @@ def execute_command(line, shell=None):
                 shell.mark_dirty()
             return ("Saved Wi-Fi '{}' to NVS and started connecting.".format(ssid), None)
         return ("Usage: wifi [status | scan | set <ssid> [password]]", None)
+
+    if cmd == "mdns":
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "sync":
+            ok = mdns.sync(force=True)
+            st = mdns.status()
+            return (
+                "mDNS {}: {} ({} services)".format(
+                    "ACTIVE" if ok else "IDLE",
+                    st["fqdn"],
+                    len(st["services"]),
+                ),
+                None,
+            )
+        st = mdns.status()
+        if sub == "json":
+            return (json.dumps(st), None)
+        if sub == "status":
+            lines = [
+                "mDNS:     {} ({})".format(st["fqdn"], "ACTIVE" if st["active"] else "IDLE"),
+            ]
+            for svc in st["services"]:
+                lines.append("  {:<20} :{}".format(svc["type"], svc["port"]))
+            return ("\n".join(lines), None)
+        return ("Usage: mdns [status | json | sync]", None)
 
     if cmd == "config":
         return (json.dumps(cfg.public_dict()), None)

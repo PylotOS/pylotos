@@ -1,43 +1,51 @@
 # PylotOS Architecture
 
-PylotOS separates hardware control from application logic across four clean layers while keeping upstream MicroPython completely unmodified as a Git submodule.
+PylotOS separates hardware control from application logic across four clean layers while keeping upstream MicroPython completely unmodified as a Git submodule (`micropython/`) and sharing its responsive UI runtime from the external `libs/pylotos-sdk/` submodule.
 
-## 1. Layered System Design
+## 1. Layered Dual-Core System Design
 
-1. **Layer 0 — ESP-IDF `v5.5.2` + FreeRTOS + mbedTLS + LwIP**
-   - Supports multiple Espressif targets (`esp32`, `esp32s3`, `esp32c3`, `esp32c6`, `esp32p4`).
+1. **Layer 0 — ESP-IDF `v5.5.2` + FreeRTOS + mbedTLS + LwIP + `espressif__mdns`**
+   - Targets four Espressif SoC architectures: **`ESP32` (Xtensa LX6)**, **`ESP32-S3` (Xtensa LX7)**, **`ESP32-C3` (RISC-V)**, and **`ESP32-C6` (RISC-V Wi-Fi 6)**.
+   - Dual-core workload isolation on `ESP32`/`ESP32-S3`: Core 0 serves high-throughput native C network daemons (`sys_web` HTTP/HTTPS, Web Admin, ACME v2, SSHv2) while Core 1 executes the MicroPython VM, LCD compositor, and user apps.
 2. **Layer 1 — Pure-C Modular HAL (`drivers/` + `boards/`)**
-   - Reusable chip drivers (`axp192`, `axp2101`, `ili9342c`, `st7789v2`, `ft6336u`, `bm8563`, `mpu6886`, `bmi270`) expose strict C vtables (`hal_pmic_ops_t`, `hal_display_ops_t`, `hal_touch_ops_t`, etc.).
-   - Shared bus managers (`hal_i2c`, `hal_spi`) enforce FreeRTOS mutex locking (critical on boards like M5Stack Core2 where LCD and SD share VSPI).
-   - Thin board profiles (`boards/<board_id>/`) bind pins, perform runtime hardware probing (e.g., Core2 v1.0 vs. v1.1 PMIC detection), and declare capability flags (`HAL_CAP_*`).
+   - Reusable chip drivers expose strict C vtables (`hal_pmic_ops_t`, `hal_display_ops_t`, etc.):
+     - **Display DMA (`drivers/display/`):** `ST7789V2`, `ILI9342C`, `ILI9341`, `GC9107`, `GC9A01`, `SSD1306` OLED with `< 100 ms` 2B-2 C boot logo and real-time RLE-565 USB/LAN mirroring.
+     - **PMIC & Power (`drivers/pmic/`):** Runtime auto-detecting `AXP192` / `AXP2101` (Core2 v1.0 vs. v1.1 + CoreS3 `AW9523B`), `LP5562` backlight, `LEDC` PWM, calibrated `adc_oneshot` battery sense.
+     - **Shared Bus Manager (`drivers/bus/`):** FreeRTOS mutex-guarded `driver/i2c_master.h` and `driver/spi_master.h` (critical where LCD and microSD share SPI).
+     - **Input & Audio (`drivers/input/`, `drivers/audio/`):** `TCA8418` (`4×14` 3-layer QWERTY + live 56-key matrix), `74HC138`, `FT6336U`/`FT3267`/`CST816D`/`GT911`/`XPT2046` touch, rotary encoders, trackball, GPIO buttons, `ES8311`/I2S/PWM tone.
+     - **Thread-Safe microSD (`drivers/storage/hal_sdcard.c`):** `sdspi` + `sdmmc` block driver guarded by `hal_spi_bus_lock()` across shared-SPI and dedicated-SPI boards.
+   - **30 Thin Board Profiles (`boards/<board_id>/`)** spanning **8 hardware brands** (`M5Stack`, `Generic`, `Waveshare`, `Seeed Studio`, `LilyGO`, `Adafruit`, `Heltec`, `Sunton / CYD`), declaring pins, runtime probing, and `HAL_CAP_*` flags.
 3. **Layer 2 — MicroPython C Bindings (`cmodules/` via `USER_C_MODULES`)**
-   - `hal`: Uniform Python API (`hal.board`, `hal.power`, `hal.display`, `hal.input`, `hal.sensors`, `hal.storage`) including self-describing `hal.board.describe()`.
-   - `sys_ota`: Native C HTTPS OTA (`esp_https_ota`, `esp_crt_bundle`, HTTP 302 redirect handling, streaming SHA-256 verification, rollback status & confirmation).
-   - `sys_bridge`: Optional cloud-free LAN WebSocket JSON-RPC 2.0 server (`esp_http_server` + `mdns` + 6-digit ephemeral PIN).
-4. **Layer 3 — Frozen MicroPython Kernel (`kernel/`) & Dynamic Apps (`/vfs/apps/`)**
-   - Frozen ROM modules (`boot.py`, `wifi_mgr.py`, `ota_mgr.py`, `dev_bridge.py`, `app_mgr.py`) survive filesystem corruption and power-loss crashes.
-   - User apps live in LittleFS (`/vfs/apps/`) or SD (`/sd/apps/`) with staged atomic app OTA and automatic fallback.
+   - **`hal` (`cmodules/hal/mod_hal.c`):** Uniform Python API covering board telemetry (`describe()`, `mem_info()`, `bus_info()`), display DMA & RLE-565 encoder, power/haptics/charge, shared I2C, input, audio, ESP-IDF NVS v2 strings, mutex-safe microSD blocks (`sd_init`, `sd_readblocks`, `sd_writeblocks`), and native `espressif__mdns` service advertisement (`mdns_start`, `mdns_stop`).
+   - **`sys_ota` (`cmodules/sys_ota/`):** Native C streaming HTTPS/LAN OTA (`esp_https_ota`, `esp_crt_bundle`, HTTP 302 redirect handling, streaming SHA-256 verification, Dual-OTA rollback & confirmation).
+   - **`sys_web` (`cmodules/sys_web/`):** Core 0 native C App WebServer (`:80`/`:443`) + Let's Encrypt ACME v2 (`DNS-01`/`HTTP-01`), Device Control Center Web Admin (`:8080`/`:8443`), and native C SSHv2 daemon (`:22`) with PTY resize + ring-buffer bridge to Core 1.
+4. **Layer 3 — Frozen MicroPython Kernel (`kernel/pylotos/` + `libs/pylotos-sdk/`) & Dynamic Apps (`/apps/`, `/sd/apps/`)**
+   - Frozen ROM modules survive LittleFS corruption and power-loss crashes:
+     - `pylotos.os` (cooperative `asyncio` shell + priority modal compositor), `pylotos.config` (ESP-IDF NVS v2 JSON store), `pylotos.post` (7-stage boot self-test), `pylotos.wifi` (STA failover + Static IPv4 + First-Boot Rescue AP + NTP).
+     - `pylotos.mdns` (`<hostname>.local` + `_pylotos._tcp`, `_http._tcp`, `_https._tcp`, `_pylotos-admin._tcp`, `_ssh._tcp`).
+     - `pylotos.sensors` (unified 6-axis IMU: `BMI270` / `MPU6886` / `QMI8658`), `pylotos.rtc` (`BM8563` BCD hardware RTC + POSIX timezone), `pylotos.storage` (FAT `/sd` mount + `/sd/apps` discovery).
+     - `pylotos.admin` (unified Control Center across Display UI v2, `:8080`/`:8443` Web Admin, USB/SSH ANSI TUI, and `:8266` Fleet REST API), `pylotos.tui`, `pylotos.tty`, `pylotos.lan_ota`, `pylotos.ota`, `pylotos.git_sync`, `pylotos.web_service`.
+   - User apps live on LittleFS (`/apps/`) or microSD (`/sd/apps/`) with 3-layer config merging, rollback backups, crash isolation, and autonomous Git Auto-Pull.
 
 ## 2. Standard Dual-OTA Partition Profiles
 
-| Profile | Target Boards | `ota_0` | `ota_1` | `vfs` (LittleFS) |
+| Profile | Example Target Boards | `ota_0` | `ota_1` | `vfs` (LittleFS) |
 | :--- | :--- | :--- | :--- | :--- |
-| `partitions_16MiB_ota.csv` | M5Stack Core2, CoreS3 | 4 MiB (`0x400000`) | 4 MiB (`0x400000`) | 7.875 MiB (`0x7E0000`) |
-| `partitions_8MiB_ota.csv` | Cardputer, StickC Plus2, AtomS3 | 3 MiB (`0x300000`) | 3 MiB (`0x300000`) | 1.875 MiB (`0x1E0000`) |
-| `partitions_4MiB_ota.csv` | Atom Lite, NanoC6, Generic ESP32 | 1.8125 MiB (`0x1D0000`) | 1.8125 MiB (`0x1D0000`) | 256 KiB (`0x40000`) |
+| `partitions_16MiB_ota.csv` | M5Stack Core2, CoreS3, LilyGO T-Deck, Waveshare Touch-LCD-2 | 4 MiB (`0x400000`) | 4 MiB (`0x400000`) | 7.875 MiB (`0x7E0000`) |
+| `partitions_8MiB_ota.csv` | Cardputer ADV, StickC Plus2, AtomS3, Generic S3, XIAO S3 | 3 MiB (`0x300000`) | 3 MiB (`0x300000`) | 1.875 MiB (`0x1E0000`) |
+| `partitions_4MiB_ota.csv` | Atom Lite, NanoC6, Generic ESP32/C3/C6, CYD, Feather S3 TFT | 1.8125 MiB (`0x1D0000`) | 1.8125 MiB (`0x1D0000`) | 256 KiB (`0x40000`) |
 
-All app slots are 64 KiB (`0x10000`) aligned. USB / Web Flasher installations write `*-full.bin`; GitHub OTA updates write **only** the app image `*-ota.bin`.
+All app slots are 64 KiB (`0x10000`) aligned. USB / Web Flasher installations write `*-full.bin` (optionally pre-patched with client-side NVS v2 at `0x9000`); GitHub & LAN OTA updates write **only** `*-ota.bin` (`0xE9` + `0xABCD5432` verified) while preserving `/apps` and NVS settings.
 
-## 3. Multi-Board GitHub Releases Manifest (`manifest.json`)
+## 3. Multi-Board Releases & Web Flasher (`pylotos.org/flash/`)
 
-Every GitHub Release publishes a single `manifest.json` keyed by `board_id`, containing chip target, `min_kernel_version`, asset filenames, byte sizes, and SHA-256 checksums. Devices verify both `board_id` and `chip` before downloading, preventing cross-board flashing errors.
+Every CI build and GitHub Release emits a unified `manifest.json` keyed by `board_id`, containing chip target, `min_kernel_version`, asset filenames, byte sizes, and SHA-256 checksums. Devices verify both `board_id` and `chip` before flashing, preventing cross-board bricks.
 
-## 4. Roadmap
+## 4. Roadmap Status
 
-- **Phase 1:** Public monorepo foundation, MicroPython `v1.29.0` submodule, Dual-OTA partitions, `m5stack_core2` base build, CMake/C module stubs, GitHub Actions CI.
-- **Phase 2:** C bus manager (`hal_i2c`, `hal_spi`) and PMIC HAL (`axp192` + `axp2101` runtime auto-detect) + `hal.board.describe()`.
-- **Phase 3:** C display (`esp_lcd` `ili9342c` + DMA/PSRAM framebuffer), capacitive touch (`ft6336u` + A/B/C zones), shared VSPI SD, RTC, IMU.
-- **Phase 4:** Native C `sys_ota` (`esp_https_ota` + SHA-256 + rollback), Safe-Boot & Hardware Recovery mode.
-- **Phase 5:** Zero-Touch NVS provisioning (`tools/provision.py`), staged Python App OTA, `release.yml`, and `flash.pylotos.org` Web Flasher.
-- **Phase 6:** Cloud-free LAN Dev Bridge (`sys_bridge` WS/mDNS/PIN), `skills/pylotos-dev/`, and local MCP server (`tools/mcp_bridge/`).
-- **Phase 7:** Multi-board expansion (`generic_esp32`, `m5stack_cores3`, `m5stack_stickc_plus2`).
+- **Phase 1–5 (Completed):** Public monorepo, MicroPython submodule, Dual-OTA partitions, pure-C HAL (`hal_bus`, `hal_power`, `panel_mipi_spi`, `boot_splash`, `hal_input`, `hal_tone`), streaming C `sys_ota`, Zero-Touch NVS v2 pre-provisioning, and `pylotos.org/flash/` Web Flasher.
+- **Phase 6.1–6.4 (Completed):** LAN `:8266` REST API & Fleet Manager, `/apps` Studio (`pylotos.org/apps/`), 3-layer per-device configs, live IDE/GitHub watchers, Dev Hooks, Wi-Fi `pylot>` terminal, and autonomous ESP32 Git Auto-Pull.
+- **Phase 7 (Completed):** Multi-brand expansion to **30 boards across 8 brands** (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`), `pylotos-sdk` UI v2, Core 0 native C `:80`/`:443` WebServer + Let's Encrypt ACME v2, `:8080`/`:8443` Web Admin, `:22` SSHv2, ANSI TUI, Static IPv4, First-Boot Rescue AP, and NTP.
+- **Phase 8.1–8.2 (Completed):** Unified 6-axis IMU (`BMI270`/`MPU6886`/`QMI8658`) & `BM8563` hardware RTC (`pylotos.sensors`, `pylotos.rtc`); pure-C mutex-safe microSD HAL (`drivers/storage/hal_sdcard.c`, all 11 SD-capable boards) & `/sd/apps` runner (`pylotos.storage`).
+- **Phase 9.1 (Completed):** Native C `espressif__mdns` service advertisement (`<hostname>.local`, `_pylotos._tcp`, `_http._tcp`, `_https._tcp`, `_pylotos-admin._tcp`, `_ssh._tcp`), confirmation modal priority while apps run, and full architecture/Wiki synchronization.
+- **Separate Research Track (Planned):** AI Agent & MCP Ecosystem (`tools/mcp_bridge/`, `skills/pylotos-dev/`).
