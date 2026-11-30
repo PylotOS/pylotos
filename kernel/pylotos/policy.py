@@ -15,6 +15,7 @@ HARD_DENIED_KEYS = (
     "bridge_pin",
     "ota_token",
     "ota_key",
+    "admin_pass",
     "gh_token",
     "acme_dns_token",
 )
@@ -39,6 +40,7 @@ ALLOW_ACTIONS = (
     "ota.identify",
     "ui.state",
     "web.status",
+    "admin.state",
 )
 
 ASK_ACTIONS = (
@@ -59,6 +61,9 @@ ASK_ACTIONS = (
     "apps.git_sync",
     "web.config",
     "web.acme",
+    "admin.config",
+    "admin.action",
+    "ssh.config",
     "sys.reboot",
 )
 

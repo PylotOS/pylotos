@@ -28,6 +28,7 @@ import time
 import hal
 
 from pylotos import app_store
+from pylotos.admin import AdminController
 from pylotos.config import cfg
 from pylotos.git_sync import git_sync
 from pylotos.ota import constant_time_eq, ota_mgr, random_hex, sha256_hex
@@ -353,8 +354,8 @@ class LanOtaServer:
     async def _authorize_request(
         self, body, writer, action="ota.flash", target=None, fixed_subject=None
     ):
-        """Validate OTA key challenge-response OR request on-device ConfirmDialog."""
-        ota_key = cfg.get("ota_key", "")
+        """Validate unified Admin Password / OTA key challenge-response OR request ConfirmDialog."""
+        ota_key = cfg.effective_admin_pass()
         if ota_key:
             nonce = str(body.get("nonce", "") or "")
             digest = str(body.get("auth_digest", "") or "").lower()
@@ -774,7 +775,7 @@ class LanOtaServer:
         )
         st = apps_scr.get_app_state() if apps_scr is not None else {}
         inv["nonce"] = self._issue_nonce()
-        inv["auth_mode"] = "key" if cfg.get("ota_key", "") else "confirm"
+        inv["auth_mode"] = "key" if cfg.effective_admin_pass() else "confirm"
         inv["running"] = bool(st.get("running", False))
         inv["active_app"] = active
         inv["last_exit"] = st.get("last_exit", "idle")
@@ -1183,6 +1184,71 @@ class LanOtaServer:
             await self._send_json(writer, 200, {"ok": True, "status": wsvc.status()})
             return
 
+    def _admin_ctrl(self):
+        if self.shell is not None and hasattr(self.shell, "admin"):
+            return self.shell.admin
+        return AdminController(self.shell)
+
+    async def _handle_admin_state(self, query_str, writer):
+        params = _parse_query(query_str)
+        inc_logs = params.get("logs") in ("1", "true", "yes")
+        snap = self._admin_ctrl().get_full_snapshot(include_logs=inc_logs)
+        snap["nonce"] = self._issue_nonce()
+        await self._send_json(writer, 200, snap)
+
+    async def _handle_admin_auth(self, body, writer):
+        scope = str(body.get("scope", "Device Admin") or "Device Admin")
+        auth_ok, auth_code, auth_msg = await self._authorize_request(
+            body,
+            writer,
+            action="admin.config",
+            target=scope,
+            fixed_subject="admin-session",
+        )
+        if not auth_ok:
+            await self._send_json(writer, auth_code, {"error": auth_msg})
+            return
+        token = self._issue_dev_session()
+        await self._send_json(
+            writer,
+            200,
+            {
+                "authorized": True,
+                "token": token,
+                "ttl_sec": _DEV_SESSION_TTL_MS // 1000,
+            },
+        )
+
+    async def _handle_admin_json(self, path, body, headers, writer):
+        if not self._verify_dev_token(headers):
+            await self._send_json(writer, 401, {"error": "Missing or expired admin session token"})
+            return
+        ctrl = self._admin_ctrl()
+        if path == "/api/admin/config":
+            try:
+                res = ctrl.apply_patch(body)
+                await self._send_json(writer, 200, res)
+            except ValueError as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+            except Exception as exc:
+                await self._send_json(writer, 500, {"error": str(exc)})
+            return
+        if path == "/api/admin/action":
+            act = str(body.get("action", "") or "").strip()
+            if not act:
+                await self._send_json(writer, 400, {"error": "action is required"})
+                return
+            try:
+                res = ctrl.run_action(act, body.get("args"))
+                await self._send_json(writer, 200, res)
+                if res.get("rebooting"):
+                    _create_task(self.ota.schedule_reboot(400, self._reboot_fn))
+            except ValueError as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+            except Exception as exc:
+                await self._send_json(writer, 500, {"error": str(exc)})
+            return
+
     async def _handle_client(self, reader, writer):
         try:
             method, path, query_str, headers = await self._read_headers(reader)
@@ -1212,8 +1278,20 @@ class LanOtaServer:
                 apps_scr = self._apps_screen()
                 if "apps_summary" in payload and apps_scr is not None:
                     payload["apps_summary"]["running"] = apps_scr.active_app
+                payload["auth_mode"] = "key" if cfg.effective_admin_pass() else "confirm"
+                payload["admin_enabled"] = bool(cfg.get("admin_enabled", True))
+                payload["admin_http_port"] = int(cfg.get("admin_http_port", 8080) or 8080)
+                payload["admin_https"] = bool(cfg.get("admin_https", False))
+                payload["admin_https_port"] = int(cfg.get("admin_https_port", 8443) or 8443)
+                payload["ssh_enabled"] = bool(cfg.get("ssh_enabled", True))
+                payload["ssh_port"] = int(cfg.get("ssh_port", 22) or 22)
+                payload["ip_mode"] = cfg.get("ip_mode", "dhcp")
                 payload["nonce"] = self._issue_nonce()
                 await self._send_json(writer, 200, payload)
+                return
+
+            if method == "GET" and path == "/api/admin/state":
+                await self._handle_admin_state(query_str, writer)
                 return
 
             if method == "GET" and path == "/api/display/frame":
@@ -1301,6 +1379,9 @@ class LanOtaServer:
                 "/api/web/config",
                 "/api/web/acme/renew",
                 "/api/web/self_signed",
+                "/api/admin/auth",
+                "/api/admin/config",
+                "/api/admin/action",
                 "/api/apps/auth",
                 "/api/apps/config",
                 "/api/apps/run",
@@ -1336,6 +1417,10 @@ class LanOtaServer:
                     await self._handle_ui_event(body, writer)
                 elif path.startswith("/api/web/"):
                     await self._handle_web_json(path, body, headers, writer)
+                elif path == "/api/admin/auth":
+                    await self._handle_admin_auth(body, writer)
+                elif path.startswith("/api/admin/"):
+                    await self._handle_admin_json(path, body, headers, writer)
                 elif path == "/api/apps/auth":
                     await self._handle_apps_auth(body, writer)
                 elif path == "/api/tty/exec":

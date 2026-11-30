@@ -59,11 +59,45 @@ typedef struct {
     char dns_webhook[192];  /* Optional webhook endpoint for custom DNS-01 */
 } sys_acme_cfg_t;
 
+#define PYLOT_ADMIN_RPC_BODY_MAX  4096
+#define PYLOT_ADMIN_RPC_RESP_MAX  16384
+#define PYLOT_SSH_RING_BYTES      2048
+
+typedef struct {
+    bool http_enabled;
+    uint16_t http_port;
+    bool https_enabled;
+    uint16_t https_port;
+    bool redirect_https;
+    bool allow_self_signed;
+} sys_admin_cfg_t;
+
+typedef struct {
+    bool enabled;
+    uint16_t port;
+    char username[32];
+    char password[96];
+    char pubkey[256];
+} sys_ssh_cfg_t;
+
+typedef struct {
+    bool enabled;
+    bool running;
+    uint16_t port;
+    bool connected;
+    char peer[48];
+    uint32_t auth_failures;
+} sys_ssh_status_t;
+
 typedef struct {
     bool http_running;
     bool https_running;
     uint16_t http_port;
     uint16_t https_port;
+    bool admin_http_running;
+    bool admin_https_running;
+    uint16_t admin_http_port;
+    uint16_t admin_https_port;
     bool has_cert;
     bool cert_self_signed;
     int32_t cert_days_left;
@@ -86,9 +120,21 @@ typedef struct {
     int64_t last_attempt_epoch;
 } sys_acme_status_t;
 
-/* --- Web Server (web_server.c) --- */
+typedef struct {
+    uint32_t req_id;
+    char method[8];
+    char path[64];
+    char token[65];
+    char body[PYLOT_ADMIN_RPC_BODY_MAX];
+} sys_admin_rpc_req_t;
+
+/* --- Web Server & Admin Server (web_server.c) --- */
 esp_err_t sys_web_server_start(const sys_web_cfg_t *cfg);
 esp_err_t sys_web_server_stop(void);
+esp_err_t sys_admin_server_start(const sys_admin_cfg_t *cfg);
+esp_err_t sys_admin_server_stop(void);
+bool sys_admin_poll_rpc(sys_admin_rpc_req_t *out);
+bool sys_admin_reply_rpc(uint32_t req_id, int status_code, const char *json, size_t len);
 void sys_web_server_get_status(sys_web_status_t *out);
 esp_err_t sys_web_publish_ui_state(uint32_t rev, const char *json, size_t len);
 bool sys_web_poll_ui_event(char *out_buf, size_t out_cap);
@@ -109,6 +155,16 @@ esp_err_t sys_acme_configure(const sys_acme_cfg_t *cfg);
 esp_err_t sys_acme_trigger_renew(void);
 void sys_acme_stop(void);
 void sys_acme_get_status(sys_acme_status_t *out);
+
+/* --- Native C SSHv2 Server on Core 0 (sshd.c) --- */
+esp_err_t sys_ssh_start(const sys_ssh_cfg_t *cfg);
+esp_err_t sys_ssh_stop(void);
+void sys_ssh_get_status(sys_ssh_status_t *out);
+bool sys_ssh_is_connected(void);
+size_t sys_ssh_read(uint8_t *out, size_t max_len);
+size_t sys_ssh_write(const uint8_t *data, size_t len);
+void sys_ssh_get_win_size(uint16_t *cols, uint16_t *rows);
+void sys_ssh_close_session(void);
 
 #ifdef __cplusplus
 }

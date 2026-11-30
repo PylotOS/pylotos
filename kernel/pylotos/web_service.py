@@ -1,8 +1,11 @@
-"""Dual-core native C WebServer (`:80`/`:443`) & Let's Encrypt ACME v2 bridge (`pylotos.web_service`).
+"""Dual-core native C WebServer (`:80`/`:443`), Admin Server (`:8080`/`:8443`), SSHv2 (`:22`) & ACME v2 bridge (`pylotos.web_service`).
 
-Coordinates Core 1 (MicroPython UI / `:8266` JSON API) with Core 0's native C `sys_web`
-HTTP/HTTPS server and background ACME v2 auto-renewal daemon. Works cleanly even on
-host CPython unit tests when `sys_web` is absent or mocked.
+Coordinates Core 1 (MicroPython UI / `AdminController` / `AdminTUI` / `:8266` JSON API)
+with Core 0's native C `sys_web` services:
+- App UI WebServer (`:80` HTTP / `:443` HTTPS) + Let's Encrypt ACME v2 auto-renewal.
+- Device Control Center Web Admin (`:8080` HTTP / `:8443` HTTPS + First-Boot Rescue AP).
+- Native C SSHv2 Server (`:22`) feeding an interactive windowed `AdminTUI` on Core 1.
+Works cleanly on host CPython unit tests when `sys_web` is absent or mocked.
 """
 
 try:
@@ -10,32 +13,40 @@ try:
 except ImportError:
     import ujson as json  # type: ignore
 
+import sys
+
 import hal
 
 from pylotos.config import cfg
+from pylotos.ota import constant_time_eq, sha256_hex
 from pylotos.wifi import wifi
 
 try:
-    import sys_web  # type: ignore
+    import sys_web as _sys_web_static  # type: ignore
 except ImportError:
-    sys_web = None
+    _sys_web_static = None
 
 
 class WebService:
-    """Manages native C `:80`/`:443` WebServer, ACME v2 auto-renewal, and UI state sync."""
+    """Manages Core 0 native C App WebServer, Admin WebServer, SSHv2 daemon, and ACME v2."""
 
     def __init__(self, shell=None):
         self.shell = shell
         self.running = False
+        self.admin_running = False
+        self.ssh_running = False
         self._ui_rev = 0
         self._ui_json = b'{"rev":0,"title":"PylotOS","screens":[]}'
         self._pending_events = []
 
     def _c_mod(self):
-        return sys_web
+        mod = sys.modules.get("sys_web")
+        if mod is not None:
+            return mod
+        return _sys_web_static
 
     def start(self):
-        """Start Core 0 native C HTTP/HTTPS WebServer and configure ACME v2 from NVS."""
+        """Start Core 0 native C App HTTP/HTTPS WebServer (`:80`/`:443`) and configure ACME v2."""
         if not cfg.get("web_ui", True):
             return False
         mod = self._c_mod()
@@ -58,7 +69,7 @@ class WebService:
         return self.running
 
     def stop(self):
-        """Stop Core 0 native C HTTP/HTTPS WebServer and ACME task."""
+        """Stop Core 0 native C App HTTP/HTTPS WebServer and ACME task."""
         mod = self._c_mod()
         if mod is not None and hasattr(mod, "stop"):
             try:
@@ -66,6 +77,125 @@ class WebService:
             except Exception:
                 pass
         self.running = False
+
+    def sync_admin(self):
+        """Start, reconfigure, or stop the Core 0 `:8080`/`:8443` Admin WebServer."""
+        enabled = bool(cfg.get("admin_enabled", True))
+        mod = self._c_mod()
+        if not enabled:
+            self.stop_admin()
+            return False
+        acfg = {
+            "http_enabled": True,
+            "http_port": int(cfg.get("admin_http_port", 8080) or 8080),
+            "https_enabled": bool(cfg.get("admin_https", False)),
+            "https_port": int(cfg.get("admin_https_port", 8443) or 8443),
+            "redirect_https": bool(cfg.get("admin_redirect_https", False)),
+            "allow_self_signed": bool(cfg.get("web_self_signed", True)),
+        }
+        if mod is not None and hasattr(mod, "admin_start"):
+            self.admin_running = bool(mod.admin_start(acfg))
+        else:
+            self.admin_running = True
+        return self.admin_running
+
+    def stop_admin(self):
+        """Stop the Core 0 `:8080`/`:8443` Admin WebServer."""
+        mod = self._c_mod()
+        if mod is not None and hasattr(mod, "admin_stop"):
+            try:
+                mod.admin_stop()
+            except Exception:
+                pass
+        self.admin_running = False
+
+    def sync_ssh(self):
+        """Start, reconfigure, or stop the Core 0 native C `:22` SSHv2 server."""
+        enabled = bool(cfg.get("ssh_enabled", True))
+        mod = self._c_mod()
+        if not enabled:
+            self.stop_ssh()
+            return False
+        scfg = {
+            "enabled": True,
+            "port": int(cfg.get("ssh_port", 22) or 22),
+            "username": str(cfg.get("ssh_user", "admin") or "admin"),
+            "password": cfg.effective_admin_pass(),
+            "pubkey": str(cfg.get("ssh_pubkey", "") or "").strip(),
+        }
+        if mod is not None and hasattr(mod, "ssh_start"):
+            self.ssh_running = bool(mod.ssh_start(scfg))
+        else:
+            self.ssh_running = True
+        return self.ssh_running
+
+    def stop_ssh(self):
+        """Stop the Core 0 native C `:22` SSHv2 server."""
+        mod = self._c_mod()
+        if mod is not None and hasattr(mod, "ssh_stop"):
+            try:
+                mod.ssh_stop()
+            except Exception:
+                pass
+        self.ssh_running = False
+
+    def stop_all(self):
+        """Stop all Core 0 C network services (App Web, Admin Web, SSH, ACME)."""
+        self.stop_ssh()
+        self.stop_admin()
+        self.stop()
+
+    def ssh_connected(self):
+        """Return True if an authenticated SSHv2 PTY session is currently active."""
+        mod = self._c_mod()
+        if mod is not None and hasattr(mod, "ssh_connected"):
+            try:
+                return bool(mod.ssh_connected())
+            except Exception:
+                return False
+        return False
+
+    def ssh_read(self, max_bytes=64):
+        """Read available decrypted bytes from the active Core 0 SSH channel."""
+        mod = self._c_mod()
+        if mod is not None and hasattr(mod, "ssh_read"):
+            try:
+                return mod.ssh_read(int(max_bytes)) or b""
+            except Exception:
+                return b""
+        return b""
+
+    def ssh_write(self, data):
+        """Queue ANSI terminal output bytes to the active Core 0 SSH channel."""
+        mod = self._c_mod()
+        if mod is not None and hasattr(mod, "ssh_write"):
+            try:
+                raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+                return int(mod.ssh_write(raw) or 0)
+            except Exception:
+                return 0
+        return 0
+
+    def ssh_win_size(self):
+        """Return `(cols, rows)` reported by SSH `pty-req` / `window-change`."""
+        mod = self._c_mod()
+        if mod is not None and hasattr(mod, "ssh_win_size"):
+            try:
+                sz = mod.ssh_win_size()
+                if isinstance(sz, (tuple, list)) and len(sz) >= 2:
+                    return (max(40, int(sz[0])), max(16, int(sz[1])))
+            except Exception:
+                pass
+        return (80, 24)
+
+    def ssh_disconnect_client(self):
+        """Gracefully close the active SSH client session (e.g. when admin presses F10)."""
+        mod = self._c_mod()
+        if mod is not None and hasattr(mod, "ssh_close_session"):
+            try:
+                mod.ssh_close_session()
+            except Exception:
+                pass
 
     def sync_acme(self):
         """Push current NVS Let's Encrypt ACME v2 configuration into Core 0 C worker."""
@@ -98,6 +228,15 @@ class WebService:
         host = cn or cfg.get("acme_domain", "") or (cfg.get("hostname", "pylotos") + ".local")
         if mod is not None and hasattr(mod, "generate_self_signed"):
             return bool(mod.generate_self_signed(str(host)))
+        return False
+
+    def install_cert(self, cert_pem, key_pem):
+        """Validate, persist to NVS, and hot-reload a custom PEM cert + private key."""
+        mod = self._c_mod()
+        if mod is not None and hasattr(mod, "install_cert"):
+            c_b = cert_pem.encode("utf-8") if isinstance(cert_pem, str) else bytes(cert_pem)
+            k_b = key_pem.encode("utf-8") if isinstance(key_pem, str) else bytes(key_pem)
+            return bool(mod.install_cert(c_b, k_b))
         return False
 
     def publish_ui(self, rev, model_or_json):
@@ -144,6 +283,92 @@ class WebService:
                 except Exception:
                     pass
         return None
+
+    def pump_admin_requests(self, admin_ctrl, lan_ota_srv=None):
+        """Service pending Core 0 `:8080`/`:8443` Admin RPC requests on Core 1."""
+        mod = self._c_mod()
+        if mod is None or not hasattr(mod, "admin_poll_req") or not hasattr(mod, "admin_reply"):
+            return 0
+        handled = 0
+        for _ in range(4):
+            req = mod.admin_poll_req()
+            if not req:
+                break
+            handled += 1
+            req_id, method, path, token, raw_body = req
+            status_code = 200
+            resp_obj = {}
+            try:
+                body = json.loads(raw_body) if raw_body else {}
+                if not isinstance(body, dict):
+                    body = {}
+            except Exception:
+                body = {}
+
+            try:
+                if method == "GET" and path == "/api/admin/state":
+                    snap = admin_ctrl.get_full_snapshot(include_logs=True)
+                    if lan_ota_srv is not None:
+                        snap["nonce"] = lan_ota_srv._issue_nonce()
+                    resp_obj = snap
+                elif method == "POST" and path == "/api/admin/auth":
+                    secret = cfg.effective_admin_pass()
+                    if not secret:
+                        # Virgin device: allow session directly on First-Boot Rescue AP
+                        if wifi.is_ap_active() or body.get("virgin_setup"):
+                            tok = lan_ota_srv._issue_dev_session() if lan_ota_srv is not None else "rescue"
+                            resp_obj = {"authorized": True, "token": tok, "virgin": True}
+                        else:
+                            status_code = 403
+                            resp_obj = {"error": "Set admin_pass on device/USB or use :8266 confirm dialog"}
+                    else:
+                        nonce = str(body.get("nonce", "") or "")
+                        digest = str(body.get("auth_digest", "") or "").lower()
+                        ok_nonce = lan_ota_srv._consume_nonce(nonce) if lan_ota_srv is not None else bool(nonce)
+                        exp = sha256_hex("{}:{}:admin-session".format(nonce, secret))
+                        if ok_nonce and constant_time_eq(digest, exp):
+                            tok = lan_ota_srv._issue_dev_session() if lan_ota_srv is not None else "ok"
+                            resp_obj = {"authorized": True, "token": tok}
+                        else:
+                            status_code = 401
+                            resp_obj = {"error": "Invalid admin password or expired nonce"}
+                elif method == "POST" and path == "/api/admin/ota/verify":
+                    authed = lan_ota_srv._verify_dev_token({"x-pylot-token": token}) if lan_ota_srv else True
+                    if not authed:
+                        status_code = 401
+                        resp_obj = {"error": "Missing or expired admin session token"}
+                    else:
+                        resp_obj = {"ok": True}
+                elif method == "POST" and path == "/api/admin/config":
+                    authed = lan_ota_srv._verify_dev_token({"x-pylot-token": token}) if lan_ota_srv else True
+                    if not authed:
+                        status_code = 401
+                        resp_obj = {"error": "Missing or expired admin session token"}
+                    else:
+                        resp_obj = admin_ctrl.apply_patch(body)
+                elif method == "POST" and path == "/api/admin/action":
+                    authed = lan_ota_srv._verify_dev_token({"x-pylot-token": token}) if lan_ota_srv else True
+                    if not authed:
+                        status_code = 401
+                        resp_obj = {"error": "Missing or expired admin session token"}
+                    else:
+                        act_name = str(body.get("action", "") or "")
+                        resp_obj = admin_ctrl.run_action(act_name, body.get("args"))
+                else:
+                    status_code = 404
+                    resp_obj = {"error": "Unknown admin endpoint: " + str(path)}
+            except ValueError as exc:
+                status_code = 400
+                resp_obj = {"error": str(exc)}
+            except Exception as exc:
+                status_code = 500
+                resp_obj = {"error": str(exc)}
+
+            try:
+                mod.admin_reply(int(req_id), int(status_code), json.dumps(resp_obj).encode("utf-8"))
+            except Exception:
+                pass
+        return handled
 
     def publish_system_snapshot(self):
         """Publish a default PylotOS System Status dashboard when no user UI app is running."""
@@ -203,6 +428,7 @@ class WebService:
                                 {"type": "kv", "label": "Board", "value": binfo.get("board_name", "")},
                                 {"type": "kv", "label": "Firmware", "value": binfo.get("kernel_version", "")},
                                 {"type": "kv", "label": "Wi-Fi IP", "value": wf.get("ip", "") or "Offline"},
+                                {"type": "kv", "label": "Admin Panel", "value": ":{}".format(cfg.get("admin_http_port", 8080))},
                                 {"type": "kv", "label": "REST API", "value": ":8266"},
                                 {"type": "badge", "label": "Let's Encrypt", "text": acme_st, "tone": "ok" if acme_st == "valid" else "info"},
                             ],
@@ -214,7 +440,7 @@ class WebService:
         return self.publish_ui(self._ui_rev, model)
 
     def status(self):
-        """Return combined WebServer + TLS + ACME status without exposing secret tokens."""
+        """Return combined App WebServer, Admin Server, SSHv2, TLS & ACME status."""
         mod = self._c_mod()
         web_st = (
             mod.status()
@@ -226,6 +452,10 @@ class WebService:
                 "https_running": False,
                 "http_port": int(cfg.get("web_http_port", 80) or 80),
                 "https_port": int(cfg.get("web_https_port", 443) or 443),
+                "admin_http_running": self.admin_running,
+                "admin_https_running": False,
+                "admin_http_port": int(cfg.get("admin_http_port", 8080) or 8080),
+                "admin_https_port": int(cfg.get("admin_https_port", 8443) or 8443),
                 "has_cert": False,
                 "cert_self_signed": False,
                 "cert_days_left": -1,
@@ -249,11 +479,31 @@ class WebService:
                 "days_left": -1,
             }
         )
+        ssh_st = (
+            mod.ssh_status()
+            if (mod is not None and hasattr(mod, "ssh_status"))
+            else {
+                "enabled": bool(cfg.get("ssh_enabled", True)),
+                "running": self.ssh_running,
+                "port": int(cfg.get("ssh_port", 22) or 22),
+                "connected": False,
+                "peer": "",
+                "auth_failures": 0,
+            }
+        )
         return {
             "enabled": bool(cfg.get("web_ui", True)),
             "native_c": mod is not None,
             "web": web_st,
             "acme": acme_st,
+            "admin": {
+                "enabled": bool(cfg.get("admin_enabled", True)),
+                "http_running": bool(web_st.get("admin_http_running", self.admin_running)),
+                "https_running": bool(web_st.get("admin_https_running", False)),
+                "http_port": int(web_st.get("admin_http_port", cfg.get("admin_http_port", 8080) or 8080)),
+                "https_port": int(web_st.get("admin_https_port", cfg.get("admin_https_port", 8443) or 8443)),
+            },
+            "ssh": ssh_st,
             "config": {
                 "web_ui": bool(cfg.get("web_ui", True)),
                 "web_http_port": int(cfg.get("web_http_port", 80) or 80),
@@ -261,6 +511,14 @@ class WebService:
                 "web_https_port": int(cfg.get("web_https_port", 443) or 443),
                 "web_redirect_https": bool(cfg.get("web_redirect_https", False)),
                 "web_self_signed": bool(cfg.get("web_self_signed", True)),
+                "admin_enabled": bool(cfg.get("admin_enabled", True)),
+                "admin_http_port": int(cfg.get("admin_http_port", 8080) or 8080),
+                "admin_https": bool(cfg.get("admin_https", False)),
+                "admin_https_port": int(cfg.get("admin_https_port", 8443) or 8443),
+                "admin_redirect_https": bool(cfg.get("admin_redirect_https", False)),
+                "ssh_enabled": bool(cfg.get("ssh_enabled", True)),
+                "ssh_port": int(cfg.get("ssh_port", 22) or 22),
+                "ssh_user": cfg.get("ssh_user", "admin"),
                 "acme_enabled": bool(cfg.get("acme_enabled", False)),
                 "acme_staging": bool(cfg.get("acme_staging", False)),
                 "acme_domain": cfg.get("acme_domain", ""),

@@ -64,6 +64,9 @@ PylotOS USB TTY Commands:
   reset-config               Restore factory NVS defaults
   apps [list|run|stop|rollback|autostart|config|logs|rm]  Manage `/apps` & configs
   web [status|on|off|https|acme|selfsigned]  Manage C WebServer (:80/:443) & Let's Encrypt
+  admin | setup | mc         Launch full-screen windowed Control Center TUI
+  ip [status|dhcp|static <ip> <mask> <gw> [dns]]  Configure DHCP or Static IPv4
+  ssh [status|on|off|port <n>|user <u>|pubkey <key|clear>]  Manage Core 0 SSHv2 (:22)
   ota [status|check|update|rollback]  Inspect or trigger OS Dual-OTA firmware updates
   beep [freq_hz]             Play a short diagnostic tone
   reboot                     Soft-reboot the microcontroller
@@ -75,7 +78,7 @@ def execute_command(line, shell=None):
 
     Returns:
         tuple[str, str | None]: `(output_text, control_action)` where
-            `control_action` is `None`, `"repl"`, or `"reboot"`.
+            `control_action` is `None`, `"repl"`, `"reboot"`, or `"tui"`.
     """
     cmdline = (line or "").strip()
     if not cmdline:
@@ -86,6 +89,9 @@ def execute_command(line, shell=None):
 
     if cmd in ("help", "?"):
         return (HELP_TEXT, None)
+
+    if cmd in ("admin", "setup", "menuconfig", "mc"):
+        return ("", "tui")
 
     if cmd in ("repl", "exit", "quit", "python"):
         return ("Entering MicroPython >>> REPL (Ctrl+D or `pylotos.os.start()` to resume UI)...", "repl")
@@ -609,6 +615,79 @@ def execute_command(line, shell=None):
             return ("No active display UI.", None)
         return ("", None)
 
+    if cmd == "ip":
+        from pylotos.admin import AdminController
+
+        ctrl = getattr(shell, "admin", None) or AdminController(shell)
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "status":
+            st = wifi.status()
+            return (
+                json.dumps(
+                    {
+                        "ip_mode": cfg.get("ip_mode", "dhcp"),
+                        "ip": st.get("ip", ""),
+                        "mask": st.get("mask", ""),
+                        "gw": st.get("gw", ""),
+                        "dns": st.get("dns", ""),
+                        "ap_active": st.get("ap_active", False),
+                        "ap_ssid": st.get("ap_ssid", ""),
+                    }
+                ),
+                None,
+            )
+        if sub == "dhcp":
+            ctrl.apply_patch({"ip_mode": "dhcp"})
+            return ("Switched IPv4 mode to DHCP and reconnecting.", None)
+        if sub == "static" and len(parts) >= 5:
+            patch = {
+                "ip_mode": "static",
+                "ip_addr": parts[2],
+                "ip_mask": parts[3],
+                "ip_gw": parts[4],
+            }
+            if len(parts) >= 6:
+                patch["ip_dns1"] = parts[5]
+            try:
+                ctrl.apply_patch(patch)
+                return ("Saved Static IPv4 {} and reconnecting.".format(parts[2]), None)
+            except ValueError as exc:
+                return ("IP error: {}".format(exc), None)
+        return ("Usage: ip [status | dhcp | static <ip> <mask> <gw> [dns]]", None)
+
+    if cmd == "ssh":
+        from pylotos.admin import AdminController
+
+        ctrl = getattr(shell, "admin", None) or AdminController(shell)
+        wsvc = getattr(shell, "web_svc", None) if shell is not None else None
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "status":
+            st = wsvc.status().get("ssh", {}) if wsvc is not None else {"enabled": bool(cfg.get("ssh_enabled", True))}
+            return (json.dumps(st), None)
+        if sub in ("on", "enable"):
+            ctrl.apply_patch({"ssh_enabled": True})
+            return ("Native C SSHv2 ENABLED on :{}.".format(cfg.get("ssh_port", 22)), None)
+        if sub in ("off", "disable"):
+            ctrl.apply_patch({"ssh_enabled": False})
+            return ("Native C SSHv2 DISABLED.", None)
+        if sub == "port" and len(parts) >= 3:
+            try:
+                ctrl.apply_patch({"ssh_port": int(parts[2])})
+                return ("Updated SSHv2 port to :{}.".format(cfg.get("ssh_port", 22)), None)
+            except Exception as exc:
+                return ("SSH port error: {}".format(exc), None)
+        if sub == "user" and len(parts) >= 3:
+            ctrl.apply_patch({"ssh_user": parts[2].strip()})
+            return ("Updated SSH username to '{}'.".format(cfg.get("ssh_user", "admin")), None)
+        if sub == "pubkey" and len(parts) >= 3:
+            raw_pk = " ".join(parts[2:]).strip()
+            if raw_pk.lower() in ("clear", "none", "off", "-"):
+                ctrl.apply_patch({"ssh_pubkey": ""})
+                return ("Cleared SSH authorized public key.", None)
+            ctrl.apply_patch({"ssh_pubkey": raw_pk})
+            return ("Saved SSH authorized public key.", None)
+        return ("Usage: ssh [status | on | off | port <n> | user <u> | pubkey <key|clear>]", None)
+
     if cmd == "beep":
         hz = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 880
         if hasattr(hal, "beep"):
@@ -619,11 +698,12 @@ def execute_command(line, shell=None):
 
 
 class USBTTYService:
-    """Non-blocking line editor over `sys.stdin` / `sys.stdout`."""
+    """Non-blocking line editor + windowed ANSI AdminTUI over `sys.stdin` / `sys.stdout`."""
 
     def __init__(self, shell=None):
         self.shell = shell
         self._buf = ""
+        self._tui = None
         self._poller = None
         if select is not None and hasattr(select, "poll"):
             try:
@@ -636,6 +716,31 @@ class USBTTYService:
     def print_prompt(self):
         sys.stdout.write("pylot> ")
 
+    def open_tui(self, write_fn=None):
+        """Enter full-screen windowed ANSI Control Center TUI on USB Serial."""
+        from pylotos.tui import AdminTUI
+
+        self._tui = AdminTUI(self.shell, write_fn=write_fn or sys.stdout.write, transport="usb")
+        self._tui.open()
+        return self._tui
+
+    def feed_tui_bytes(self, data):
+        """Feed bytes directly into the active USB AdminTUI (used by poll_once & tests)."""
+        if self._tui is None or not self._tui.active:
+            return None
+        res = self._tui.feed(data)
+        if res == "raw_repl":
+            self._tui = None
+            return "raw_repl"
+        if res == "reboot":
+            self._tui = None
+            return "reboot"
+        if res in ("cli", "exit"):
+            self._tui = None
+            self.print_prompt()
+            return None
+        return None
+
     def poll_once(self):
         """Read available USB serial characters without blocking.
 
@@ -645,10 +750,18 @@ class USBTTYService:
         """
         if self._poller is None:
             return None
+        had_input = False
         while self._poller.poll(0):
             ch = sys.stdin.read(1)
             if not ch:
                 break
+            had_input = True
+            if self._tui is not None and self._tui.active:
+                act = self.feed_tui_bytes(ch)
+                if act in ("raw_repl", "reboot"):
+                    return act
+                continue
+
             code = ord(ch)
             # Ctrl+A (0x01): mpremote / Thonny entering Raw REPL! Yield immediately!
             if code == 0x01:
@@ -664,6 +777,9 @@ class USBTTYService:
                 out, action = execute_command(line, self.shell)
                 if out:
                     print(out)
+                if action == "tui":
+                    self.open_tui()
+                    continue
                 if action in ("repl", "reboot"):
                     return action
                 self.print_prompt()
@@ -674,4 +790,9 @@ class USBTTYService:
             elif 0x20 <= code <= 0x7E:
                 self._buf += ch
                 sys.stdout.write(ch)
+        if not had_input and self._tui is not None and self._tui.active:
+            res = self._tui.flush_esc()
+            if res in ("cli", "exit"):
+                self._tui = None
+                self.print_prompt()
         return None

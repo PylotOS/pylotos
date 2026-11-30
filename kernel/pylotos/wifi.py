@@ -53,10 +53,13 @@ def decode_status_code(code):
 
 
 class WifiManager:
-    """Manages ESP32 STA connection, primary/secondary SSID failover, and scanning."""
+    """Manages ESP32 STA connection (DHCP/Static IPv4), first-boot Rescue AP, and scanning."""
 
     def __init__(self):
         self._wlan = None
+        self._ap = None
+        self._ap_active = False
+        self._ap_ssid = ""
         self._connecting = False
         self._attempt_idx = 0
         self._attempt_start_ms = 0
@@ -65,6 +68,27 @@ class WifiManager:
         self._ntp_synced = False
         self.last_error = ""
         self.last_status_code = 1000
+
+    def _apply_ip_config(self, wlan):
+        """Apply Static IPv4 or DHCP config from NVS before STA association."""
+        if wlan is None or not hasattr(wlan, "ifconfig"):
+            return
+        mode = str(cfg.get("ip_mode", "dhcp") or "dhcp").strip().lower()
+        if mode == "static":
+            ip = str(cfg.get("ip_addr", "") or "").strip()
+            mask = str(cfg.get("ip_mask", "255.255.255.0") or "255.255.255.0").strip()
+            gw = str(cfg.get("ip_gw", "") or "").strip()
+            dns = str(cfg.get("ip_dns1", "1.1.1.1") or "1.1.1.1").strip()
+            if ip and mask and gw:
+                try:
+                    wlan.ifconfig((ip, mask, gw, dns or gw))
+                except Exception as exc:
+                    self.last_error = "Static IP err: {}".format(exc)
+        else:
+            try:
+                wlan.ifconfig("dhcp")
+            except Exception:
+                pass
 
     def _ensure_wlan(self):
         if network is None:
@@ -97,6 +121,74 @@ class WifiManager:
                 pass
         return self._wlan
 
+    def _build_ap_ssid(self):
+        suffix = "0000"
+        try:
+            w = self._ensure_wlan()
+            if w is not None and hasattr(w, "config"):
+                mac = w.config("mac")
+                if mac and len(mac) >= 6:
+                    suffix = "{:02X}{:02X}".format(mac[4], mac[5])
+        except Exception:
+            pass
+        return "PylotOS-Setup-" + suffix
+
+    def has_saved_ssid(self):
+        """Return True if either primary or backup Wi-Fi SSID is configured in NVS."""
+        return bool(
+            (cfg.get("wifi_ssid", "") or "").strip()
+            or (cfg.get("wifi2_ssid", "") or "").strip()
+        )
+
+    def start_rescue_ap_if_unconfigured(self):
+        """Start first-boot Rescue AP (`192.168.4.1`) ONLY when no Wi-Fi SSID is saved.
+
+        Never triggers on transient router outages when credentials exist in NVS.
+        """
+        if self.has_saved_ssid() or not cfg.get("ap_setup_enabled", True):
+            self.stop_rescue_ap()
+            return False
+        if self._ap_active:
+            return True
+        if network is None or not hasattr(network, "AP_IF"):
+            return False
+        try:
+            if self._ap is None:
+                self._ap = network.WLAN(network.AP_IF)
+            self._ap.active(True)
+            ssid = self._build_ap_ssid()
+            try:
+                self._ap.config(essid=ssid, authmode=0)
+            except Exception:
+                try:
+                    self._ap.config(ssid=ssid)
+                except Exception:
+                    pass
+            try:
+                self._ap.ifconfig(("192.168.4.1", "255.255.255.0", "192.168.4.1", "192.168.4.1"))
+            except Exception:
+                pass
+            self._ap_ssid = ssid
+            self._ap_active = True
+            print("[wifi] First-boot Rescue AP '{}' active at http://192.168.4.1:8080".format(ssid))
+            return True
+        except Exception as exc:
+            self.last_error = "AP err: {}".format(exc)
+            return False
+
+    def stop_rescue_ap(self):
+        """Disable the first-boot Rescue AP when Wi-Fi STA credentials are configured."""
+        self._ap_active = False
+        self._ap_ssid = ""
+        if self._ap is not None:
+            try:
+                self._ap.active(False)
+            except Exception:
+                pass
+
+    def is_ap_active(self):
+        return bool(self._ap_active)
+
     def is_connected(self):
         """Return True when STA interface has an active IPv4 lease."""
         if self._wlan is None:
@@ -106,22 +198,37 @@ class WifiManager:
         except Exception:
             return False
 
+    def has_network(self):
+        """Return True if either STA Wi-Fi is connected OR first-boot Rescue AP is active."""
+        return self.is_connected() or self.is_ap_active()
+
     def status(self):
-        """Return a structured snapshot of Wi-Fi state, SSID, IP, RSSI, and error."""
+        """Return a structured snapshot of Wi-Fi state, SSID, IP, RSSI, Rescue AP, and error."""
         w = self._wlan
+        ap_ip = "192.168.4.1" if self._ap_active else ""
         if w is None or not w.active():
             return {
-                "active": False,
+                "active": self._ap_active,
                 "connected": False,
                 "connecting": False,
-                "ssid": self._target_ssid,
-                "ip": "",
+                "ssid": self._ap_ssid if self._ap_active else self._target_ssid,
+                "ip": ap_ip,
+                "mask": "255.255.255.0" if self._ap_active else "",
+                "gw": ap_ip,
+                "dns": ap_ip,
+                "ip_mode": cfg.get("ip_mode", "dhcp"),
+                "ap_active": self._ap_active,
+                "ap_ssid": self._ap_ssid,
+                "ap_ip": ap_ip,
                 "rssi": 0,
                 "status_code": self.last_status_code,
                 "error": self.last_error,
             }
         conn = False
         ip = ""
+        mask = ""
+        gw = ""
+        dns = ""
         ssid = self._target_ssid
         rssi = 0
         st_code = self.last_status_code
@@ -133,7 +240,11 @@ class WifiManager:
         try:
             conn = bool(w.isconnected())
             if conn:
-                ip = w.ifconfig()[0]
+                ifc = w.ifconfig()
+                ip = ifc[0] if len(ifc) > 0 else ""
+                mask = ifc[1] if len(ifc) > 1 else ""
+                gw = ifc[2] if len(ifc) > 2 else ""
+                dns = ifc[3] if len(ifc) > 3 else ""
                 try:
                     s_live = w.config("ssid")
                     if s_live:
@@ -151,15 +262,26 @@ class WifiManager:
             "active": True,
             "connected": conn,
             "connecting": self._connecting and not conn,
-            "ssid": ssid,
-            "ip": ip,
+            "ssid": ssid if (conn or not self._ap_active) else self._ap_ssid,
+            "ip": ip or ap_ip,
+            "mask": mask or ("255.255.255.0" if self._ap_active else ""),
+            "gw": gw or ap_ip,
+            "dns": dns or ap_ip,
+            "ip_mode": cfg.get("ip_mode", "dhcp"),
+            "ap_active": self._ap_active,
+            "ap_ssid": self._ap_ssid,
+            "ap_ip": ap_ip,
             "rssi": rssi,
             "status_code": st_code,
             "error": self.last_error,
         }
 
     def start_auto_connect(self):
-        """Begin non-blocking connection to configured primary or backup Wi-Fi."""
+        """Begin non-blocking connection to configured primary/backup Wi-Fi, or Rescue AP if unset."""
+        if not self.has_saved_ssid():
+            self.start_rescue_ap_if_unconfigured()
+            return False
+        self.stop_rescue_ap()
         if not cfg.get("wifi_auto", True):
             return False
         cands = []
@@ -175,6 +297,7 @@ class WifiManager:
         w = self._ensure_wlan()
         if w is None:
             return False
+        self._apply_ip_config(w)
         if w.isconnected():
             self._connecting = False
             return True
@@ -188,11 +311,13 @@ class WifiManager:
         ssid = (ssid or "").strip()
         if not ssid:
             return False
+        self.stop_rescue_ap()
         if persist_primary:
             cfg.update({"wifi_ssid": ssid, "wifi_pass": password, "wifi_auto": True})
         w = self._ensure_wlan()
         if w is None:
             return False
+        self._apply_ip_config(w)
         self._candidates = [(ssid, password)]
         self._attempt_idx = 0
         return self._kick_candidate()
@@ -225,6 +350,7 @@ class WifiManager:
         except Exception:
             pass
 
+        self._apply_ip_config(w)
         try:
             print("[wifi] Connecting to '{}'...".format(ssid))
             if pw:
@@ -247,6 +373,7 @@ class WifiManager:
         if self.is_connected():
             self._connecting = False
             self.last_error = ""
+            self.stop_rescue_ap()
             st = self.status()
             print("[wifi] Connected to '{}' IP={} ({} dBm)".format(
                 st["ssid"], st["ip"], st["rssi"]
@@ -276,16 +403,25 @@ class WifiManager:
             else:
                 self._connecting = False
 
-    def _sync_ntp_once(self):
-        if self._ntp_synced:
-            return
-        self._ntp_synced = True
+    def sync_ntp(self, force=False):
+        """Synchronize UTC clock using configured `ntp_server`."""
+        if self._ntp_synced and not force:
+            return True
         try:
             import ntptime  # type: ignore
 
+            srv = str(cfg.get("ntp_server", "pool.ntp.org") or "pool.ntp.org").strip()
+            if srv and hasattr(ntptime, "host"):
+                ntptime.host = srv
             ntptime.settime()
+            self._ntp_synced = True
+            return True
         except Exception:
-            pass
+            return False
+
+    def _sync_ntp_once(self):
+        if not self._ntp_synced:
+            self.sync_ntp(force=False)
 
     def scan(self):
         """Scan nearby 2.4 GHz Wi-Fi networks sorted strongest-first.

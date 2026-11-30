@@ -4,6 +4,7 @@ target_sources(usermod_pylotos_web INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/mod_sys_web.c
     ${CMAKE_CURRENT_LIST_DIR}/web_server.c
     ${CMAKE_CURRENT_LIST_DIR}/acme_client.c
+    ${CMAKE_CURRENT_LIST_DIR}/sshd.c
 )
 
 target_include_directories(usermod_pylotos_web INTERFACE
@@ -16,6 +17,8 @@ target_include_directories(usermod_pylotos_web INTERFACE
     $ENV{IDF_PATH}/components/esp-tls/esp-tls-crypto
     $ENV{IDF_PATH}/components/mbedtls/mbedtls/include
     $ENV{IDF_PATH}/components/nvs_flash/include
+    $ENV{IDF_PATH}/components/app_update/include
+    $ENV{IDF_PATH}/components/bootloader_support/include
 )
 
 if(ESP_PLATFORM)
@@ -27,6 +30,8 @@ if(ESP_PLATFORM)
         $<LINK_ONLY:idf::esp-tls>
         $<LINK_ONLY:idf::mbedtls>
         $<LINK_ONLY:idf::nvs_flash>
+        $<LINK_ONLY:idf::app_update>
+        $<LINK_ONLY:idf::lwip>
     )
 endif()
 

@@ -64,9 +64,29 @@ DEFAULTS = {
     "acme_dns_token": "",
     "acme_dns_zone_id": "",
     "acme_dns_webhook": "",
+    "ip_mode": "dhcp",         # "dhcp" | "static"
+    "ip_addr": "",
+    "ip_mask": "255.255.255.0",
+    "ip_gw": "",
+    "ip_dns1": "1.1.1.1",
+    "ip_dns2": "8.8.8.8",
+    "ntp_server": "pool.ntp.org",
+    "ap_setup_enabled": True,
+    "admin_enabled": True,
+    "admin_http_port": 8080,
+    "admin_https": False,
+    "admin_https_port": 8443,
+    "admin_redirect_https": False,
+    "admin_pass": "",
+    "ui_pin_lock": False,
+    "ssh_enabled": True,
+    "ssh_port": 22,
+    "ssh_user": "admin",
+    "ssh_pubkey": "",
+    "charge_ma": 0,
 }
 
-SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key", "gh_token", "acme_dns_token")
+SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key", "admin_pass", "gh_token", "acme_dns_token")
 
 
 def _default_hostname():
@@ -107,12 +127,21 @@ class ConfigStore:
                             merged[k] = v
             except Exception:
                 pass
+        # Keep unified Admin Password / Fleet OTA Key synchronized
+        if merged.get("admin_pass") and not merged.get("ota_key"):
+            merged["ota_key"] = merged["admin_pass"]
+        elif merged.get("ota_key") and not merged.get("admin_pass"):
+            merged["admin_pass"] = merged["ota_key"]
         self._data = merged
         return self._data
 
     def get(self, key, default=None):
         """Return the active value for `key`."""
         return self._data.get(key, default)
+
+    def effective_admin_pass(self):
+        """Return the unified Admin Password / PIN (falling back to `ota_key`)."""
+        return str(self._data.get("admin_pass") or self._data.get("ota_key") or "")
 
     def set(self, key, value, save=True):
         """Update `key` (coercing types to match schema defaults) and optionally commit."""
@@ -128,11 +157,20 @@ class ConfigStore:
             elif isinstance(tmpl, str):
                 value = str(value)
         self._data[key] = value
+        if key == "admin_pass":
+            self._data["ota_key"] = str(value)
+        elif key == "ota_key":
+            self._data["admin_pass"] = str(value)
         if key == "brightness" and hasattr(hal, "display_backlight"):
             try:
                 b = max(5, min(100, int(value)))
                 self._data[key] = b
                 hal.display_backlight(b)
+            except Exception:
+                pass
+        if key == "charge_ma" and hasattr(hal, "power_set_charge_ma") and int(value) > 0:
+            try:
+                hal.power_set_charge_ma(int(value))
             except Exception:
                 pass
         if save:

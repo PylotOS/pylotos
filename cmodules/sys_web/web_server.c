@@ -12,22 +12,28 @@
 
 #include "sys_web_internal.h"
 #include "acme_helpers.h"
+#include "admin_assets.h"
 #include "webui_assets.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "esp_http_server.h"
 #ifdef CONFIG_ESP_HTTPS_SERVER_ENABLE
 #include "esp_https_server.h"
 #endif
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_random.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
-#include "freertos/semphr.h"
+#include "esp_system.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -36,6 +42,7 @@
 #include "mbedtls/entropy.h"
 #include "mbedtls/oid.h"
 #include "mbedtls/pk.h"
+#include "mbedtls/sha256.h"
 #include "mbedtls/version.h"
 #include "mbedtls/x509_crt.h"
 
@@ -46,6 +53,8 @@ static QueueHandle_t s_evt_queue = NULL;
 
 static httpd_handle_t s_http_srv = NULL;
 static httpd_handle_t s_https_srv = NULL;
+static httpd_handle_t s_admin_http_srv = NULL;
+static httpd_handle_t s_admin_https_srv = NULL;
 static sys_web_cfg_t s_cfg = {
     .http_enabled = true,
     .http_port = 80,
@@ -55,6 +64,25 @@ static sys_web_cfg_t s_cfg = {
     .allow_self_signed = true,
     .auth_token = { 0 },
 };
+static sys_admin_cfg_t s_admin_cfg = {
+    .http_enabled = true,
+    .http_port = 8080,
+    .https_enabled = false,
+    .https_port = 8443,
+    .redirect_https = false,
+    .allow_self_signed = true,
+};
+
+/* Core 0 (:8080/:8443) <-> Core 1 (MicroPython AdminController) RPC mailbox */
+static SemaphoreHandle_t s_rpc_call_lock = NULL;
+static SemaphoreHandle_t s_rpc_resp_sem = NULL;
+static bool s_rpc_pending = false;
+static uint32_t s_rpc_seq = 0;
+static sys_admin_rpc_req_t s_rpc_req;
+static uint32_t s_rpc_resp_id = 0;
+static int s_rpc_resp_status = 500;
+static char *s_rpc_resp_buf = NULL;
+static size_t s_rpc_resp_len = 0;
 
 /* Cached UI JSON snapshot published from MicroPython (Core 1) -> served on Core 0 */
 static char *s_ui_json = NULL;
@@ -83,6 +111,12 @@ static void ensure_sync_primitives(void) {
     }
     if (s_evt_queue == NULL) {
         s_evt_queue = xQueueCreate(PYLOT_UI_EVT_QUEUE_LEN, sizeof(ui_evt_item_t));
+    }
+    if (s_rpc_call_lock == NULL) {
+        s_rpc_call_lock = xSemaphoreCreateMutex();
+    }
+    if (s_rpc_resp_sem == NULL) {
+        s_rpc_resp_sem = xSemaphoreCreateBinary();
     }
 }
 
@@ -300,6 +334,8 @@ static void register_routes(httpd_handle_t srv, bool is_http) {
     }
 }
 
+static esp_err_t start_admin_https_locked(void);
+
 static esp_err_t start_https_locked(void) {
 #ifdef CONFIG_ESP_HTTPS_SERVER_ENABLE
     if (s_https_srv != NULL) {
@@ -312,9 +348,10 @@ static esp_err_t start_https_locked(void) {
     }
     httpd_ssl_config_t ssl_cfg = HTTPD_SSL_CONFIG_DEFAULT();
     ssl_cfg.httpd.core_id = PYLOT_NET_CORE_ID;
+    ssl_cfg.httpd.ctrl_port = 32769;
     ssl_cfg.httpd.stack_size = 10240;
     ssl_cfg.httpd.max_uri_handlers = 10;
-    ssl_cfg.httpd.max_open_sockets = 4;
+    ssl_cfg.httpd.max_open_sockets = 3;
     ssl_cfg.httpd.lru_purge_enable = true;
     ssl_cfg.httpd.uri_match_fn = httpd_uri_match_wildcard;
     ssl_cfg.port_secure = s_cfg.https_port ? s_cfg.https_port : 443;
@@ -483,6 +520,12 @@ esp_err_t sys_web_install_cert_pem(const char *cert_pem, size_t cert_len,
     esp_err_t reload_err = ESP_OK;
     if (s_cfg.https_enabled) {
         reload_err = start_https_locked();
+    }
+    if (s_admin_cfg.https_enabled) {
+        esp_err_t aerr = start_admin_https_locked();
+        if (reload_err == ESP_OK) {
+            reload_err = aerr;
+        }
     }
     xSemaphoreGiveRecursive(s_lock);
     return reload_err;
@@ -657,6 +700,10 @@ void sys_web_server_get_status(sys_web_status_t *out) {
     out->https_running = (s_https_srv != NULL);
     out->http_port = s_cfg.http_port;
     out->https_port = s_cfg.https_port;
+    out->admin_http_running = (s_admin_http_srv != NULL);
+    out->admin_https_running = (s_admin_https_srv != NULL);
+    out->admin_http_port = s_admin_cfg.http_port;
+    out->admin_https_port = s_admin_cfg.https_port;
     out->has_cert = (s_cert_pem != NULL && s_key_pem != NULL);
     out->cert_self_signed = s_cert_self_signed;
     out->ui_rev = s_ui_rev;
@@ -719,4 +766,413 @@ void sys_web_set_http01_challenge(const char *token, const char *key_auth) {
 
 void sys_web_clear_http01_challenge(void) {
     sys_web_set_http01_challenge("", "");
+}
+
+/* ========================================================================== */
+/* Core 0 Device Control Center Web Admin (:8080 HTTP / :8443 HTTPS)          */
+/* ========================================================================== */
+
+static const char *status_line_for(int code) {
+    switch (code) {
+        case 200: return "200 OK";
+        case 204: return "204 No Content";
+        case 400: return "400 Bad Request";
+        case 401: return "401 Unauthorized";
+        case 403: return "403 Forbidden";
+        case 404: return "404 Not Found";
+        case 409: return "409 Conflict";
+        case 422: return "422 Unprocessable Entity";
+        default:  return "500 Internal Server Error";
+    }
+}
+
+static bool invoke_admin_rpc(const char *method, const char *path, const char *token,
+                             const char *body, int *out_status, char **out_json, size_t *out_len) {
+    ensure_sync_primitives();
+    if (xSemaphoreTake(s_rpc_call_lock, pdMS_TO_TICKS(6000)) != pdTRUE) {
+        return false;
+    }
+    /* Drain stale completion signal if any */
+    (void)xSemaphoreTake(s_rpc_resp_sem, 0);
+
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    uint32_t rid = ++s_rpc_seq;
+    memset(&s_rpc_req, 0, sizeof(s_rpc_req));
+    s_rpc_req.req_id = rid;
+    strncpy(s_rpc_req.method, method ? method : "GET", sizeof(s_rpc_req.method) - 1u);
+    strncpy(s_rpc_req.path, path ? path : "/", sizeof(s_rpc_req.path) - 1u);
+    strncpy(s_rpc_req.token, token ? token : "", sizeof(s_rpc_req.token) - 1u);
+    strncpy(s_rpc_req.body, body ? body : "", sizeof(s_rpc_req.body) - 1u);
+    free(s_rpc_resp_buf);
+    s_rpc_resp_buf = NULL;
+    s_rpc_resp_len = 0;
+    s_rpc_resp_id = 0;
+    s_rpc_resp_status = 500;
+    s_rpc_pending = true;
+    xSemaphoreGiveRecursive(s_lock);
+
+    bool ok = (xSemaphoreTake(s_rpc_resp_sem, pdMS_TO_TICKS(15000)) == pdTRUE);
+
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    s_rpc_pending = false;
+    if (ok && s_rpc_resp_id == rid && s_rpc_resp_buf != NULL) {
+        *out_status = s_rpc_resp_status;
+        *out_json = s_rpc_resp_buf;
+        *out_len = s_rpc_resp_len;
+        s_rpc_resp_buf = NULL;
+        s_rpc_resp_len = 0;
+    } else {
+        ok = false;
+        free(s_rpc_resp_buf);
+        s_rpc_resp_buf = NULL;
+        s_rpc_resp_len = 0;
+    }
+    xSemaphoreGiveRecursive(s_lock);
+    xSemaphoreGive(s_rpc_call_lock);
+    return ok;
+}
+
+bool sys_admin_poll_rpc(sys_admin_rpc_req_t *out) {
+    ensure_sync_primitives();
+    if (out == NULL) return false;
+    bool found = false;
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    if (s_rpc_pending) {
+        *out = s_rpc_req;
+        s_rpc_pending = false;
+        found = true;
+    }
+    xSemaphoreGiveRecursive(s_lock);
+    return found;
+}
+
+bool sys_admin_reply_rpc(uint32_t req_id, int status_code, const char *json, size_t len) {
+    ensure_sync_primitives();
+    if (json == NULL || len > PYLOT_ADMIN_RPC_RESP_MAX) {
+        return false;
+    }
+    char *copy = (char *)malloc(len + 1u);
+    if (copy == NULL) {
+        return false;
+    }
+    memcpy(copy, json, len);
+    copy[len] = '\0';
+
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    free(s_rpc_resp_buf);
+    s_rpc_resp_buf = copy;
+    s_rpc_resp_len = len;
+    s_rpc_resp_status = status_code;
+    s_rpc_resp_id = req_id;
+    xSemaphoreGiveRecursive(s_lock);
+
+    (void)xSemaphoreGive(s_rpc_resp_sem);
+    return true;
+}
+
+static esp_err_t h_admin_index(httpd_req_t *req) {
+    if (req->user_ctx == (void *)1 && s_admin_cfg.redirect_https && s_admin_https_srv != NULL) {
+        char host[128] = { 0 };
+        if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK && host[0] != '\0') {
+            char *colon = strchr(host, ':');
+            if (colon != NULL) *colon = '\0';
+            char loc[256];
+            snprintf(loc, sizeof(loc), "https://%.100s:%u%.110s",
+                     host, (unsigned)(s_admin_cfg.https_port ? s_admin_cfg.https_port : 8443), req->uri);
+            httpd_resp_set_status(req, "301 Moved Permanently");
+            httpd_resp_set_hdr(req, "Location", loc);
+            return httpd_resp_send(req, NULL, 0);
+        }
+    }
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, (const char *)PYLOT_ADMIN_INDEX_GZ, (ssize_t)PYLOT_ADMIN_INDEX_GZ_LEN);
+}
+
+static esp_err_t h_admin_rpc(httpd_req_t *req) {
+    set_common_cors_headers(req);
+    char tok[65] = { 0 };
+    (void)httpd_req_get_hdr_value_str(req, "X-Pylot-Token", tok, sizeof(tok));
+
+    /* Strip query string from path for RPC routing */
+    char clean_path[64] = { 0 };
+    strncpy(clean_path, req->uri, sizeof(clean_path) - 1u);
+    char *q = strchr(clean_path, '?');
+    if (q != NULL) *q = '\0';
+
+    char *body = NULL;
+    if (req->method == HTTP_POST && req->content_len > 0) {
+        if (req->content_len >= PYLOT_ADMIN_RPC_BODY_MAX) {
+            httpd_resp_set_status(req, "413 Payload Too Large");
+            httpd_resp_set_type(req, "application/json");
+            return httpd_resp_send(req, "{\"error\":\"Body too large\"}", HTTPD_RESP_USE_STRLEN);
+        }
+        body = (char *)malloc((size_t)req->content_len + 1u);
+        if (body == NULL) {
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
+            return ESP_OK;
+        }
+        int got = 0;
+        while (got < req->content_len) {
+            int r = httpd_req_recv(req, body + got, req->content_len - got);
+            if (r <= 0) {
+                if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+                free(body);
+                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete body");
+                return ESP_OK;
+            }
+            got += r;
+        }
+        body[got] = '\0';
+    }
+
+    int st = 500;
+    char *resp_json = NULL;
+    size_t resp_len = 0;
+    bool ok = invoke_admin_rpc(
+        req->method == HTTP_POST ? "POST" : "GET", clean_path, tok, body ? body : "",
+        &st, &resp_json, &resp_len);
+    free(body);
+
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    if (!ok || resp_json == NULL) {
+        httpd_resp_set_status(req, "504 Gateway Timeout");
+        return httpd_resp_send(req, "{\"error\":\"Core 1 admin controller timeout\"}", HTTPD_RESP_USE_STRLEN);
+    }
+    httpd_resp_set_status(req, status_line_for(st));
+    esp_err_t err = httpd_resp_send(req, resp_json, (ssize_t)resp_len);
+    free(resp_json);
+    return err;
+}
+
+static void delayed_reboot_task(void *arg) {
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
+}
+
+static esp_err_t h_admin_ota_upload(httpd_req_t *req) {
+    set_common_cors_headers(req);
+    char tok[65] = { 0 };
+    char exp_sha[66] = { 0 };
+    (void)httpd_req_get_hdr_value_str(req, "X-Pylot-Token", tok, sizeof(tok));
+    (void)httpd_req_get_hdr_value_str(req, "X-Pylot-SHA256", exp_sha, sizeof(exp_sha));
+
+    int auth_st = 401;
+    char *auth_resp = NULL;
+    size_t auth_len = 0;
+    bool rpc_ok = invoke_admin_rpc("POST", "/api/admin/ota/verify", tok, "{}",
+                                   &auth_st, &auth_resp, &auth_len);
+    free(auth_resp);
+    if (!rpc_ok || auth_st != 200) {
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_send(req, "{\"error\":\"Admin session required\"}", HTTPD_RESP_USE_STRLEN);
+    }
+
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    if (part == NULL || req->content_len <= 0 || (size_t)req->content_len > part->size) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_send(req, "{\"error\":\"Invalid firmware size or OTA partition\"}", HTTPD_RESP_USE_STRLEN);
+    }
+
+    esp_ota_handle_t ota_h = 0;
+    if (esp_ota_begin(part, (size_t)req->content_len, &ota_h) != ESP_OK) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_send(req, "{\"error\":\"esp_ota_begin failed\"}", HTTPD_RESP_USE_STRLEN);
+    }
+
+    uint8_t *chunk = (uint8_t *)malloc(4096);
+    if (chunk == NULL) {
+        (void)esp_ota_abort(ota_h);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
+        return ESP_OK;
+    }
+
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    mbedtls_sha256_starts(&sha, 0);
+
+    int rem = req->content_len;
+    bool write_ok = true;
+    while (rem > 0) {
+        int want = rem < 4096 ? rem : 4096;
+        int r = httpd_req_recv(req, (char *)chunk, want);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            write_ok = false;
+            break;
+        }
+        mbedtls_sha256_update(&sha, chunk, (size_t)r);
+        if (esp_ota_write(ota_h, chunk, (size_t)r) != ESP_OK) {
+            write_ok = false;
+            break;
+        }
+        rem -= r;
+    }
+    free(chunk);
+
+    uint8_t digest[32];
+    mbedtls_sha256_finish(&sha, digest);
+    mbedtls_sha256_free(&sha);
+
+    char got_sha[65];
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        got_sha[i * 2] = hex[(digest[i] >> 4) & 0x0Fu];
+        got_sha[i * 2 + 1] = hex[digest[i] & 0x0Fu];
+    }
+    got_sha[64] = '\0';
+
+    if (!write_ok || (exp_sha[0] != '\0' && strcasecmp(exp_sha, got_sha) != 0)) {
+        (void)esp_ota_abort(ota_h);
+        httpd_resp_set_status(req, "422 Unprocessable Entity");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_send(req, "{\"error\":\"Firmware stream or SHA-256 verification failed\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+
+    if (esp_ota_end(ota_h) != ESP_OK || esp_ota_set_boot_partition(part) != ESP_OK) {
+        httpd_resp_set_status(req, "422 Unprocessable Entity");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_send(req, "{\"error\":\"OTA image validation failed\"}", HTTPD_RESP_USE_STRLEN);
+    }
+
+    char ok_json[192];
+    snprintf(ok_json, sizeof(ok_json),
+             "{\"ok\":true,\"slot\":\"%.16s\",\"sha256\":\"%.64s\",\"rebooting\":true}",
+             part->label, got_sha);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t err = httpd_resp_send(req, ok_json, HTTPD_RESP_USE_STRLEN);
+    (void)xTaskCreatePinnedToCore(delayed_reboot_task, "ota_reb", 2048, NULL, 5, NULL, PYLOT_NET_CORE_ID);
+    return err;
+}
+
+static void register_admin_routes(httpd_handle_t srv, bool is_http) {
+    void *ctx = is_http ? (void *)1 : (void *)0;
+    const httpd_uri_t uris[] = {
+        { .uri = "/", .method = HTTP_GET, .handler = h_admin_index, .user_ctx = ctx },
+        { .uri = "/index.html", .method = HTTP_GET, .handler = h_admin_index, .user_ctx = ctx },
+        { .uri = "/favicon.svg", .method = HTTP_GET, .handler = h_favicon, .user_ctx = ctx },
+        { .uri = "/api/admin/state", .method = HTTP_GET, .handler = h_admin_rpc, .user_ctx = NULL },
+        { .uri = "/api/admin/auth", .method = HTTP_POST, .handler = h_admin_rpc, .user_ctx = NULL },
+        { .uri = "/api/admin/config", .method = HTTP_POST, .handler = h_admin_rpc, .user_ctx = NULL },
+        { .uri = "/api/admin/action", .method = HTTP_POST, .handler = h_admin_rpc, .user_ctx = NULL },
+        { .uri = "/api/admin/ota/upload", .method = HTTP_POST, .handler = h_admin_ota_upload, .user_ctx = NULL },
+        { .uri = "/api/*", .method = HTTP_OPTIONS, .handler = h_options, .user_ctx = NULL },
+    };
+    for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); ++i) {
+        (void)httpd_register_uri_handler(srv, &uris[i]);
+    }
+}
+
+static esp_err_t start_admin_https_locked(void) {
+#ifdef CONFIG_ESP_HTTPS_SERVER_ENABLE
+    if (s_admin_https_srv != NULL) {
+        (void)httpd_ssl_stop(s_admin_https_srv);
+        s_admin_https_srv = NULL;
+    }
+    if (!s_admin_cfg.https_enabled || s_cert_pem == NULL || s_key_pem == NULL ||
+        s_cert_pem_len == 0 || s_key_pem_len == 0) {
+        return ESP_OK;
+    }
+    httpd_ssl_config_t ssl_cfg = HTTPD_SSL_CONFIG_DEFAULT();
+    ssl_cfg.httpd.core_id = PYLOT_NET_CORE_ID;
+    ssl_cfg.httpd.ctrl_port = 32771;
+    ssl_cfg.httpd.stack_size = 10240;
+    ssl_cfg.httpd.max_uri_handlers = 12;
+    ssl_cfg.httpd.max_open_sockets = 3;
+    ssl_cfg.httpd.lru_purge_enable = true;
+    ssl_cfg.httpd.uri_match_fn = httpd_uri_match_wildcard;
+    ssl_cfg.port_secure = s_admin_cfg.https_port ? s_admin_cfg.https_port : 8443;
+    ssl_cfg.servercert = (const uint8_t *)s_cert_pem;
+    ssl_cfg.servercert_len = s_cert_pem_len;
+    ssl_cfg.prvtkey_pem = (const uint8_t *)s_key_pem;
+    ssl_cfg.prvtkey_len = s_key_pem_len;
+
+    esp_err_t err = httpd_ssl_start(&s_admin_https_srv, &ssl_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Admin HTTPS server start failed on :%u: %d",
+                 (unsigned)ssl_cfg.port_secure, (int)err);
+        s_admin_https_srv = NULL;
+        return err;
+    }
+    register_admin_routes(s_admin_https_srv, false);
+    ESP_LOGW(TAG, "Native C Admin HTTPS listening on :%u (Core %d)",
+             (unsigned)ssl_cfg.port_secure, PYLOT_NET_CORE_ID);
+    return ESP_OK;
+#else
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+static esp_err_t start_admin_http_locked(void) {
+    if (s_admin_http_srv != NULL) {
+        (void)httpd_stop(s_admin_http_srv);
+        s_admin_http_srv = NULL;
+    }
+    if (!s_admin_cfg.http_enabled) {
+        return ESP_OK;
+    }
+    httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
+    hcfg.core_id = PYLOT_NET_CORE_ID;
+    hcfg.server_port = s_admin_cfg.http_port ? s_admin_cfg.http_port : 8080;
+    hcfg.ctrl_port = 32770;
+    hcfg.stack_size = 6144;
+    hcfg.max_uri_handlers = 12;
+    hcfg.max_open_sockets = 4;
+    hcfg.lru_purge_enable = true;
+    hcfg.uri_match_fn = httpd_uri_match_wildcard;
+
+    esp_err_t err = httpd_start(&s_admin_http_srv, &hcfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Admin HTTP server start failed on :%u: %d",
+                 (unsigned)hcfg.server_port, (int)err);
+        s_admin_http_srv = NULL;
+        return err;
+    }
+    register_admin_routes(s_admin_http_srv, true);
+    ESP_LOGW(TAG, "Native C Admin HTTP listening on :%u (Core %d)",
+             (unsigned)hcfg.server_port, PYLOT_NET_CORE_ID);
+    return ESP_OK;
+}
+
+esp_err_t sys_admin_server_start(const sys_admin_cfg_t *cfg) {
+    ensure_sync_primitives();
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    if (cfg != NULL) {
+        s_admin_cfg = *cfg;
+    }
+    if (s_admin_cfg.https_enabled && s_cert_pem == NULL) {
+        (void)sys_web_load_cert_from_nvs();
+    }
+    if (s_admin_cfg.https_enabled && s_cert_pem == NULL && s_admin_cfg.allow_self_signed) {
+        xSemaphoreGiveRecursive(s_lock);
+        (void)sys_web_generate_self_signed("pylotos.local");
+        xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    }
+    esp_err_t err_http = start_admin_http_locked();
+    esp_err_t err_https = start_admin_https_locked();
+    xSemaphoreGiveRecursive(s_lock);
+    return (err_http != ESP_OK) ? err_http : err_https;
+}
+
+esp_err_t sys_admin_server_stop(void) {
+    ensure_sync_primitives();
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    if (s_admin_http_srv != NULL) {
+        (void)httpd_stop(s_admin_http_srv);
+        s_admin_http_srv = NULL;
+    }
+#ifdef CONFIG_ESP_HTTPS_SERVER_ENABLE
+    if (s_admin_https_srv != NULL) {
+        (void)httpd_ssl_stop(s_admin_https_srv);
+        s_admin_https_srv = NULL;
+    }
+#endif
+    xSemaphoreGiveRecursive(s_lock);
+    return ESP_OK;
 }
