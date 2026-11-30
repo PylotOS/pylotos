@@ -142,7 +142,11 @@ void hal_sdcard_get_info(hal_sdcard_info_t *out) {
         out->sector_count = (uint32_t)s_card->csd.capacity;
         uint64_t total_bytes = (uint64_t)out->sector_size * (uint64_t)out->sector_count;
         out->size_mb = (uint32_t)(total_bytes / (1024ULL * 1024ULL));
-        size_t n = strnlen(s_card->cid.name, sizeof(out->name) - 1);
+        size_t max_n = sizeof(s_card->cid.name);
+        if (max_n > sizeof(out->name) - 1) {
+            max_n = sizeof(out->name) - 1;
+        }
+        size_t n = strnlen(s_card->cid.name, max_n);
         memcpy(out->name, s_card->cid.name, n);
         out->name[n] = '\0';
     }
