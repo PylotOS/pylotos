@@ -51,12 +51,12 @@ PylotOS targets the entire ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32
 
 ### Generic ESP32 Line (DevKitC, SuperMini, WROOM, N8/N16)
 
-| Board ID | MCU | Flash / PSRAM | Partition Profile | USB Offset | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `generic_esp32` | `esp32` | 4 MiB / – | `4MiB-ota` | `0x1000` | **CI Verified** |
-| `generic_esp32s3` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified** |
-| `generic_esp32c3` | `esp32c3` | 4 MiB / – | `4MiB-ota` | `0x0` | **CI Verified** |
-| `generic_esp32c6` | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` | **CI Verified** |
+| Board ID | MCU | Flash / PSRAM | Partition Profile | USB Offset |
+| :--- | :--- | :--- | :--- | :--- |
+| `generic_esp32` | `esp32` | 4 MiB / – | `4MiB-ota` | `0x1000` |
+| `generic_esp32s3` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` |
+| `generic_esp32c3` | `esp32c3` | 4 MiB / – | `4MiB-ota` | `0x0` |
+| `generic_esp32c6` | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` |
 
 ### Seeed Studio XIAO & Waveshare Zero (5 Compact Boards)
 
@@ -70,21 +70,21 @@ PylotOS targets the entire ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32
 
 ### M5Stack Portfolio (13 Boards)
 
-| Board ID | MCU | Flash / PSRAM | Partition Profile | USB Offset | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `m5stack_cardputer_adv` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified (Active Reference)** |
-| `m5stack_cardputer` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified** |
-| `m5stack_core2` *(v1.0 & v1.1)* | `esp32` | 16 MiB / 8 MiB | `16MiB-ota` | `0x1000` | **CI Verified (Active Reference)** |
-| `m5stack_cores3` | `esp32s3` | 16 MiB / 8 MiB Quad | `16MiB-ota` | `0x0` | **CI Verified** |
-| `m5stack_core_basic` | `esp32` | 16 MiB / – | `16MiB-ota` | `0x1000` | **CI Verified** |
-| `m5stack_fire` | `esp32` | 16 MiB / 8 MiB | `16MiB-ota` | `0x1000` | **CI Verified** |
-| `m5stack_stickc_plus2` | `esp32` | 8 MiB / 2 MiB | `8MiB-ota` | `0x1000` | **CI Verified** |
-| `m5stack_atoms3` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified** |
-| `m5stack_atoms3r` | `esp32s3` | 8 MiB / 8 MiB Octal | `8MiB-ota` | `0x0` | **CI Verified** |
-| `m5stack_atom_lite` | `esp32` | 4 MiB / – | `4MiB-ota` | `0x1000` | **CI Verified** |
-| `m5stack_dial` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified** |
-| `m5stack_nanoc6` | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` | **CI Verified** |
-| `m5stack_stamp_c3` | `esp32c3` | 4 MiB / – | `4MiB-ota` | `0x0` | **Full Matrix** |
+| Board ID | MCU | Flash / PSRAM | Partition Profile | USB Offset |
+| :--- | :--- | :--- | :--- | :--- |
+| `m5stack_cardputer_adv` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` |
+| `m5stack_cardputer` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` |
+| `m5stack_core2` *(v1.0 & v1.1)* | `esp32` | 16 MiB / 8 MiB | `16MiB-ota` | `0x1000` |
+| `m5stack_cores3` | `esp32s3` | 16 MiB / 8 MiB Quad | `16MiB-ota` | `0x0` |
+| `m5stack_core_basic` | `esp32` | 16 MiB / – | `16MiB-ota` | `0x1000` |
+| `m5stack_fire` | `esp32` | 16 MiB / 8 MiB | `16MiB-ota` | `0x1000` |
+| `m5stack_stickc_plus2` | `esp32` | 8 MiB / 2 MiB | `8MiB-ota` | `0x1000` |
+| `m5stack_atoms3` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` |
+| `m5stack_atoms3r` | `esp32s3` | 8 MiB / 8 MiB Octal | `8MiB-ota` | `0x0` |
+| `m5stack_atom_lite` | `esp32` | 4 MiB / – | `4MiB-ota` | `0x1000` |
+| `m5stack_dial` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` |
+| `m5stack_nanoc6` | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` |
+| `m5stack_stamp_c3` | `esp32c3` | 4 MiB / – | `4MiB-ota` | `0x0` |
 
 Full pinout notes and flashing guides are in [Supported Boards](docs/wiki/Supported-Boards.md).
 

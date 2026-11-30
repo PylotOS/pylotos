@@ -620,7 +620,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
           <a class="btn btn-secondary" href="./docs/Getting-Started.html">Get Started</a>
         </div>
         <div class="hero-stats">
-          <span class="stat-pill"><strong>{len(boards)}</strong> CI-Verified Boards</span>
+          <span class="stat-pill"><strong>{len(boards)}</strong> ESP32 Board Profiles</span>
           <span class="stat-pill"><strong>ESP32 / S3 / C3 / C6</strong> Architectures</span>
           <span class="stat-pill"><strong>1-Click</strong> Browser WebSerial</span>
         </div>
@@ -674,7 +674,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
         <article class="card">
           <span class="card-badge gold">Open Source First</span>
           <h3>Docs-as-Code &amp; CI Matrix</h3>
-          <p>Every Pull Request builds all {len(boards)} board targets in parallel on ESP-IDF v5.5.2, runs host pytest suites, and automatically deploys the Web Flasher and docs.</p>
+          <p>Every Pull Request runs host pytest suites and ESP-IDF v5.5.2 firmware verification, while releases and full-matrix workflows build all {len(boards)} board targets and deploy the Web Flasher and docs.</p>
         </article>
       </div>
     </div>
@@ -684,7 +684,7 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
     <div class="container">
       <div class="section-header">
         <span class="eyebrow">Hardware Portfolio</span>
-        <h2 class="section-title">Supported Boards ({len(boards)} CI-Verified Profiles)</h2>
+        <h2 class="section-title">Supported Boards ({len(boards)} Board Profiles)</h2>
         <p class="section-lead">
           Generated automatically from <code>boards/*/board.json</code>. Filter by Espressif SoC family or jump straight to the Web Flasher:
         </p>
