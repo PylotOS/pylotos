@@ -104,6 +104,10 @@ class PylotOSShell:
         self.tty = USBTTYService(self)
         self.lan_ota = LanOtaServer(self)
         self.web_svc = WebService(self)
+        self.safe_mode = False
+        self._post_health_ok = True
+        self._boot_confirmed = False
+        self._boot_fail_cleared = False
 
     def start_app(self, name_or_path, rollback_guard_ms=0):
         """Start an installed `/apps` application on the active display."""
@@ -402,19 +406,39 @@ class PylotOSShell:
 
     async def run_async(self):
         """Cooperative loop polling input, rendering LCD, serving Admin/SSH TUI, and USB TTY."""
+        import sys_ota
+
+        import pylotos
+
         self.running = True
         self._dirty = True
-        last_status_ms = _ticks_ms()
-        last_live_ms = last_status_ms
+        boot_start_ms = _ticks_ms()
+        last_status_ms = boot_start_ms
+        last_live_ms = boot_start_ms
         self.tty.print_prompt()
+
+        # Safe Mode boot-loop detector (`boot_fails >= 3` skips auto-starting user `boot_app`)
+        if hasattr(sys_ota, "boot_fail_inc"):
+            try:
+                fails = int(sys_ota.boot_fail_inc() or 0)
+                if fails >= 3:
+                    self.safe_mode = True
+                    from pylotos import app_store
+
+                    app_store.log_buf.append(
+                        "[SAFE MODE] {} consecutive resets; skipping boot_app".format(fails),
+                        "warn",
+                    )
+            except Exception:
+                pass
 
         # First-boot Rescue AP starts ONLY if both primary and backup SSIDs are empty
         wifi.start_rescue_ap_if_unconfigured()
 
-        # Auto-start configured boot_app unless Boot/BtnA is held (safe-boot escape)
+        # Auto-start configured boot_app unless Boot/BtnA is held or Safe Mode triggered
         if cfg.get("boot_mode", "launcher") == "app" and cfg.get("boot_app", ""):
             held = bool(hal.boot_btn_pressed()) if hasattr(hal, "boot_btn_pressed") else False
-            if not held:
+            if not held and not self.safe_mode:
                 try:
                     await self.start_app_async(cfg.get("boot_app"), rollback_guard_ms=5000)
                 except Exception as exc:
@@ -461,6 +485,16 @@ class PylotOSShell:
 
                 # 2. Periodic status bar, modal timeout, LAN/Admin/Web/SSH/mDNS lifecycle & live refresh
                 now = _ticks_ms()
+                if (
+                    not self._boot_fail_cleared
+                    and hasattr(sys_ota, "boot_fail_clear")
+                    and _ticks_diff(now, boot_start_ms) >= 10000
+                ):
+                    self._boot_fail_cleared = True
+                    try:
+                        sys_ota.boot_fail_clear()
+                    except Exception:
+                        pass
                 if self._identify_until_ms and _ticks_diff(self._identify_until_ms, now) <= 0:
                     self._identify_until_ms = 0
                     if not suppress_ui:
@@ -557,6 +591,14 @@ class PylotOSShell:
                     self._dirty = False
                     self.cv.render(self._draw_active)
 
+                # 4b. Health-Gated OTA Boot Confirmation (only after POST + first UI frame/tick!)
+                if not self._boot_confirmed and self._post_health_ok:
+                    self._boot_confirmed = True
+                    try:
+                        pylotos.safe_boot_check(health_ok=True)
+                    except Exception:
+                        pass
+
                 # 5. Poll USB Serial `pylot>` CLI & windowed AdminTUI without blocking
                 tty_act = self.tty.poll_once()
                 if tty_act in ("repl", "raw_repl"):
@@ -585,13 +627,19 @@ class PylotOSShell:
 
 def start(skip_post=False):
     """Boot PylotOS: run POST self-test, honor `boot_mode`, and start async shell."""
+    import pylotos
+
     cfg.reload()
     shell = PylotOSShell()
     if not skip_post:
-        run_boot_post(shell.cv)
+        report = run_boot_post(shell.cv)
+        shell._post_health_ok = bool(report.get("health_ok", True))
+    else:
+        shell._post_health_ok = True
 
     mode = cfg.get("boot_mode", "launcher")
     if mode == "repl":
+        pylotos.safe_boot_check(health_ok=shell._post_health_ok)
         shell.exit_to_repl()
         return "repl"
 

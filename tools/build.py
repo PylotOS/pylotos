@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Cross-platform firmware build and packaging CLI for PylotOS.
+"""Cross-platform firmware build and packaging CLI for PylotOS (`asym-v1`).
 
 Invokes ESP-IDF (`idf.py`) out-of-tree against the unmodified `micropython/`
-submodule, passing PylotOS's board directory, C `USER_C_MODULES`, and frozen
-Python manifest. Produces two cleanly separated binary artifacts per board:
+submodule and the pure-C `recovery/` firmware project, producing:
 
-1. `pylotos-<board>-<version>-ota.bin`: Application-only image (`micropython.bin`)
-   safe to stream into `ota_0`/`ota_1` during GitHub Releases OTA updates.
-2. `pylotos-<board>-<version>-full.bin`: Merged flash image (bootloader +
-   partition table + `ota_data_initial` + app) for first-time USB / Web Flasher
-   installation.
+1. `dist/recovery/recovery-<chip>.bin`: Ultra-minimal board-agnostic Hybrid
+   Pull/Push Recovery firmware (`<= 736 KiB` CI gate) embedded into `ota_1`.
+2. `dist/<board>/pylotos-<board>-<version>-ota.bin`: Application-only image
+   (`micropython.bin`) flashed into `ota_0` by Recovery during OTA updates.
+3. `dist/<board>/pylotos-<board>-<version>-full.bin`: Merged flash image
+   (bootloader + partition table + `ota_data_initial` + `ota_0` app + `ota_1`
+   Recovery at dynamically parsed CSV offsets) for USB / Web Flasher installs.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -27,20 +29,20 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MPY_DIR = REPO_ROOT / "micropython"
 ESP32_PORT_DIR = MPY_DIR / "ports" / "esp32"
 BOARDS_DIR = REPO_ROOT / "boards"
+RECOVERY_DIR = REPO_ROOT / "recovery"
 CMODULES_CMAKE = REPO_ROOT / "cmodules" / "micropython.cmake"
 KERNEL_MANIFEST = REPO_ROOT / "kernel" / "manifest.py"
 DIST_DIR = REPO_ROOT / "dist"
 
+SUPPORTED_RECOVERY_CHIPS = ("esp32", "esp32s3", "esp32c3", "esp32c6")
+RECOVERY_MAX_BYTES = 0xB8000  # 736 KiB hard CI gate inside 768 KiB (0xC0000) ota_1
+APP_HEADROOM_BYTES = 0x8000   # 32 KiB minimum safety headroom inside ota_0
+ESP_IMAGE_MAGIC = 0xE9
+ESP_APP_DESC_MAGIC = 0xABCD5432
+
 
 def sha256_file(path: Path) -> str:
-    """Compute the lowercase hex SHA-256 digest of a file using 64 KiB chunks.
-
-    Args:
-        path: Path to the file to hash.
-
-    Returns:
-        64-character lowercase hexadecimal SHA-256 string.
-    """
+    """Compute the lowercase hex SHA-256 digest of a file using 64 KiB chunks."""
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):
@@ -49,21 +51,65 @@ def sha256_file(path: Path) -> str:
 
 
 def load_board_meta(board: str) -> dict:
-    """Load and parse `boards/<board>/board.json`.
-
-    Args:
-        board: Canonical board ID (directory name under `boards/`).
-
-    Returns:
-        Parsed JSON metadata dictionary.
-
-    Raises:
-        FileNotFoundError: If the board's `board.json` does not exist.
-    """
+    """Load and parse `boards/<board>/board.json`."""
     meta_path = BOARDS_DIR / board / "board.json"
     if not meta_path.is_file():
         raise FileNotFoundError(f"Board metadata not found: {meta_path}")
     return json.loads(meta_path.read_text(encoding="utf-8"))
+
+
+def parse_partition_table(csv_path: Path) -> dict[str, dict[str, int | str]]:
+    """Parse an ESP-IDF partition CSV into a dict keyed by partition name.
+
+    Offsets and sizes are read dynamically from the CSV so build packaging never
+    hardcodes flash addresses.
+    """
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"Partition CSV not found: {csv_path}")
+    out: dict[str, dict[str, int | str]] = {}
+    for raw in csv_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 5:
+            raise ValueError(f"Malformed partition row in {csv_path}: {raw!r}")
+        out[parts[0]] = {
+            "name": parts[0],
+            "type": parts[1],
+            "subtype": parts[2],
+            "offset": int(parts[3], 0),
+            "size": int(parts[4], 0),
+            "flags": parts[5] if len(parts) > 5 else "",
+        }
+    return out
+
+
+def verify_esp_app_header(data: bytes, label: str) -> None:
+    """Assert that `data` starts with valid ESP32 image (`0xE9`) + app desc (`0xABCD5432`)."""
+    if len(data) < 36:
+        raise ValueError(f"{label}: image shorter than 36 bytes")
+    if data[0] != ESP_IMAGE_MAGIC:
+        raise ValueError(f"{label}: expected 0xE9 magic, got 0x{data[0]:02X}")
+    app_magic = struct.unpack_from("<I", data, 32)[0]
+    if app_magic != ESP_APP_DESC_MAGIC:
+        raise ValueError(
+            f"{label}: expected app desc magic 0x{ESP_APP_DESC_MAGIC:08X}, got 0x{app_magic:08X}"
+        )
+
+
+def verify_full_bin_slots(
+    full_bin: Path, flash_offset: int, ota0_off: int, ota1_off: int
+) -> None:
+    """Verify `*-full.bin` contains valid ESP32 app headers at both `ota_0` and `ota_1`."""
+    raw = full_bin.read_bytes()
+    for slot_name, abs_off in (("ota_0", ota0_off), ("ota_1", ota1_off)):
+        rel = abs_off - flash_offset
+        if rel < 0 or rel + 36 > len(raw):
+            raise ValueError(
+                f"{full_bin.name}: {slot_name} offset 0x{abs_off:X} (rel 0x{rel:X}) out of range"
+            )
+        verify_esp_app_header(raw[rel : rel + 36], f"{full_bin.name}@{slot_name}(0x{abs_off:X})")
 
 
 def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
@@ -73,11 +119,7 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = No
 
 
 def ensure_mpy_cross(jobs: int) -> None:
-    """Compile MicroPython's host bytecode compiler (`mpy-cross`) if not already built.
-
-    `mpy-cross` is required to freeze `kernel/` Python sources into `.mpy` bytecode
-    embedded directly in firmware ROM.
-    """
+    """Compile MicroPython's host bytecode compiler (`mpy-cross`) if not already built."""
     mpy_cross_bin = MPY_DIR / "mpy-cross" / "build" / "mpy-cross"
     if os.name == "nt":
         mpy_cross_bin = mpy_cross_bin.with_suffix(".exe")
@@ -85,29 +127,110 @@ def ensure_mpy_cross(jobs: int) -> None:
         run(["make", "-C", str(MPY_DIR / "mpy-cross"), f"-j{jobs}"])
 
 
-def build_board(board: str, version: str, jobs: int, clean: bool = False) -> Path:
-    """Compile and package OTA + full firmware binaries for a single board.
+def build_recovery(chip: str, version: str, clean: bool = False) -> Path:
+    """Compile a SoC-specific ultra-minimal pure-C Recovery binary (`<= 736 KiB`).
 
     Args:
-        board: Board ID under `boards/` (e.g., `"m5stack_core2"`).
-        version: Semantic version string baked into `PYLOTOS_VERSION`.
-        jobs: Parallelism level for `mpy-cross`.
-        clean: If True, delete `build/<board>` before building.
+        chip: Espressif target (`esp32`, `esp32s3`, `esp32c3`, `esp32c6`).
+        version: Semantic version string embedded into `PROJECT_VER`.
+        clean: If True, remove `build/recovery/<chip>` before building.
 
     Returns:
-        Path to `dist/<board>/` containing packaged binaries and `artifact.json`.
+        Path to `dist/recovery/recovery-<chip>.bin`.
     """
+    if chip not in SUPPORTED_RECOVERY_CHIPS:
+        raise ValueError(f"Unsupported recovery chip: {chip!r}")
+
+    build_dir = REPO_ROOT / "build" / "recovery" / chip
+    if clean and build_dir.exists():
+        shutil.rmtree(build_dir)
+
+    sdk_defaults = f"sdkconfig.defaults;sdkconfig.defaults.{chip}"
+    idf_cmd = [
+        "idf.py",
+        "-C",
+        str(RECOVERY_DIR),
+        "-B",
+        str(build_dir),
+        f"-DIDF_TARGET={chip}",
+        f"-DSDKCONFIG_DEFAULTS={sdk_defaults}",
+        f"-DPYLOTOS_VERSION={version}",
+        "build",
+    ]
+    run(idf_cmd)
+
+    src_bin = build_dir / "pylotos_recovery.bin"
+    if not src_bin.is_file():
+        raise FileNotFoundError(f"Expected recovery binary missing: {src_bin}")
+
+    size = src_bin.stat().st_size
+    verify_esp_app_header(src_bin.read_bytes()[:36], f"recovery-{chip}.bin")
+    if size > RECOVERY_MAX_BYTES:
+        raise RuntimeError(
+            f"recovery-{chip}.bin ({size:,} B) exceeds CI hard limit "
+            f"({RECOVERY_MAX_BYTES:,} B / 736 KiB)"
+        )
+
+    out_dir = DIST_DIR / "recovery"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bin_name = f"recovery-{chip}.bin"
+    dst_bin = out_dir / bin_name
+    shutil.copy2(src_bin, dst_bin)
+
+    meta = {
+        "chip": chip,
+        "version": version,
+        "bin": bin_name,
+        "size": size,
+        "sha256": sha256_file(dst_bin),
+        "max_size": RECOVERY_MAX_BYTES,
+    }
+    (out_dir / f"recovery-{chip}.json").write_text(
+        json.dumps(meta, indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        f"[pylotos-build] Packaged Recovery {chip}: {bin_name} "
+        f"({size:,} / {RECOVERY_MAX_BYTES:,} B, sha256={meta['sha256'][:16]}...)"
+    )
+    return dst_bin
+
+
+def build_board(
+    board: str,
+    version: str,
+    jobs: int,
+    clean: bool = False,
+    recovery_bin: Path | None = None,
+) -> Path:
+    """Compile and package `asym-v1` OTA + merged FULL firmware binaries for a single board."""
     meta = load_board_meta(board)
+    chip = meta["chip"]
     board_dir = BOARDS_DIR / board
     build_dir = REPO_ROOT / "build" / board
+    part_csv = REPO_ROOT / meta["partition_table"]
+    parts = parse_partition_table(part_csv)
+    ota0_off = int(parts["ota_0"]["offset"])
+    ota0_size = int(parts["ota_0"]["size"])
+    ota1_off = int(parts["ota_1"]["offset"])
+    ota1_size = int(parts["ota_1"]["size"])
+    flash_offset = int(meta["flash_offset"], 0)
 
     if clean and build_dir.exists():
         shutil.rmtree(build_dir)
 
     ensure_mpy_cross(jobs)
 
-    # Invoke idf.py with an out-of-tree build directory (`-B`) so the upstream
-    # `micropython/` submodule stays completely clean and unmodified.
+    # Locate or build the SoC-specific Recovery binary for `ota_1`
+    rec_path = recovery_bin or (DIST_DIR / "recovery" / f"recovery-{chip}.bin")
+    if not rec_path.is_file():
+        rec_path = build_recovery(chip=chip, version=version, clean=False)
+    rec_size = rec_path.stat().st_size
+    if rec_size > min(RECOVERY_MAX_BYTES, ota1_size):
+        raise RuntimeError(
+            f"Recovery {rec_path} ({rec_size:,} B) exceeds ota_1/CI limit "
+            f"({min(RECOVERY_MAX_BYTES, ota1_size):,} B)"
+        )
+
     idf_cmd = [
         "idf.py",
         "-C",
@@ -123,67 +246,78 @@ def build_board(board: str, version: str, jobs: int, clean: bool = False) -> Pat
     ]
     run(idf_cmd)
 
-    # Package separate OTA (app-only) and FULL (merged) binaries for release tooling.
     out_dir = DIST_DIR / board
     out_dir.mkdir(parents=True, exist_ok=True)
 
     ota_src = build_dir / "micropython.bin"
-    full_src = build_dir / "firmware.bin"
     if not ota_src.is_file():
         raise FileNotFoundError(f"Expected OTA app image missing: {ota_src}")
+
+    ota_size = ota_src.stat().st_size
+    app_limit = ota0_size - APP_HEADROOM_BYTES
+    if ota_size > app_limit:
+        raise RuntimeError(
+            f"{board} ota.bin ({ota_size:,} B) exceeds ota_0 CI limit "
+            f"({app_limit:,} B; slot={ota0_size:,} B)"
+        )
+    verify_esp_app_header(ota_src.read_bytes()[:36], f"{board}-ota.bin")
 
     ota_name = f"pylotos-{board}-{version}-ota.bin"
     full_name = f"pylotos-{board}-{version}-full.bin"
     ota_dst = out_dir / ota_name
     full_dst = out_dir / full_name
-
     shutil.copy2(ota_src, ota_dst)
-    if full_src.is_file():
-        shutil.copy2(full_src, full_dst)
-    else:
-        # Merge bootloader + partition table + ota_data_initial + app via esptool
-        # using ESP-IDF's generated `flash_args` file.
-        flash_args = build_dir / "flash_args"
-        if flash_args.is_file():
-            args = flash_args.read_text(encoding="utf-8").split()
-            chip = meta["chip"]
-            run(
-                [
-                    sys.executable,
-                    "-m",
-                    "esptool",
-                    "--chip",
-                    chip,
-                    "merge_bin",
-                    "-o",
-                    str(full_dst),
-                    *args,
-                ],
-                cwd=build_dir,
-            )
+
+    # Always merge via esptool using ESP-IDF's `flash_args` + dynamic CSV `ota_1` Recovery offset.
+    flash_args = build_dir / "flash_args"
+    if not flash_args.is_file():
+        raise FileNotFoundError(f"Expected ESP-IDF flash_args missing: {flash_args}")
+
+    merge_args = flash_args.read_text(encoding="utf-8").split()
+    merge_args.extend([f"0x{ota1_off:x}", str(rec_path.resolve())])
+    run(
+        [
+            sys.executable,
+            "-m",
+            "esptool",
+            "--chip",
+            chip,
+            "merge_bin",
+            "-o",
+            str(full_dst),
+            *merge_args,
+        ],
+        cwd=build_dir,
+    )
+    verify_full_bin_slots(full_dst, flash_offset, ota0_off, ota1_off)
 
     artifact_meta = {
         "board_id": board,
-        "chip": meta["chip"],
+        "chip": chip,
         "version": version,
+        "ota_schema": "asym-v1",
         "min_kernel_version": meta.get("min_kernel_version", "0.1.0"),
+        "min_ota0_size": ota0_size,
+        "ota_0_offset": f"0x{ota0_off:X}",
+        "ota_1_offset": f"0x{ota1_off:X}",
         "ota_bin": ota_name,
         "ota_size": ota_dst.stat().st_size,
         "ota_sha256": sha256_file(ota_dst),
-        "full_bin": full_name if full_dst.is_file() else None,
-        "full_size": full_dst.stat().st_size if full_dst.is_file() else 0,
-        "full_sha256": sha256_file(full_dst) if full_dst.is_file() else None,
+        "full_bin": full_name,
+        "full_size": full_dst.stat().st_size,
+        "full_sha256": sha256_file(full_dst),
+        "recovery_bin": rec_path.name,
+        "recovery_sha256": sha256_file(rec_path),
     }
     (out_dir / "artifact.json").write_text(
         json.dumps(artifact_meta, indent=2) + "\n", encoding="utf-8"
     )
-    print(f"[pylotos-build] Packaged {board} -> {out_dir}")
+    print(f"[pylotos-build] Packaged {board} (asym-v1) -> {out_dir}")
     print(
-        f"  OTA : {ota_name} ({artifact_meta['ota_size']:,} bytes, "
+        f"  OTA : {ota_name} ({artifact_meta['ota_size']:,} / {app_limit:,} B, "
         f"sha256={artifact_meta['ota_sha256'][:16]}...)"
     )
-    if full_dst.is_file():
-        print(f"  FULL: {full_name} ({artifact_meta['full_size']:,} bytes)")
+    print(f"  FULL: {full_name} ({artifact_meta['full_size']:,} B, includes {rec_path.name}@0x{ota1_off:X})")
     return out_dir
 
 
@@ -205,9 +339,21 @@ def default_dev_version() -> str:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for `python3 tools/build.py`."""
-    parser = argparse.ArgumentParser(description="Build PylotOS firmware for an ESP32 board.")
+    parser = argparse.ArgumentParser(description="Build PylotOS asym-v1 firmware or Recovery.")
     parser.add_argument(
-        "--board", required=True, help="Board ID under boards/ (e.g., m5stack_core2)"
+        "--board", default=None, help="Board ID under boards/ (e.g., m5stack_core2)"
+    )
+    parser.add_argument(
+        "--build-recovery",
+        default=None,
+        choices=[*SUPPORTED_RECOVERY_CHIPS, "all"],
+        help="Build SoC-specific pure-C Recovery binary (or 'all' 4 SoCs)",
+    )
+    parser.add_argument(
+        "--recovery-bin",
+        type=Path,
+        default=None,
+        help="Optional prebuilt recovery-<chip>.bin path to embed into full.bin",
     )
     parser.add_argument(
         "--version",
@@ -220,8 +366,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--clean", action="store_true", help="Clean build directory before building")
     args = parser.parse_args(argv)
 
+    if not args.board and not args.build_recovery:
+        parser.error("Specify --board <board_id> and/or --build-recovery <chip|all>")
+
     version = args.version or default_dev_version()
-    build_board(board=args.board, version=version, jobs=args.jobs, clean=args.clean)
+
+    if args.build_recovery:
+        chips = SUPPORTED_RECOVERY_CHIPS if args.build_recovery == "all" else (args.build_recovery,)
+        for chip in chips:
+            build_recovery(chip=chip, version=version, clean=args.clean)
+
+    if args.board:
+        build_board(
+            board=args.board,
+            version=version,
+            jobs=args.jobs,
+            clean=args.clean,
+            recovery_bin=args.recovery_bin,
+        )
     return 0
 
 

@@ -7,7 +7,7 @@
   "flash_mb": 16,
   "psram_mb": 8,
   "display": "320x170 ST7789V2",
-  "partition_table": "partitions/partitions_16MiB_ota.csv",
+  "partition_table": "partitions/partitions_16MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
   "boot_hint": "Hold down the rotary encoder center button (GPIO0) while plugging in USB-C (or pressing RESET), wait 1 second, then release to enter ESP32-S3 download mode."

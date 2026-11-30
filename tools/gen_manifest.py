@@ -105,7 +105,7 @@ def generate_manifest(
     for artifact_path in sorted(dist_dir.glob("*/artifact.json")):
         data = json.loads(artifact_path.read_text(encoding="utf-8"))
         board_id = data["board_id"]
-        boards[board_id] = {
+        entry = {
             "chip": data["chip"],
             "min_kernel_version": data.get("min_kernel_version", "0.1.0"),
             "ota_bin": data["ota_bin"],
@@ -115,17 +115,35 @@ def generate_manifest(
             "full_size": data.get("full_size", 0),
             "full_sha256": data.get("full_sha256"),
         }
+        if data.get("min_ota0_size"):
+            entry["min_ota0_size"] = int(data["min_ota0_size"])
+        boards[board_id] = entry
 
     if not boards:
         raise RuntimeError(f"No board artifact.json files found under {dist_dir}")
 
-    return {
+    recovery: dict[str, dict] = {}
+    for rec_meta_path in sorted(dist_dir.rglob("recovery-*.json")):
+        rdata = json.loads(rec_meta_path.read_text(encoding="utf-8"))
+        chip = str(rdata.get("chip", "")).lower()
+        if chip and rdata.get("bin") and rdata.get("sha256"):
+            recovery[chip] = {
+                "bin": rdata["bin"],
+                "size": int(rdata.get("size", 0)),
+                "sha256": rdata["sha256"],
+            }
+
+    manifest: dict = {
         "schema_version": 1,
+        "ota_schema": "asym-v1",
         "release_version": release_version.lstrip("v"),
         "published_at": published_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "channel": channel,
         "boards": boards,
     }
+    if recovery:
+        manifest["recovery"] = recovery
+    return manifest
 
 
 def write_checksums(manifest: dict, output_path: Path) -> None:
@@ -135,6 +153,9 @@ def write_checksums(manifest: dict, output_path: Path) -> None:
         lines.append(f"{entry['ota_sha256']}  {entry['ota_bin']}")
         if entry.get("full_bin") and entry.get("full_sha256"):
             lines.append(f"{entry['full_sha256']}  {entry['full_bin']}")
+    for _chip, rentry in sorted((manifest.get("recovery") or {}).items()):
+        if rentry.get("bin") and rentry.get("sha256"):
+            lines.append(f"{rentry['sha256']}  {rentry['bin']}")
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

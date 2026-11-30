@@ -6,7 +6,7 @@
   "chip": "esp32",
   "flash_mb": 4,
   "psram_mb": 0,
-  "partition_table": "partitions/partitions_4MiB_ota.csv",
+  "partition_table": "partitions/partitions_4MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x1000",
   "boot_hint": "Connect via USB. Most ESP32 DevKit / WROOM boards enter download mode automatically over CP2102/CH340 (if flashing stalls, hold the BOOT/IO0 button while clicking Install)."

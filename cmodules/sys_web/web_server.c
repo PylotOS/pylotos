@@ -31,7 +31,6 @@
 #include "esp_https_server.h"
 #endif
 #include "esp_log.h"
-#include "esp_ota_ops.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "nvs.h"
@@ -42,7 +41,6 @@
 #include "mbedtls/entropy.h"
 #include "mbedtls/oid.h"
 #include "mbedtls/pk.h"
-#include "mbedtls/sha256.h"
 #include "mbedtls/version.h"
 #include "mbedtls/x509_crt.h"
 
@@ -946,109 +944,15 @@ static esp_err_t h_admin_rpc(httpd_req_t *req) {
     return err;
 }
 
-static void delayed_reboot_task(void *arg) {
-    (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(500));
-    esp_restart();
-}
-
-static esp_err_t h_admin_ota_upload(httpd_req_t *req) {
+static esp_err_t h_admin_ota_legacy(httpd_req_t *req) {
     set_common_cors_headers(req);
-    char tok[65] = { 0 };
-    char exp_sha[66] = { 0 };
-    (void)httpd_req_get_hdr_value_str(req, "X-Pylot-Token", tok, sizeof(tok));
-    (void)httpd_req_get_hdr_value_str(req, "X-Pylot-SHA256", exp_sha, sizeof(exp_sha));
-
-    int auth_st = 401;
-    char *auth_resp = NULL;
-    size_t auth_len = 0;
-    bool rpc_ok = invoke_admin_rpc("POST", "/api/admin/ota/verify", tok, "{}",
-                                   &auth_st, &auth_resp, &auth_len);
-    free(auth_resp);
-    if (!rpc_ok || auth_st != 200) {
-        httpd_resp_set_status(req, "401 Unauthorized");
-        httpd_resp_set_type(req, "application/json");
-        return httpd_resp_send(req, "{\"error\":\"Admin session required\"}", HTTPD_RESP_USE_STRLEN);
-    }
-
-    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
-    if (part == NULL || req->content_len <= 0 || (size_t)req->content_len > part->size) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        httpd_resp_set_type(req, "application/json");
-        return httpd_resp_send(req, "{\"error\":\"Invalid firmware size or OTA partition\"}", HTTPD_RESP_USE_STRLEN);
-    }
-
-    esp_ota_handle_t ota_h = 0;
-    if (esp_ota_begin(part, (size_t)req->content_len, &ota_h) != ESP_OK) {
-        httpd_resp_set_status(req, "500 Internal Server Error");
-        httpd_resp_set_type(req, "application/json");
-        return httpd_resp_send(req, "{\"error\":\"esp_ota_begin failed\"}", HTTPD_RESP_USE_STRLEN);
-    }
-
-    uint8_t *chunk = (uint8_t *)malloc(4096);
-    if (chunk == NULL) {
-        (void)esp_ota_abort(ota_h);
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
-        return ESP_OK;
-    }
-
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    mbedtls_sha256_starts(&sha, 0);
-
-    int rem = req->content_len;
-    bool write_ok = true;
-    while (rem > 0) {
-        int want = rem < 4096 ? rem : 4096;
-        int r = httpd_req_recv(req, (char *)chunk, want);
-        if (r <= 0) {
-            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
-            write_ok = false;
-            break;
-        }
-        mbedtls_sha256_update(&sha, chunk, (size_t)r);
-        if (esp_ota_write(ota_h, chunk, (size_t)r) != ESP_OK) {
-            write_ok = false;
-            break;
-        }
-        rem -= r;
-    }
-    free(chunk);
-
-    uint8_t digest[32];
-    mbedtls_sha256_finish(&sha, digest);
-    mbedtls_sha256_free(&sha);
-
-    char got_sha[65];
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < 32; ++i) {
-        got_sha[i * 2] = hex[(digest[i] >> 4) & 0x0Fu];
-        got_sha[i * 2 + 1] = hex[digest[i] & 0x0Fu];
-    }
-    got_sha[64] = '\0';
-
-    if (!write_ok || (exp_sha[0] != '\0' && strcasecmp(exp_sha, got_sha) != 0)) {
-        (void)esp_ota_abort(ota_h);
-        httpd_resp_set_status(req, "422 Unprocessable Entity");
-        httpd_resp_set_type(req, "application/json");
-        return httpd_resp_send(req, "{\"error\":\"Firmware stream or SHA-256 verification failed\"}",
-                               HTTPD_RESP_USE_STRLEN);
-    }
-
-    if (esp_ota_end(ota_h) != ESP_OK || esp_ota_set_boot_partition(part) != ESP_OK) {
-        httpd_resp_set_status(req, "422 Unprocessable Entity");
-        httpd_resp_set_type(req, "application/json");
-        return httpd_resp_send(req, "{\"error\":\"OTA image validation failed\"}", HTTPD_RESP_USE_STRLEN);
-    }
-
-    char ok_json[192];
-    snprintf(ok_json, sizeof(ok_json),
-             "{\"ok\":true,\"slot\":\"%.16s\",\"sha256\":\"%.64s\",\"rebooting\":true}",
-             part->label, got_sha);
+    httpd_resp_set_status(req, "409 Conflict");
     httpd_resp_set_type(req, "application/json");
-    esp_err_t err = httpd_resp_send(req, ok_json, HTTPD_RESP_USE_STRLEN);
-    (void)xTaskCreatePinnedToCore(delayed_reboot_task, "ota_reb", 2048, NULL, 5, NULL, PYLOT_NET_CORE_ID);
-    return err;
+    return httpd_resp_send(
+        req,
+        "{\"error\":\"Direct OTA upload disabled under asym-v1; use /api/admin/ota/stage\","
+        "\"ota_schema\":\"asym-v1\"}",
+        HTTPD_RESP_USE_STRLEN);
 }
 
 static void register_admin_routes(httpd_handle_t srv, bool is_http) {
@@ -1061,7 +965,8 @@ static void register_admin_routes(httpd_handle_t srv, bool is_http) {
         { .uri = "/api/admin/auth", .method = HTTP_POST, .handler = h_admin_rpc, .user_ctx = NULL },
         { .uri = "/api/admin/config", .method = HTTP_POST, .handler = h_admin_rpc, .user_ctx = NULL },
         { .uri = "/api/admin/action", .method = HTTP_POST, .handler = h_admin_rpc, .user_ctx = NULL },
-        { .uri = "/api/admin/ota/upload", .method = HTTP_POST, .handler = h_admin_ota_upload, .user_ctx = NULL },
+        { .uri = "/api/admin/ota/stage", .method = HTTP_POST, .handler = h_admin_rpc, .user_ctx = NULL },
+        { .uri = "/api/admin/ota/upload", .method = HTTP_POST, .handler = h_admin_ota_legacy, .user_ctx = NULL },
         { .uri = "/api/*", .method = HTTP_OPTIONS, .handler = h_options, .user_ctx = NULL },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); ++i) {

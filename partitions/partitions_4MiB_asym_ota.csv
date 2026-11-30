@@ -1,0 +1,13 @@
+# PylotOS 4 MiB Unified Asymmetric Recovery-OTA Partition Table (`asym-v1`)
+# Targets: 14 x 4 MiB ESP32 / ESP32-S3 / ESP32-C3 / ESP32-C6 boards
+# Total: 0x300000 + 0x100000 = 0x400000 (4 MiB exact)
+# Note: 0x12000..0x20000 alignment gap hosts `nvs_keys` (4 KiB) + `coredump` (52 KiB)
+# Name,     Type, SubType,  Offset,   Size,     Flags
+nvs,        data, nvs,      0x9000,   0x6000,
+otadata,    data, ota,      0xF000,   0x2000,
+phy_init,   data, phy,      0x11000,  0x1000,
+nvs_keys,   data, nvs_keys, 0x12000,  0x1000,   encrypted
+coredump,   data, coredump, 0x13000,  0xD000,
+ota_0,      app,  ota_0,    0x20000,  0x220000,
+ota_1,      app,  ota_1,    0x240000, 0xC0000,
+vfs,        data, fat,      0x300000, 0x100000,

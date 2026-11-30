@@ -4,7 +4,7 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
 
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../partitions/partitions_4MiB_ota.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../partitions/partitions_4MiB_asym_ota.csv"
 
 # Optimize for size to keep dual 1.625 MiB OTA slots comfortable on 4 MiB flash
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y

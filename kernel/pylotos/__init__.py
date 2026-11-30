@@ -44,18 +44,25 @@ def describe():
     return hal.describe()
 
 
-def safe_boot_check():
-    """Confirm a freshly flashed OTA firmware slot after basic health checks pass.
+def safe_boot_check(health_ok=True):
+    """Confirm a freshly flashed OTA firmware slot strictly after health checks pass.
 
-    When ESP-IDF boots into a newly written OTA image (`PENDING_VERIFY`), failure
-    to call `sys_ota.confirm_boot()` before the next reset triggers an automatic
-    hardware rollback to the previous working slot.
+    When ESP-IDF boots into a newly written OTA image (`PENDING_VERIFY` or
+    `ota_state == "verifying"`), failure to call `sys_ota.confirm_boot()` before
+    the next reset triggers an automatic hardware rollback to the Recovery slot
+    (`ota_1`), which restores the Last-Known-Good (`lkg_url`) firmware.
+
+    Args:
+        health_ok: Must be True (memory, VFS storage, and display/loop initialized)
+            before bootloader rollback is cancelled.
 
     Returns:
-        bool: True if a pending OTA boot was confirmed, False if already confirmed.
+        bool: True if a pending OTA boot was confirmed, False otherwise.
     """
+    if not health_ok:
+        return False
     ota = sys_ota.status()
-    if ota.get("rollback_pending"):
+    if ota.get("rollback_pending") or ota.get("ota_state") == "verifying":
         sys_ota.confirm_boot()
         return True
     return False

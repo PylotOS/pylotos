@@ -6,7 +6,7 @@
   "chip": "esp32",
   "flash_mb": 4,
   "psram_mb": 0,
-  "partition_table": "partitions/partitions_4MiB_ota.csv",
+  "partition_table": "partitions/partitions_4MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x1000"
 }

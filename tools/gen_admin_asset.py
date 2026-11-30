@@ -412,14 +412,32 @@ function render(){
 async function uploadOta(file){
   if(!token){openAuth();return;}
   const st=$("otaStat"),bar=$("otaBar");
-  st.textContent="Hashing "+file.name+" ("+file.size+" B)...";bar.style.width="10%";
+  st.textContent="Validating & hashing "+file.name+" ("+file.size+" B)...";bar.style.width="10%";
   const ab=await file.arrayBuffer();
-  const digest=sha256Hex(new Uint8Array(ab));
-  st.textContent="Uploading "+file.name+" (sha256="+digest.slice(0,12)+"...)";bar.style.width="35%";
+  const u8=new Uint8Array(ab);
+  if(u8.length<36||u8[0]!==0xe9||(new DataView(ab)).getUint32(32,true)!==0xabcd5432){
+    bar.style.width="0%";st.textContent="Error: Expected *-ota.bin ESP-IDF app image";toast("Invalid *-ota.bin header",true);return;
+  }
+  const digest=sha256Hex(u8);
+  st.textContent="Staging Asymmetric Recovery (sha256="+digest.slice(0,12)+"...)";bar.style.width="20%";
   try{
+    const sr=await api("/api/admin/ota/stage",{method:"POST",body:JSON.stringify({sha256:digest,size:u8.length})});
+    const recPort=sr.port||8266,recTok=sr.token||"",recBase="http://"+location.hostname+":"+recPort;
+    st.textContent="Rebooting into Recovery (ota_1) on :"+recPort+"...";bar.style.width="30%";
+    const deadline=Date.now()+25000;let ready=false;
+    await new Promise(r=>setTimeout(r,2000));
+    while(Date.now()<deadline){
+      try{
+        const p=await fetch(recBase+"/api/ota/status",{mode:"cors",cache:"no-store"});
+        if(p.ok){const j=await p.json().catch(()=>({}));if(j.stage==="recovery_ready"){ready=true;break;}}
+      }catch(_){}
+      await new Promise(r=>setTimeout(r,700));
+    }
+    if(!ready)throw new Error("Recovery did not become ready on :"+recPort);
+    st.textContent="Streaming to Recovery ota_0 ("+file.name+")...";bar.style.width="35%";
     const xhr=new XMLHttpRequest();
-    xhr.open("POST","/api/admin/ota/upload");
-    xhr.setRequestHeader("X-Pylot-Token",token);
+    xhr.open("POST",recBase+"/api/ota/push");
+    xhr.setRequestHeader("X-Pylot-Token",recTok);
     xhr.setRequestHeader("X-Pylot-SHA256",digest);
     xhr.setRequestHeader("Content-Type","application/octet-stream");
     xhr.upload.onprogress=e=>{if(e.lengthComputable)bar.style.width=Math.round(35+60*(e.loaded/e.total))+"%";};
@@ -428,7 +446,7 @@ async function uploadOta(file){
       xhr.onerror=()=>fail(new Error("Upload network error"));
       xhr.send(ab);
     });
-    bar.style.width="100%";st.textContent="Firmware flashed! Rebooting ("+(res.slot||"next")+")...";toast("OTA complete — rebooting!");
+    bar.style.width="100%";st.textContent="Firmware flashed! Rebooting ("+(res.slot||"ota_0")+")...";toast("OTA complete — rebooting!");
   }catch(e){bar.style.width="0%";st.textContent="Error: "+e.message;toast(e.message,true);}
 }
 $("btnRefresh").onclick=loadState;

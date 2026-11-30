@@ -448,6 +448,43 @@ class LanOtaServer:
             return
 
         token = random_hex(16)
+        info = self.ota.info()
+        if mode == "push" and self.ota.is_asymmetric():
+            cv = self.shell.cv if self.shell is not None else None
+            try:
+                staged = self.ota.stage_push(
+                    size,
+                    sha,
+                    token,
+                    board_id=board_id,
+                    version=version,
+                    port=self.bound_port,
+                    cv=cv,
+                )
+            except ValueError as exc:
+                await self._send_json(writer, 422, {"error": str(exc)})
+                return
+            except Exception as exc:
+                await self._send_json(writer, 500, {"error": str(exc)})
+                return
+            await self._send_json(
+                writer,
+                200,
+                {
+                    "authorized": True,
+                    "mode": "asym_push",
+                    "token": token,
+                    "slot": "ota_0",
+                    "push_port": int(staged.get("port", self.bound_port)),
+                    "reboot_wait_ms": 2500,
+                    "max_size": int(
+                        staged.get("ota_0_size", info["ota"].get("slot_size", 0)) or 0
+                    ),
+                },
+            )
+            _create_task(self.ota.schedule_reboot(400, self._reboot_fn))
+            return
+
         self._active_token = {
             "token": token,
             "mode": mode,
@@ -457,12 +494,12 @@ class LanOtaServer:
             "version": version,
             "expires_ms": _ticks_add(_ticks_ms(), _TOKEN_TTL_MS),
         }
-        info = self.ota.info()
         await self._send_json(
             writer,
             200,
             {
                 "authorized": True,
+                "mode": "asym_pull" if (mode == "pull" and self.ota.is_asymmetric()) else mode,
                 "token": token,
                 "slot": info["ota"].get("next_slot", "ota_1"),
                 "max_size": info["ota"].get("slot_size", 0),
@@ -541,15 +578,29 @@ class LanOtaServer:
         sha = str(body.get("sha256", "") or tok.get("sha256", "")).strip() or None
         ver = str(body.get("version", "") or tok.get("version", ""))
         force = bool(body.get("force", True))
+        pull_mode = "asym_pull" if self.ota.is_asymmetric() else "pull"
 
         try:
             if url:
-                computed = self.ota.pull_url(url, sha256=sha, version=ver, cv=cv)
-                res = {"ok": True, "updated": True, "sha256": computed, "rebooting": True}
+                computed = self.ota.pull_url(
+                    url,
+                    sha256=sha,
+                    version=ver,
+                    cv=cv,
+                    image_size=int(body.get("size", tok.get("size", 0)) or 0),
+                )
+                res = {
+                    "ok": True,
+                    "mode": pull_mode,
+                    "updated": True,
+                    "sha256": computed,
+                    "rebooting": True,
+                }
             else:
                 out = self.ota.update_from_github(force=force, cv=cv)
                 res = {
                     "ok": True,
+                    "mode": out.get("mode", pull_mode),
                     "updated": out["updated"],
                     "sha256": out.get("sha256", ""),
                     "rebooting": bool(out["updated"]),

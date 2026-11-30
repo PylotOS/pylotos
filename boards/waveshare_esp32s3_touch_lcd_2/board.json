@@ -7,7 +7,7 @@
   "flash_mb": 16,
   "psram_mb": 8,
   "display": "320x240 ST7789T3 + CST816D Touch",
-  "partition_table": "partitions/partitions_16MiB_ota.csv",
+  "partition_table": "partitions/partitions_16MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
   "boot_hint": "Hold the BOOT (GPIO0) button while plugging in USB-C (or tapping RESET), wait 1 second, then release BOOT to enter ESP32-S3 ROM download mode."

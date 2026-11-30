@@ -174,7 +174,15 @@ def select_release_from_manifest(manifest, current_version=None, repo=None):
     chip = desc.get("chip", "")
     cur_ver = current_version or desc.get("kernel_version", "0.0.0")
     ota_st = sys_ota.status()
-    slot_size = int(ota_st.get("slot_size", 0) or 0)
+    dev_schema = str(ota_st.get("ota_schema", "") or "")
+    man_schema = str(manifest.get("ota_schema", "") or "")
+    if dev_schema and man_schema and man_schema != dev_schema:
+        raise ValueError(
+            "OTA schema mismatch: manifest requires '{}', device runs '{}'".format(
+                man_schema, dev_schema
+            )
+        )
+    slot_size = int(ota_st.get("ota_0_size", ota_st.get("slot_size", 0)) or 0)
 
     boards = manifest.get("boards") or {}
     entry = boards.get(board_id)
@@ -184,6 +192,14 @@ def select_release_from_manifest(manifest, current_version=None, repo=None):
     entry_chip = str(entry.get("chip", "")).lower()
     if chip and entry_chip and entry_chip != str(chip).lower():
         raise ValueError("Chip mismatch: manifest has {}, device is {}".format(entry_chip, chip))
+
+    min_ota0 = int(entry.get("min_ota0_size", 0) or 0)
+    if slot_size > 0 and min_ota0 > 0 and slot_size < min_ota0:
+        raise ValueError(
+            "Partition ota_0 ({} B) smaller than required min_ota0_size ({} B); reflash full.bin".format(
+                slot_size, min_ota0
+            )
+        )
 
     ota_size = int(entry.get("ota_size", 0) or 0)
     if slot_size > 0 and ota_size > slot_size:
@@ -212,26 +228,49 @@ def select_release_from_manifest(manifest, current_version=None, repo=None):
         target_repo, rel_ver, ota_bin
     )
 
+    rec_map = manifest.get("recovery") or {}
+    rec_entry = rec_map.get(str(chip).lower()) if isinstance(rec_map, dict) else None
+    rec_info = None
+    if isinstance(rec_entry, dict) and rec_entry.get("bin"):
+        rec_url = rec_entry.get("url") or "https://github.com/{}/releases/download/v{}/{}".format(
+            target_repo, rel_ver, rec_entry["bin"]
+        )
+        rec_info = {
+            "bin": rec_entry["bin"],
+            "size": int(rec_entry.get("size", 0) or 0),
+            "sha256": str(rec_entry.get("sha256", "") or ""),
+            "url": rec_url,
+        }
+
     return {
         "board_id": board_id,
         "chip": chip,
         "current_version": cur_ver,
         "release_version": rel_ver,
         "channel": manifest.get("channel", "stable"),
+        "ota_schema": man_schema or dev_schema or "legacy",
         "update_available": update_avail,
         "ota_bin": ota_bin,
         "ota_size": ota_size,
         "ota_sha256": entry.get("ota_sha256", ""),
         "url": url,
+        "recovery": rec_info,
     }
 
 
 def _http_get_json(url):
-    """Fetch JSON over HTTPS using `urequests` (device) or `urllib` (host tests)."""
+    """Fetch JSON over verified-TLS HTTPS (`sys_ota.http_get`, `urequests`, or `urllib`)."""
+    if hasattr(sys_ota, "http_get") and str(url).startswith("https://"):
+        status, body, _etag = sys_ota.http_get(url, {"User-Agent": "PylotOS-OTA/2.0"}, 131072)
+        if status != 200:
+            raise OSError("HTTP {}".format(status))
+        if isinstance(body, bytes):
+            body = body.decode("utf-8")
+        return json.loads(body)
     try:
         import urequests  # type: ignore
 
-        resp = urequests.get(url, headers={"User-Agent": "PylotOS-OTA/1.0"})
+        resp = urequests.get(url, headers={"User-Agent": "PylotOS-OTA/2.0"})
         try:
             if resp.status_code != 200:
                 raise OSError("HTTP {}".format(resp.status_code))
@@ -241,7 +280,7 @@ def _http_get_json(url):
     except ImportError:
         import urllib.request
 
-        req = urllib.request.Request(url, headers={"User-Agent": "PylotOS-OTA/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "PylotOS-OTA/2.0"})
         with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
             return json.loads(resp.read().decode("utf-8"))
 
@@ -451,8 +490,85 @@ class OtaManager:
         manifest = self.fetch_manifest(repo=repo, channel=channel)
         return select_release_from_manifest(manifest, repo=repo)
 
-    def pull_url(self, url, sha256=None, version="", cv=None):
-        """Stream an HTTPS `*-ota.bin` image via native C `sys_ota.flash_url()`."""
+    def is_asymmetric(self):
+        """Return True when the running firmware uses `asym-v1` Recovery-OTA."""
+        if hasattr(sys_ota, "stage_push") or hasattr(sys_ota, "stage_pull"):
+            return True
+        try:
+            return sys_ota.status().get("ota_schema") == "asym-v1"
+        except Exception:
+            return False
+
+    def stage_push(self, image_size, sha256, token, board_id=None, version="", port=8266, cv=None):
+        """Stage a hybrid LAN Push OTA in `pylot_ota` NVS and arm Recovery (`ota_1`)."""
+        if self.busy:
+            raise RuntimeError("OTA update already in progress")
+        ok, _code, msg = self.validate_target(board_id=board_id, image_size=int(image_size or 0))
+        if not ok:
+            raise ValueError(msg)
+        sha = str(sha256 or "").strip().lower()
+        if len(sha) != 64 or not all(c in "0123456789abcdef" for c in sha):
+            raise ValueError("sha256 must be a 64-char hex string")
+        if not hasattr(sys_ota, "stage_push"):
+            raise RuntimeError("sys_ota.stage_push() unavailable on legacy dual-OTA firmware")
+
+        res = sys_ota.stage_push(sha, str(token), int(image_size or 0), int(port or 8266), False)
+        self.busy = True
+        self.stage = "rebooting"
+        self.progress_pct = 15
+        self.target_version = str(version or "")
+        self.last_error = ""
+        self.draw_progress(cv, "Recovery OTA", "Rebooting to ota_1...", 15)
+        return res
+
+    def stage_pull(self, url, sha256, image_size=0, version="", cv=None):
+        """Stage an HTTPS/HTTP Pull OTA in `pylot_ota` NVS and arm Recovery (`ota_1`)."""
+        if self.busy:
+            raise RuntimeError("OTA update already in progress")
+        sha = str(sha256 or "").strip().lower()
+        if len(sha) != 64 or not all(c in "0123456789abcdef" for c in sha):
+            raise ValueError("sha256 must be a 64-char hex string")
+        if not hasattr(sys_ota, "stage_pull"):
+            raise RuntimeError("sys_ota.stage_pull() unavailable on legacy dual-OTA firmware")
+
+        res = sys_ota.stage_pull(str(url), sha, int(image_size or 0), False)
+        self.busy = True
+        self.stage = "rebooting"
+        self.progress_pct = 15
+        self.target_version = str(version or "")
+        self.last_error = ""
+        self.draw_progress(cv, "Recovery OTA", "Rebooting to ota_1...", 15)
+        return res
+
+    def update_recovery(self, url, sha256, cv=None):
+        """Update the `ota_1` Recovery firmware in-place without switching boot partition."""
+        if self.busy:
+            raise RuntimeError("OTA update already in progress")
+        if not hasattr(sys_ota, "update_recovery"):
+            raise RuntimeError("sys_ota.update_recovery() unavailable")
+        self.busy = True
+        self.stage = "flashing"
+        self.last_error = ""
+        try:
+            self.draw_progress(cv, "Recovery Update", "Updating ota_1...", 50)
+            got = sys_ota.update_recovery(str(url), str(sha256))
+            self.stage = "idle"
+            self.progress_pct = 100
+            self.draw_progress(cv, "Recovery Update", "Updated ota_1 OK", 100)
+            return got
+        except Exception as exc:
+            self.last_error = str(exc)
+            self.stage = "error"
+            raise
+        finally:
+            self.busy = False
+
+    def pull_url(self, url, sha256=None, version="", cv=None, image_size=0):
+        """Install an HTTPS `*-ota.bin` image via `asym-v1` Recovery staging or legacy pull."""
+        if self.is_asymmetric() and hasattr(sys_ota, "stage_pull"):
+            self.stage_pull(url, sha256, image_size=image_size, version=version, cv=cv)
+            return str(sha256 or "").strip().lower()
+
         if self.busy:
             raise RuntimeError("OTA update already in progress")
         self.busy = True
@@ -497,8 +613,14 @@ class OtaManager:
             sha256=rel["ota_sha256"] or None,
             version=rel["release_version"],
             cv=cv,
+            image_size=rel.get("ota_size", 0),
         )
-        return {"updated": True, "sha256": sha, "release": rel}
+        return {
+            "updated": True,
+            "mode": "asym_pull" if self.is_asymmetric() else "pull",
+            "sha256": sha,
+            "release": rel,
+        }
 
     async def schedule_reboot(self, delay_ms=400, reboot_fn=None):
         """Wait briefly so TCP responses flush, then soft-reset the controller."""

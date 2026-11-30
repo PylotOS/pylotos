@@ -6,7 +6,7 @@ CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
 
 # Resolve relative to micropython/ports/esp32 -> repo-root/partitions/
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../partitions/partitions_8MiB_ota.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../partitions/partitions_8MiB_asym_ota.csv"
 
 # ESP32-S3FN8 has no external PSRAM (override boards/sdkconfig.spiram_quad)
 CONFIG_SPIRAM=n
