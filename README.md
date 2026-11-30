@@ -18,7 +18,7 @@
 
 **PylotOS** ([pylotos.org](https://pylotos.org/) · [1-Click Web Flasher](https://pylotos.org/flash/)) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates**, **live USB/WLAN display mirroring & PNG screenshots**, and **in-browser Wi-Fi NVS pre-configuration**.
 
-> **Status:** Active development — **22 ESP32 boards** (**13 M5Stack**, **4 Generic**, **3 Seeed Studio XIAO**, **2 Waveshare Zero**) are supported across `ESP32`, `ESP32-S3`, `ESP32-C3`, and `ESP32-C6`; live website, Web Flasher, App Studio, and USB/WLAN Terminal are live at **[pylotos.org/flash](https://pylotos.org/flash/)**.
+> **Status:** Active development — **28 ESP32 boards across 7 brands** (**M5Stack**, **Generic**, **Waveshare**, **Seeed Studio**, **LilyGO**, **Sunton / CYD**, **Adafruit**) are supported across `ESP32`, `ESP32-S3`, `ESP32-C3`, and `ESP32-C6`; live website, Web Flasher, App Studio, and USB/WLAN Terminal are live at **[pylotos.org/flash](https://pylotos.org/flash/)**.
 
 ---
 
@@ -34,7 +34,18 @@
 
 ## Supported Boards (Multi-Brand ESP32 & Generic Portfolio)
 
-PylotOS targets the entire ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`, and future `ESP32-P4`). All **22 board profiles** below are discovered dynamically by our full-portfolio and release workflows:
+PylotOS targets the entire ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`, and future `ESP32-P4`). All **28 board profiles** below are discovered dynamically by our full-portfolio and release workflows:
+
+### Display & Handheld Boards (LilyGO, Sunton CYD, Waveshare LCD, Adafruit)
+
+| Board ID | Brand | MCU | Display & Input | Flash / PSRAM | USB Offset |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `lilygo_t_deck` | LilyGO | `esp32s3` | 2.8" `320×240` ST7789 + GT911 Touch + QWERTY + Trackball | 16 MiB / 8 MiB Octal | `0x0` |
+| `lilygo_t_embed` | LilyGO | `esp32s3` | 1.9" `320×170` ST7789 + Rotary Encoder | 16 MiB / 8 MiB Octal | `0x0` |
+| `cyd_esp32_2432s028` | Sunton / CYD | `esp32` | 2.8" `320×240` ILI9341 + XPT2046 Touch | 4 MiB / – | `0x1000` |
+| `waveshare_esp32s3_touch_lcd_2` | Waveshare | `esp32s3` | 2.0" `320×240` ST7789 + CST816D Touch | 16 MiB / 8 MiB Octal | `0x0` |
+| `waveshare_esp32c6_lcd_147` | Waveshare | `esp32c6` | 1.47" `320×172` ST7789 + microSD | 4 MiB / – | `0x0` |
+| `adafruit_feather_esp32s3_tft` | Adafruit | `esp32s3` | 1.14" `240×135` ST7789 + STEMMA QT | 4 MiB / 2 MiB Quad | `0x0` |
 
 ### Generic ESP32 Line (DevKitC, SuperMini, WROOM, N8/N16)
 

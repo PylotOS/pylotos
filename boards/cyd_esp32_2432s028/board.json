@@ -1,0 +1,14 @@
+{
+  "board_id": "cyd_esp32_2432s028",
+  "board_name": "Sunton CYD 2.8\" (ESP32-2432S028)",
+  "vendor": "Sunton / CYD",
+  "category": "handheld",
+  "chip": "esp32",
+  "flash_mb": 4,
+  "psram_mb": 0,
+  "display": "320x240 ILI9341 + XPT2046 Touch",
+  "partition_table": "partitions/partitions_4MiB_ota.csv",
+  "min_kernel_version": "0.1.0",
+  "flash_offset": "0x1000",
+  "boot_hint": "Connect via Micro-USB / USB-C. Classic ESP32 CYD boards enter download mode automatically over CH340/CP2102 (if flashing stalls, hold the BOOT button while clicking Install)."
+}

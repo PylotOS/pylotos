@@ -1,0 +1,14 @@
+{
+  "board_id": "waveshare_esp32c6_lcd_147",
+  "board_name": "Waveshare ESP32-C6-LCD-1.47",
+  "vendor": "Waveshare",
+  "category": "compact",
+  "chip": "esp32c6",
+  "flash_mb": 4,
+  "psram_mb": 0,
+  "display": "320x172 ST7789V2",
+  "partition_table": "partitions/partitions_4MiB_ota.csv",
+  "min_kernel_version": "0.1.0",
+  "flash_offset": "0x0",
+  "boot_hint": "Hold the BOOT (GPIO9) button while plugging in USB-C (or tapping RESET), wait 1 second, then release BOOT to enter ESP32-C6 ROM download mode."
+}

@@ -272,6 +272,26 @@ static const lcd_init_cmd_t s_ili9342c_init[] = {
     { 0xB6, { 0x08, 0x82, 0x27 }, 3, 0 },
 };
 
+/* ILI9341 320x240 TFT initialization table (Sunton CYD ESP32-2432S028 & standard SPI TFTs) */
+static const lcd_init_cmd_t s_ili9341_init[] = {
+    { 0xCF, { 0x00, 0xC1, 0x30 }, 3, 0 },
+    { 0xED, { 0x64, 0x03, 0x12, 0x81 }, 4, 0 },
+    { 0xE8, { 0x85, 0x00, 0x78 }, 3, 0 },
+    { 0xCB, { 0x39, 0x2C, 0x00, 0x34, 0x02 }, 5, 0 },
+    { 0xF7, { 0x20 }, 1, 0 },
+    { 0xEA, { 0x00, 0x00 }, 2, 0 },
+    { 0xC0, { 0x23 }, 1, 0 },
+    { 0xC1, { 0x10 }, 1, 0 },
+    { 0xC5, { 0x3E, 0x28 }, 2, 0 },
+    { 0xC7, { 0x86 }, 1, 0 },
+    { 0xB1, { 0x00, 0x18 }, 2, 0 },
+    { 0xB6, { 0x08, 0x82, 0x27 }, 3, 0 },
+    { 0xF2, { 0x00 }, 1, 0 },
+    { 0x26, { 0x01 }, 1, 0 },
+    { 0xE0, { 0x0F, 0x31, 0x2B, 0x0C, 0x0E, 0x08, 0x4E, 0xF1, 0x37, 0x07, 0x10, 0x03, 0x0E, 0x09, 0x00 }, 15, 0 },
+    { 0xE1, { 0x00, 0x0E, 0x14, 0x03, 0x11, 0x07, 0x31, 0xC1, 0x48, 0x08, 0x0F, 0x0C, 0x31, 0x36, 0x0F }, 15, 0 },
+};
+
 static void send_cmd_table(const lcd_init_cmd_t *cmds, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         (void)esp_lcd_panel_io_tx_param(
@@ -365,6 +385,10 @@ static esp_err_t panel_op_init(void) {
         (void)esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0);
         vTaskDelay(pdMS_TO_TICKS(120));
         send_cmd_table(s_ili9342c_init, sizeof(s_ili9342c_init) / sizeof(s_ili9342c_init[0]));
+    } else if (s_panel_cfg.kind == HAL_PANEL_ILI9341) {
+        send_cmd_table(s_ili9341_init, sizeof(s_ili9341_init) / sizeof(s_ili9341_init[0]));
+        (void)esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(120));
     } else if (s_panel_cfg.kind == HAL_PANEL_GC9107) {
         (void)esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0);
         vTaskDelay(pdMS_TO_TICKS(120));
@@ -528,6 +552,7 @@ const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg) {
     switch (cfg->kind) {
         case HAL_PANEL_ST7789V2: s_disp_ops.name = "ST7789V2"; break;
         case HAL_PANEL_ILI9342C: s_disp_ops.name = "ILI9342C"; break;
+        case HAL_PANEL_ILI9341:  s_disp_ops.name = "ILI9341";  break;
         case HAL_PANEL_GC9107:   s_disp_ops.name = "GC9107";   break;
         case HAL_PANEL_GC9A01:   s_disp_ops.name = "GC9A01";   break;
         default:                 s_disp_ops.name = "SPI_LCD";  break;
