@@ -18,7 +18,7 @@
 
 **PylotOS** ([pylotos.org](https://pylotos.org/) · [1-Click Web Flasher](https://pylotos.org/flash/)) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates**, **live USB/WLAN display mirroring & PNG screenshots**, and **in-browser Wi-Fi NVS pre-configuration**.
 
-> **Status:** Active development — **16 ESP32 boards** (**12 M5Stack** + **4 Generic ESP32 / S3 / C3 / C6**) are supported; live website, Web Flasher, App Studio, and USB/WLAN Terminal are live at **[pylotos.org/flash](https://pylotos.org/flash/)**.
+> **Status:** Active development — **22 ESP32 boards** (**13 M5Stack**, **4 Generic**, **3 Seeed Studio XIAO**, **2 Waveshare Zero**) are supported across `ESP32`, `ESP32-S3`, `ESP32-C3`, and `ESP32-C6`; live website, Web Flasher, App Studio, and USB/WLAN Terminal are live at **[pylotos.org/flash](https://pylotos.org/flash/)**.
 
 ---
 
@@ -32,9 +32,9 @@
 
 ---
 
-## Supported Boards (Generic ESP32 & M5Stack Portfolio)
+## Supported Boards (Multi-Brand ESP32 & Generic Portfolio)
 
-PylotOS targets the entire ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`, and future `ESP32-P4`). All **16 board profiles** below are discovered dynamically by our full-portfolio and release workflows:
+PylotOS targets the entire ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`, and future `ESP32-P4`). All **22 board profiles** below are discovered dynamically by our full-portfolio and release workflows:
 
 ### Generic ESP32 Line (DevKitC, SuperMini, WROOM, N8/N16)
 
@@ -45,7 +45,17 @@ PylotOS targets the entire ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32
 | `generic_esp32c3` | `esp32c3` | 4 MiB / – | `4MiB-ota` | `0x0` | **CI Verified** |
 | `generic_esp32c6` | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` | **CI Verified** |
 
-### M5Stack Portfolio (12 Boards)
+### Seeed Studio XIAO & Waveshare Zero (5 Compact Boards)
+
+| Board ID | Brand | MCU | Flash / PSRAM | Partition Profile | USB Offset |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `seeed_xiao_esp32c3` | Seeed Studio | `esp32c3` | 4 MiB / – | `4MiB-ota` | `0x0` |
+| `seeed_xiao_esp32s3` | Seeed Studio | `esp32s3` | 8 MiB / 8 MiB Octal | `8MiB-ota` | `0x0` |
+| `seeed_xiao_esp32c6` | Seeed Studio | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` |
+| `waveshare_esp32s3_zero` | Waveshare | `esp32s3` | 4 MiB / 2 MiB Quad | `4MiB-ota` | `0x0` |
+| `waveshare_esp32c6_zero` | Waveshare | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` |
+
+### M5Stack Portfolio (13 Boards)
 
 | Board ID | MCU | Flash / PSRAM | Partition Profile | USB Offset | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -61,6 +71,7 @@ PylotOS targets the entire ESP32 family (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32
 | `m5stack_atom_lite` | `esp32` | 4 MiB / – | `4MiB-ota` | `0x1000` | **CI Verified** |
 | `m5stack_dial` | `esp32s3` | 8 MiB / – | `8MiB-ota` | `0x0` | **CI Verified** |
 | `m5stack_nanoc6` | `esp32c6` | 4 MiB / – | `4MiB-ota` | `0x0` | **CI Verified** |
+| `m5stack_stamp_c3` | `esp32c3` | 4 MiB / – | `4MiB-ota` | `0x0` | **Full Matrix** |
 
 Full pinout notes and flashing guides are in [Supported Boards](docs/wiki/Supported-Boards.md).
 

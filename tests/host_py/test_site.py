@@ -57,14 +57,17 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     out_dir = tmp_path / "_site"
     summary = build_site(out_dir)
 
-    assert summary["boards"] >= 16
+    assert summary["boards"] >= 22
     assert summary["docs"] >= 8
 
     index_html = (out_dir / "index.html").read_text(encoding="utf-8")
     assert "m5stack_cardputer_adv" in index_html
     assert "m5stack_core2" in index_html
     assert "m5stack_nanoc6" in index_html
+    assert "m5stack_stamp_c3" in index_html
     assert "generic_esp32c3" in index_html
+    assert "seeed_xiao_esp32c6" in index_html
+    assert "waveshare_esp32s3_zero" in index_html
     assert "github.com/sponsors/PylotOS" in index_html
     assert "patreon.com/PylotOS" in index_html
     assert "./assets/brand/pylotos-mark.svg" in index_html
@@ -88,6 +91,8 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert "board-search" in flash_html
     assert 'data-chip-filter="esp32c3"' in flash_html
     assert 'data-vendor-filter="Generic"' in flash_html
+    assert 'data-vendor-filter="Seeed Studio"' in flash_html
+    assert 'data-vendor-filter="Waveshare"' in flash_html
     assert (out_dir / "flash" / "fb_stream.js").is_file()
     assert (out_dir / "flash" / "ota_lan.js").is_file()
     assert (out_dir / "apps" / "index.html").is_file()
