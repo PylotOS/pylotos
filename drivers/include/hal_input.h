@@ -20,10 +20,12 @@ extern "C" {
 
 /** Event types emitted by @ref hal_input_poll. */
 typedef enum {
-    HAL_EVT_NONE = 0,
-    HAL_EVT_KEY_DOWN = 1,
-    HAL_EVT_KEY_UP   = 2,
-    HAL_EVT_TOUCH    = 3,
+    HAL_EVT_NONE       = 0,
+    HAL_EVT_KEY_DOWN   = 1,
+    HAL_EVT_KEY_UP     = 2,
+    HAL_EVT_TOUCH      = 3,
+    HAL_EVT_TOUCH_MOVE = 4,
+    HAL_EVT_TOUCH_UP   = 5,
 } hal_event_type_t;
 
 /** Semantic navigation & action keycodes normalized across all boards. */
@@ -127,6 +129,21 @@ bool hal_input_poll(hal_input_event_t *out_evt);
  * interactive Diagnostics Keyboard Matrix Tester.
  */
 uint64_t hal_input_get_matrix_state(void);
+
+/** Hardware input capability summary exposed to Python via `hal.input_info()`. */
+typedef struct {
+    bool keyboard;
+    bool touch;
+    bool encoder;
+    bool trackball;
+    uint8_t buttons;
+    bool single_btn;
+} hal_input_caps_t;
+
+/**
+ * @brief Populate normalized hardware input capabilities for the active board.
+ */
+void hal_input_get_caps(hal_input_caps_t *out);
 
 /**
  * @brief Return true if any Boot/Diagnostic override button (e.g. `G0` or `BtnA`) is currently held.

@@ -2,3 +2,6 @@
 	path = micropython
 	url = https://github.com/micropython/micropython.git
 	shallow = true
+[submodule "libs/pylotos-sdk"]
+	path = libs/pylotos-sdk
+	url = https://github.com/PylotOS/pylotos-sdk.git

@@ -2979,6 +2979,10 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
         src = WEBSITE_DIR / asset_js
         if src.is_file():
             shutil.copy2(src, apps_dir / asset_js)
+    sdk_renderer = REPO_ROOT / "libs" / "pylotos-sdk" / "web" / "ui_renderer.js"
+    has_ui_renderer = sdk_renderer.is_file()
+    if has_ui_renderer:
+        shutil.copy2(sdk_renderer, apps_dir / "ui_renderer.js")
 
     board_list = [
         {"board_id": b.board_id, "name": b.name, "chip": b.chip}
@@ -2994,7 +2998,8 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
             f'\n  <script>window.PYLOT_CATALOG_BOARDS = {board_json_safe};</script>'
             '\n  <script defer src="./ota_lan.js"></script>'
             '\n  <script defer src="./fb_stream.js"></script>'
-            '\n  <script defer src="./app_mgr.js"></script>'
+            + ('\n  <script defer src="./ui_renderer.js"></script>' if has_ui_renderer else "")
+            + '\n  <script defer src="./app_mgr.js"></script>'
             '\n  <script defer src="./github_source.js"></script>'
             '\n  <script defer src="./apps_ui.js"></script>'
         ),

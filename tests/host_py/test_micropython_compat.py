@@ -37,11 +37,16 @@ FORBIDDEN_STR_METHODS = frozenset(
 def test_kernel_avoids_cpython_only_str_methods() -> None:
     """Reject CPython-only `str` methods missing or optional in MicroPython ESP32."""
     violations: list[str] = []
-    for py_path in sorted(KERNEL_DIR.rglob("*.py")):
-        tree = ast.parse(py_path.read_text(encoding="utf-8"), str(py_path))
-        rel = py_path.relative_to(REPO_ROOT).as_posix()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in FORBIDDEN_STR_METHODS:
-                    violations.append(f"{rel}:{node.lineno}: .{node.func.attr}()")
-    assert violations == [], f"Unsupported MicroPython str method(s) in kernel/: {violations}"
+    scan_dirs = [KERNEL_DIR]
+    sdk_ui_dir = REPO_ROOT / "libs" / "pylotos-sdk" / "src" / "pylotos" / "ui"
+    if sdk_ui_dir.is_dir():
+        scan_dirs.append(sdk_ui_dir)
+    for base_dir in scan_dirs:
+        for py_path in sorted(base_dir.rglob("*.py")):
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), str(py_path))
+            rel = py_path.relative_to(REPO_ROOT).as_posix()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    if node.func.attr in FORBIDDEN_STR_METHODS:
+                        violations.append(f"{rel}:{node.lineno}: .{node.func.attr}()")
+    assert violations == [], f"Unsupported MicroPython str method(s): {violations}"
