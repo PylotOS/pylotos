@@ -39,9 +39,19 @@ DEFAULTS = {
     "ota_channel": "stable",  # "stable" | "beta" | "dev"
     "lan_ota": True,
     "ota_key": "",
+    "gh_token": "",
+    "git_sync_enabled": False,
+    "git_sync_repo": "",
+    "git_sync_ref": "main",
+    "git_sync_subpath": "",
+    "git_sync_app": "",
+    "git_sync_interval_s": 300,
+    "git_sync_on_boot": True,
+    "git_sync_merge_cfg": True,
+    "git_sync_auto_run": True,
 }
 
-SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key")
+SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key", "gh_token")
 
 
 def _default_hostname():

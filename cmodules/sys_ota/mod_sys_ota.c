@@ -18,6 +18,7 @@
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_crt_bundle.h"
@@ -569,6 +570,179 @@ static mp_obj_t sys_ota_flash_url(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_flash_url_obj, 1, 3, sys_ota_flash_url);
 
+#define PYLOT_HTTP_GET_MAX_LIMIT 262144
+#define PYLOT_HTTP_ETAG_MAX      128
+
+static bool ascii_ieq(const char *a, const char *b) {
+    if (a == NULL || b == NULL) {
+        return false;
+    }
+    while (*a != '\0' && *b != '\0') {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+            return false;
+        }
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+typedef struct {
+    uint8_t *buf;
+    size_t len;
+    size_t cap;
+    size_t max_bytes;
+    bool overflow;
+    bool oom;
+    char etag[PYLOT_HTTP_ETAG_MAX];
+} http_get_ctx_t;
+
+static esp_err_t http_get_event_handler(esp_http_client_event_t *evt) {
+    http_get_ctx_t *ctx = (http_get_ctx_t *)evt->user_data;
+    if (ctx == NULL) {
+        return ESP_OK;
+    }
+    if (evt->event_id == HTTP_EVENT_REDIRECT) {
+        ctx->etag[0] = '\0';
+        ctx->len = 0;
+        return ESP_OK;
+    }
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key != NULL && evt->header_value != NULL) {
+        if (ascii_ieq(evt->header_key, "etag")) {
+            size_t vlen = strlen(evt->header_value);
+            if (vlen >= sizeof(ctx->etag)) {
+                vlen = sizeof(ctx->etag) - 1;
+            }
+            memcpy(ctx->etag, evt->header_value, vlen);
+            ctx->etag[vlen] = '\0';
+        }
+        return ESP_OK;
+    }
+    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
+        int status = esp_http_client_get_status_code(evt->client);
+        if (status >= 300 && status < 400) {
+            return ESP_OK;
+        }
+        size_t chunk_len = (size_t)evt->data_len;
+        if (ctx->len + chunk_len > ctx->max_bytes) {
+            ctx->overflow = true;
+            return ESP_ERR_NO_MEM;
+        }
+        if (ctx->len + chunk_len > ctx->cap) {
+            size_t new_cap = (ctx->cap == 0) ? 2048 : (ctx->cap * 2);
+            while (new_cap < ctx->len + chunk_len) {
+                new_cap *= 2;
+            }
+            if (new_cap > ctx->max_bytes) {
+                new_cap = ctx->max_bytes;
+            }
+            uint8_t *nb = (uint8_t *)realloc(ctx->buf, new_cap);
+            if (nb == NULL) {
+                ctx->oom = true;
+                return ESP_ERR_NO_MEM;
+            }
+            ctx->buf = nb;
+            ctx->cap = new_cap;
+        }
+        memcpy(ctx->buf + ctx->len, evt->data, chunk_len);
+        ctx->len += chunk_len;
+    }
+    return ESP_OK;
+}
+
+/**
+ * @brief Python binding: `sys_ota.http_get(url, headers=None, max_bytes=65536) -> (status, body, etag)`
+ *
+ * Performs a verified-TLS HTTPS GET request using ESP-IDF's `esp_crt_bundle_attach`,
+ * supporting `Authorization` / `If-None-Match` headers and `304 Not Modified` responses.
+ */
+static mp_obj_t sys_ota_http_get(size_t n_args, const mp_obj_t *args) {
+    const char *url = mp_obj_str_get_str(args[0]);
+    if (strncmp(url, "https://", 8) != 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("URL must use https://"));
+    }
+
+    mp_int_t max_bytes = (n_args >= 3 && args[2] != mp_const_none) ? mp_obj_get_int(args[2]) : 65536;
+    if (max_bytes < 1 || max_bytes > PYLOT_HTTP_GET_MAX_LIMIT) {
+        mp_raise_ValueError(MP_ERROR_TEXT("max_bytes out of range (1..262144)"));
+    }
+
+    if (n_args >= 2 && args[1] != mp_const_none && !mp_obj_is_type(args[1], &mp_type_dict)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("headers must be a dict or None"));
+    }
+
+    http_get_ctx_t ctx = {
+        .buf = NULL,
+        .len = 0,
+        .cap = 0,
+        .max_bytes = (size_t)max_bytes,
+        .overflow = false,
+        .oom = false,
+        .etag = { 0 },
+    };
+
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 15000,
+        .buffer_size = 2048,
+        .buffer_size_tx = 2048,
+        .max_redirection_count = 3,
+        .user_agent = "PylotOS-GitSync/1.0",
+        .event_handler = http_get_event_handler,
+        .user_data = &ctx,
+    };
+
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (client == NULL) {
+        mp_raise_OSError(ESP_ERR_NO_MEM);
+    }
+
+    if (n_args >= 2 && args[1] != mp_const_none) {
+        mp_map_t *map = mp_obj_dict_get_map(args[1]);
+        for (size_t i = 0; i < map->alloc; ++i) {
+            if (mp_map_slot_is_filled(map, i)) {
+                const char *hk = mp_obj_str_get_str(map->table[i].key);
+                const char *hv = mp_obj_str_get_str(map->table[i].value);
+                (void)esp_http_client_set_header(client, hk, hv);
+            }
+        }
+    }
+
+    PYLOT_GIL_EXIT();
+    esp_err_t perform_err = esp_http_client_perform(client);
+    PYLOT_GIL_ENTER();
+
+    int status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+
+    if (ctx.overflow) {
+        free(ctx.buf);
+        mp_raise_ValueError(MP_ERROR_TEXT("HTTPS response exceeds max_bytes"));
+    }
+    if (ctx.oom) {
+        free(ctx.buf);
+        mp_raise_OSError(ESP_ERR_NO_MEM);
+    }
+    if (perform_err != ESP_OK) {
+        free(ctx.buf);
+        mp_raise_OSError(perform_err);
+    }
+
+    mp_obj_t body_obj = (ctx.buf != NULL && ctx.len > 0)
+        ? mp_obj_new_bytes(ctx.buf, ctx.len)
+        : mp_const_empty_bytes;
+    free(ctx.buf);
+
+    mp_obj_t items[3] = {
+        MP_OBJ_NEW_SMALL_INT(status),
+        body_obj,
+        mp_obj_new_str(ctx.etag, strlen(ctx.etag)),
+    };
+    return mp_obj_new_tuple(3, items);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_http_get_obj, 1, 3, sys_ota_http_get);
+
 static const mp_rom_map_elem_t sys_ota_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),     MP_ROM_QSTR(MP_QSTR_sys_ota) },
     { MP_ROM_QSTR(MP_QSTR_status),       MP_ROM_PTR(&sys_ota_status_obj) },
@@ -579,6 +753,7 @@ static const mp_rom_map_elem_t sys_ota_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_finish),       MP_ROM_PTR(&sys_ota_finish_obj) },
     { MP_ROM_QSTR(MP_QSTR_abort),        MP_ROM_PTR(&sys_ota_abort_obj) },
     { MP_ROM_QSTR(MP_QSTR_flash_url),    MP_ROM_PTR(&sys_ota_flash_url_obj) },
+    { MP_ROM_QSTR(MP_QSTR_http_get),     MP_ROM_PTR(&sys_ota_http_get_obj) },
 };
 static MP_DEFINE_CONST_DICT(sys_ota_module_globals, sys_ota_module_globals_table);
 

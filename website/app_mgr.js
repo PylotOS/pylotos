@@ -563,6 +563,20 @@
     return postJsonApp(device, "/api/apps/action", payload, otaKey, onState);
   }
 
+  async function getDeviceGitStatus(device) {
+    const hp = deviceHostPort(device);
+    const resp = await apiFetch(hp.base + "/api/apps/git/status", { method: "GET" });
+    return parseJsonOrThrow(resp);
+  }
+
+  function configureDeviceGit(device, settings, otaKey, onState) {
+    return postJsonApp(device, "/api/apps/git/config", settings || {}, otaKey, onState);
+  }
+
+  function triggerDeviceGitSync(device, force, otaKey, onState) {
+    return postJsonApp(device, "/api/apps/git/sync", { force: Boolean(force) }, otaKey, onState);
+  }
+
   async function pullConfigFromDevice(device, appName, otaKey) {
     const clean = validateAppName(appName).name;
     if (!clean) return {};
@@ -668,6 +682,9 @@
     fetchAppState,
     parseActionArgInput,
     invokeAppAction,
+    getDeviceGitStatus,
+    configureDeviceGit,
+    triggerDeviceGitSync,
     pullConfigFromDevice,
     deployAppToDevice,
   };

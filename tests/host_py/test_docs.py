@@ -18,6 +18,7 @@ def test_wiki_core_pages_exist() -> None:
         "Supported-Boards.md",
         "Tutorial-First-Flash-Cardputer-ADV.md",
         "Tutorial-First-Flash-Core2.md",
+        "Tutorial-LAN-App-and-Config-Manager.md",
         "Tutorial-Architecture-C-and-Python.md",
         "Tutorial-GitHub-PR-Workflow.md",
         "Porting-a-New-Board.md",

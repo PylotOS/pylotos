@@ -2758,7 +2758,7 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
 
 <main class="container">
   <section class="page-head">
-    <span class="eyebrow">Phase 6.3 &middot; Wireless Fleet /apps Studio (:8266)</span>
+    <span class="eyebrow">Phase 6.4 &middot; Wireless Fleet /apps Studio (:8266)</span>
     <h1>LAN Fleet App &amp; Config Manager</h1>
     <p>
       Deploy shared MicroPython code from Local IDE Folders or GitHub (public &amp; private PAT repos) with per-device JSON configs (<code>{{{{hostname}}}}</code>, <code>{{{{ip}}}}</code>), ETag auto-watch, color-coded multi-board logs, and interactive <code>TELEMETRY</code>/<code>ACTIONS</code> Dev Hooks.
@@ -2996,6 +2996,38 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
           </div>
           <div id="gh-watch-status" style="font-size:0.78rem;color:var(--pylot-muted);">
             Connect a repo branch above to auto-deploy new commits with 0-quota ETag <code>304</code> polling.
+          </div>
+        </div>
+
+        <div class="override-row" id="dev-git-panel" style="margin-top:12px;margin-bottom:0;">
+          <div class="override-head" style="margin-bottom:6px;">
+            <strong style="font-size:0.84rem;color:var(--pylot-gold-hi);">&#128274; Autonomous Device Git Auto-Pull (ESP32 On-Device)</strong>
+            <span class="apps-badge" id="dev-git-status-lbl">Not synced</span>
+          </div>
+          <div style="font-size:0.78rem;color:var(--pylot-muted);margin-bottom:8px;">
+            Let the ESP32 pull updates directly from GitHub over TLS (with write-only NVS <code>gh_token</code> &amp; 5s <code>.bak</code> crash rollback).
+          </div>
+          <div class="studio-deploy-opts" style="margin-bottom:10px;">
+            <label><input type="checkbox" id="dev-git-enabled"> Enable Auto-Pull</label>
+            <label><input type="checkbox" id="dev-git-boot" checked> Pull on Boot</label>
+            <label><input type="checkbox" id="dev-git-merge" checked> Merge Repo Config</label>
+            <label><input type="checkbox" id="dev-git-autorun" checked> Auto-Run + 5s Rollback</label>
+            <label>Interval
+              <select id="dev-git-interval" class="lcd-scale-select">
+                <option value="0">Boot Only</option>
+                <option value="60">1 min</option>
+                <option value="300" selected>5 min</option>
+                <option value="900">15 min</option>
+                <option value="3600">1 hour</option>
+              </select>
+            </label>
+            <label><input type="checkbox" id="dev-git-send-pat"> Store PAT in Device NVS (Write-Only)</label>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-gold btn-sm" id="dev-git-save-btn">Save Policy to Selected</button>
+            <button type="button" class="btn btn-primary btn-sm" id="dev-git-sync-btn">Pull Now on Selected</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dev-git-status-btn">Read Inspected</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="dev-git-clear-pat">Clear Device Token</button>
           </div>
         </div>
       </div>

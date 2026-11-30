@@ -29,6 +29,7 @@ import hal
 
 from pylot import app_store
 from pylot.config import cfg
+from pylot.git_sync import git_sync
 from pylot.ota import constant_time_eq, ota_mgr, random_hex, sha256_hex
 from pylot.ui import theme
 
@@ -823,6 +824,26 @@ class LanOtaServer:
                 await self._send_json(writer, 500, {"error": str(exc)})
             return
 
+        if path == "/api/apps/git/config":
+            try:
+                updated = git_sync.configure(body, save=True)
+                await self._send_json(writer, 200, git_sync.status() if updated is not None else {})
+            except ValueError as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+            return
+
+        if path == "/api/apps/git/sync":
+            try:
+                res = await git_sync.sync_async(force=bool(body.get("force", False)), shell=self.shell)
+                await self._send_json(writer, 200, res)
+            except ValueError as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+            except RuntimeError as exc:
+                await self._send_json(writer, 409, {"error": str(exc)})
+            except Exception as exc:
+                await self._send_json(writer, 500, {"error": str(exc)})
+            return
+
         try:
             app_name = app_store.normalize_app_name(body.get("app", ""))
         except ValueError as exc:
@@ -973,6 +994,10 @@ class LanOtaServer:
                 await self._send_json(writer, 200, st)
                 return
 
+            if method == "GET" and path == "/api/apps/git/status":
+                await self._send_json(writer, 200, git_sync.status())
+                return
+
             if method == "POST" and path == "/api/apps/upload":
                 await self._handle_apps_upload(reader, writer, query_str, headers)
                 return
@@ -1008,6 +1033,8 @@ class LanOtaServer:
                 "/api/apps/autostart",
                 "/api/apps/delete",
                 "/api/apps/action",
+                "/api/apps/git/config",
+                "/api/apps/git/sync",
             ):
                 clen = int(headers.get("content-length", "0") or 0)
                 if clen > 32768:
