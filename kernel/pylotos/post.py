@@ -31,6 +31,8 @@ I2C_CHIP_NAMES = {
     0x5D: "GT911-Touch",
     0x68: "BMI270/MPU6886",
     0x69: "BMI270-IMU",
+    0x6A: "QMI8658-IMU",
+    0x6B: "QMI8658-IMU",
     0x75: "IP5306-Power",
 }
 
@@ -132,6 +134,13 @@ def run_checks(trigger_wifi=True):
 
     # 5. Shared I2C Bus Scan vs Expected Chips
     addrs = hal.i2c_scan(0) if hasattr(hal, "i2c_scan") else []
+    if trigger_wifi and 0x51 in addrs:
+        try:
+            from pylotos import rtc
+
+            rtc.sync_from_hw_rtc()
+        except Exception:
+            pass
     expected = EXPECTED_I2C.get(board_id, ())
     missing = [a for a in expected if a not in addrs]
     # Note: BMI270 may appear at 0x69 instead of 0x68 on some batches

@@ -200,6 +200,7 @@ CATEGORIES = (
         "fields": (
             {"key": "__i2c_scan__", "label": "Scan I2C Bus 0", "kind": "action", "action": "i2c_scan"},
             {"key": "__i2c_recover__", "label": "Recover I2C Bus 0", "kind": "action", "action": "i2c_recover"},
+            {"key": "__imu_read__", "label": "Read 6-Axis IMU", "kind": "action", "action": "imu_read"},
             {"key": "__locate__", "label": "Identify / Locate", "kind": "action", "action": "locate"},
             {"key": "__reboot__", "label": "Reboot Device", "kind": "action", "action": "reboot", "confirm": True},
             {"key": "__power_off__", "label": "Power Off Device", "kind": "action", "action": "power_off", "confirm": True},
@@ -518,8 +519,32 @@ class AdminController:
             return {"ok": bool(started), "wifi": wifi.status()}
 
         if act == "ntp_sync":
+            from pylotos import rtc
+
             ok = wifi.sync_ntp(force=True)
-            return {"ok": bool(ok), "ntp_server": cfg.get("ntp_server", "pool.ntp.org")}
+            st = rtc.status()
+            return {
+                "ok": bool(ok),
+                "ntp_server": cfg.get("ntp_server", "pool.ntp.org"),
+                "clock": st,
+                "message": "Synced: " + st["local"] if ok else "NTP sync failed",
+            }
+
+        if act == "imu_read":
+            from pylotos import sensors
+
+            dev = sensors.imu(0)
+            if dev is None:
+                return {"ok": False, "error": "No onboard IMU detected on I2C0"}
+            sample = dev.read()
+            ax, ay, az = sample["accel"]
+            return {
+                "ok": True,
+                "imu": sample,
+                "message": "{} X={:+.2f}g Y={:+.2f}g Z={:+.2f}g".format(
+                    sample["chip"], ax, ay, az
+                ),
+            }
 
         if act == "locate":
             if self.shell is not None and hasattr(self.shell, "show_identify"):

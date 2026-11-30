@@ -53,6 +53,8 @@ PylotOS USB TTY Commands:
   selftest                   Run full 7-stage hardware POST self-test
   splash                     Replay the C boot logo & live POST on LCD
   i2c [0|1|grove|info|recover]  Scan/inspect/recover shared I2C buses
+  imu [json]                 Read onboard 6-axis IMU (BMI270 / MPU6886 / QMI8658)
+  time [status|json|sync]    Show local/UTC clock & BM8563 RTC or sync via NTP
   screenshot                 Capture current LCD frame over USB (RLE-565)
   stream [on | off | status] Toggle live real-time USB display mirroring
   key <up|down|left|right|enter|esc|home>  Send remote navigation key to UI
@@ -693,6 +695,59 @@ def execute_command(line, shell=None):
         if hasattr(hal, "beep"):
             hal.beep(hz, 60, 45)
         return ("Beep {} Hz".format(hz), None)
+
+    if cmd == "imu":
+        from pylotos import sensors
+
+        dev = sensors.imu(0)
+        if dev is None:
+            return ("No onboard IMU detected on I2C0.", None)
+        try:
+            sample = dev.read()
+        except Exception as exc:
+            return ("IMU read error: {}".format(exc), None)
+        if len(parts) > 1 and parts[1].lower() == "json":
+            return (json.dumps(sample), None)
+        ax, ay, az = sample["accel"]
+        gx, gy, gz = sample["gyro"]
+        t_str = "{:.1f} C".format(sample["temp_c"]) if sample.get("temp_c") is not None else "n/a"
+        lines = [
+            "IMU:    {} @ {}".format(sample["chip"], sample["addr"]),
+            "Accel:  X={:+.3f}g  Y={:+.3f}g  Z={:+.3f}g".format(ax, ay, az),
+            "Gyro:   X={:+.1f}dps  Y={:+.1f}dps  Z={:+.1f}dps".format(gx, gy, gz),
+            "Temp:   {}".format(t_str),
+        ]
+        return ("\n".join(lines), None)
+
+    if cmd in ("time", "rtc", "date"):
+        from pylotos import rtc
+
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "sync":
+            ok = wifi.sync_ntp(force=True)
+            st = rtc.status()
+            if not ok:
+                return ("NTP sync failed (check Wi-Fi). Current: {}".format(st["local"]), None)
+            hw_note = " + saved to BM8563" if st["hw_rtc"].get("present") else ""
+            return ("NTP synced{}: {}".format(hw_note, st["local"]), None)
+        st = rtc.status()
+        if sub == "json":
+            return (json.dumps(st), None)
+        hw = st["hw_rtc"]
+        if hw.get("present"):
+            hw_str = "{} ({}{})".format(
+                hw["chip"],
+                hw.get("utc", "?"),
+                " VL_LOW" if hw.get("vl_low") else "",
+            )
+        else:
+            hw_str = "none (system RTC only)"
+        lines = [
+            "Local:   {}".format(st["local"]),
+            "UTC:     {}  (TZ={})".format(st["utc"], st["tz"]),
+            "HW RTC:  {}".format(hw_str),
+        ]
+        return ("\n".join(lines), None)
 
     return ("Unknown command '{}'. Type 'help' or 'repl'.".format(cmd), None)
 
