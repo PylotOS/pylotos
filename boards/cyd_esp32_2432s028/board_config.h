@@ -25,6 +25,9 @@
 
 #define CYD_SD_HOST          (2)  /* SPI3_HOST (VSPI) */
 #define CYD_SD_CS_GPIO       (5)
+#define CYD_SD_SCLK_GPIO     (18)
+#define CYD_SD_MOSI_GPIO     (23)
+#define CYD_SD_MISO_GPIO     (19)
 
 #define CYD_I2C0_SDA_GPIO    (27)
 #define CYD_I2C0_SCL_GPIO    (22)

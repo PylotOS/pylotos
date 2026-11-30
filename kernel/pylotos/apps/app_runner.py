@@ -12,7 +12,7 @@ import time
 
 import hal
 
-from pylotos import app_config, app_store
+from pylotos import app_config, app_store, storage
 from pylotos.config import cfg
 from pylotos.ui import theme
 from pylotos.ui.widgets import MenuList, draw_footer, draw_status_bar
@@ -129,7 +129,14 @@ class AppRunnerScreen:
             badge = " ".join(tags) if tags else "Run"
             entry_abs = app_store.resolve_apps_path(item["entry"])[1]
             rows.append((item["name"], badge, entry_abs))
-        if not apps:
+        try:
+            sd_apps = storage.list_sd_apps(active_app=self.active_app)
+        except Exception:
+            sd_apps = []
+        for sitem in sd_apps:
+            badge = "RUN SD" if sitem["running"] else "SD"
+            rows.append((sitem["name"], badge, sitem["entry"]))
+        if not apps and not sd_apps:
             rows.append(("(Drop .py in /apps)", "", "__back__"))
         self.menu.set_items(rows)
 
@@ -202,9 +209,44 @@ class AppRunnerScreen:
         self.heap_delta_kb = self.heap_after_kb - self.heap_before_kb
         self._cleanup_after_app()
 
+    def _derive_app_name(self, path):
+        raw = str(path or "").replace("\\", "/")
+        try:
+            return app_store.app_name_from_path(raw)
+        except Exception:
+            parts = [p for p in raw.split("/") if p]
+            if not parts:
+                return "app"
+            last = parts[-1]
+            if last == "main.py" and len(parts) >= 2:
+                return parts[-2]
+            return last[:-3] if last.endswith(".py") else last
+
+    def _resolve_target(self, name_or_path):
+        raw = str(name_or_path or "").strip()
+        if raw.startswith("sd:"):
+            target = raw[3:].strip()
+            for item in storage.list_sd_apps():
+                if item["name"] == target or item["entry"] == target:
+                    return (item["name"], item["entry"])
+            raise OSError("SD app not found: " + target)
+        sd_prefix = storage.SD_MOUNT_POINT.rstrip("/") + "/apps/"
+        if raw.startswith(sd_prefix) and app_store._exists(raw):
+            return (self._derive_app_name(raw), raw)
+        try:
+            app_name, _entry_rel, entry_abs, _is_pkg = app_store.app_entry_info(raw)
+            if app_store._exists(entry_abs):
+                return (app_name, entry_abs)
+        except ValueError:
+            pass
+        for item in storage.list_sd_apps():
+            if item["name"] == raw or item["entry"] == raw:
+                return (item["name"], item["entry"])
+        raise OSError("App not found: " + raw)
+
     def _exec_script(self, path, cv, rollback_guard_ms=0):
         gc.collect()
-        app_name = app_store.app_name_from_path(path)
+        app_name = self._derive_app_name(path)
         self.error_msg = ""
         self.last_error = ""
         self.active_app = app_name
@@ -245,7 +287,7 @@ class AppRunnerScreen:
 
     async def _exec_script_async(self, path, cv, rollback_guard_ms=0):
         gc.collect()
-        app_name = app_store.app_name_from_path(path)
+        app_name = self._derive_app_name(path)
         self.error_msg = ""
         self.last_error = ""
         self.active_app = app_name
@@ -307,9 +349,7 @@ class AppRunnerScreen:
 
     async def start_app_async(self, name_or_path, cv=None, rollback_guard_ms=0):
         """Stop any running app, then start `name_or_path` asynchronously."""
-        app_name, _entry_rel, entry_abs, _is_pkg = app_store.app_entry_info(name_or_path)
-        if not app_store._exists(entry_abs):
-            raise OSError("App not found: " + app_name)
+        app_name, entry_abs = self._resolve_target(name_or_path)
         if self.shell.app_running or self._app_task is not None:
             await self.stop_app()
         target_cv = cv if cv is not None else self.shell.cv
@@ -322,9 +362,7 @@ class AppRunnerScreen:
 
     def start_app(self, name_or_path, cv=None, rollback_guard_ms=0):
         """Synchronously schedule app startup when the async loop is running."""
-        app_name, _entry_rel, entry_abs, _is_pkg = app_store.app_entry_info(name_or_path)
-        if not app_store._exists(entry_abs):
-            raise OSError("App not found: " + app_name)
+        app_name, entry_abs = self._resolve_target(name_or_path)
         target_cv = cv if cv is not None else self.shell.cv
         self.shell.app_running = True
         self.active_app = app_name

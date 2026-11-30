@@ -149,6 +149,8 @@ def _is_readonly_tty_cmd(cmdline):
         return True
     if cmd in ("time", "rtc", "date"):
         return len(parts) == 1 or parts[1].lower() in ("status", "json")
+    if cmd == "sd":
+        return len(parts) == 1 or parts[1].lower() in ("status", "json", "ls")
     if cmd == "i2c":
         return len(parts) == 1 or parts[1].lower() in ("0", "1", "grove", "info", "json")
     if cmd == "wifi":

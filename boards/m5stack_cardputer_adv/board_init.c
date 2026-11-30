@@ -31,6 +31,9 @@ static hal_board_desc_t s_desc = {
     .grove_scl_gpio = CARDPUTER_ADV_GROVE_SCL_GPIO,
     .sd_spi_host = CARDPUTER_ADV_SD_HOST,
     .sd_cs_gpio = CARDPUTER_ADV_SD_CS_GPIO,
+    .sd_sck_gpio = CARDPUTER_ADV_SD_SCLK_GPIO,
+    .sd_mosi_gpio = CARDPUTER_ADV_SD_MOSI_GPIO,
+    .sd_miso_gpio = CARDPUTER_ADV_SD_MISO_GPIO,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {

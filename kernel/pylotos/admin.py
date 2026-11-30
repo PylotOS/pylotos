@@ -191,6 +191,8 @@ CATEGORIES = (
             {"key": "git_sync_on_boot", "label": "Git Sync On Boot", "kind": "bool"},
             {"key": "git_sync_auto_run", "label": "Auto-Run Synced App", "kind": "bool"},
             {"key": "__git_sync__", "label": "Sync Git Repo Now", "kind": "action", "action": "git_sync"},
+            {"key": "__sd_mount__", "label": "Mount microSD (/sd)", "kind": "action", "action": "sd_mount"},
+            {"key": "__sd_umount__", "label": "Unmount microSD (/sd)", "kind": "action", "action": "sd_umount"},
         ),
     },
     {
@@ -640,6 +642,31 @@ class AdminController:
         if act == "git_sync":
             res = git_sync.sync_now(force=bool(params.get("force", True)), shell=self.shell)
             return {"ok": True, "git_sync": res}
+
+        if act == "sd_mount":
+            from pylotos import storage
+
+            try:
+                st = storage.mount_sd()
+                apps_scr = self.shell._screens.get("apps") if self.shell is not None else None
+                if apps_scr is not None:
+                    apps_scr.refresh()
+                return {
+                    "ok": True,
+                    "sd": st,
+                    "message": "Mounted /sd ({} MB, {} KB free)".format(st["size_mb"], st["free_kb"]),
+                }
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if act == "sd_umount":
+            from pylotos import storage
+
+            storage.umount_sd()
+            apps_scr = self.shell._screens.get("apps") if self.shell is not None else None
+            if apps_scr is not None:
+                apps_scr.refresh()
+            return {"ok": True, "sd": storage.status(), "message": "Unmounted /sd"}
 
         if act == "export_config":
             return {"ok": True, "config": cfg.public_dict()}

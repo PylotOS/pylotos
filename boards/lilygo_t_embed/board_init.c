@@ -30,6 +30,9 @@ static hal_board_desc_t s_desc = {
     .grove_scl_gpio = TEMBED_I2C0_SCL_GPIO,
     .sd_spi_host = TEMBED_SD_HOST,
     .sd_cs_gpio = TEMBED_SD_CS_GPIO,
+    .sd_sck_gpio = TEMBED_SD_SCLK_GPIO,
+    .sd_mosi_gpio = TEMBED_SD_MOSI_GPIO,
+    .sd_miso_gpio = TEMBED_SD_MISO_GPIO,
 };
 
 static const hal_power_cfg_t s_pwr_cfg = {
