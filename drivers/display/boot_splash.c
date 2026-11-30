@@ -252,7 +252,20 @@ void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_lab
             s_strip[i] = COL_BG;
         }
 
-        if (landscape_wide) {
+        if (h <= 72) {
+            /* Compact monochrome OLED layout (`128x64` Heltec V3 & `72x40` C3 OLED) */
+            if (w >= 110) {
+                draw_mascot_2b2(w, y0, 24, 22, 13);
+                draw_text_region(w, 0, y0, 48, 8, "PYLOTOS", 1, COL_WHITE, w - 2);
+                draw_text_region(w, 0, y0, 48, 20, board_label ? board_label : "OLED", 1, COL_CYAN,
+                                 w - 2);
+                draw_rect_region(w, 0, y0, 2, 39, w - 4, 1, COL_WHITE);
+            } else {
+                draw_text_region(w, 0, y0, 4, 3, "PYLOTOS", 1, COL_WHITE, w - 2);
+                draw_text_region(w, 0, y0, 4, 13, board_label ? board_label : "C3", 1, COL_CYAN,
+                                 w - 2);
+            }
+        } else if (landscape_wide) {
             /* Clean non-overlapping split: mascot x=5..105 (cx=55, sz=27), text x=118..234 */
             draw_mascot_2b2(w, y0, 55, h / 2 + 6, 27);
             draw_text_region(w, 0, y0, 118, 16, "PYLOT", 2, COL_WHITE, w - 4);
@@ -301,11 +314,11 @@ void hal_boot_splash_progress(const hal_display_ops_t *disp, const char *step_la
     int h = disp->height;
     bool landscape_wide = (w >= 220 && h <= 160);
 
-    int rx = landscape_wide ? 118 : 8;
-    int ry = landscape_wide ? 70 : (h >= 180 ? (h - 48) : (h - 30));
-    int rw = landscape_wide ? (w - 124) : (w - 16);
-    int rh = h - ry - 4;
-    if (rw <= 16 || rh <= 16 || rw > MAX_W) {
+    int rx = landscape_wide ? 118 : (h <= 72 ? 2 : 8);
+    int ry = landscape_wide ? 70 : (h >= 180 ? (h - 48) : (h <= 72 ? (h - 19) : (h - 30)));
+    int rw = landscape_wide ? (w - 124) : (h <= 72 ? (w - 4) : (w - 16));
+    int rh = h - ry - (h <= 72 ? 1 : 4);
+    if (rw <= 16 || rh <= 12 || rw > MAX_W) {
         return;
     }
 
