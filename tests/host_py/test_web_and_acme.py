@@ -143,9 +143,8 @@ def test_c_dual_core_and_sdkconfig_invariants() -> None:
     sdk = (REPO_ROOT / "boards" / "common" / "sdkconfig.common").read_text(encoding="utf-8")
     for flag in (
         "CONFIG_ESP_HTTPS_SERVER_ENABLE=y",
-        "CONFIG_MBEDTLS_SSL_SRV_C=y",
-        "CONFIG_MBEDTLS_X509_CSR_WRITE_C=y",
-        "CONFIG_MBEDTLS_X509_CRT_WRITE_C=y",
+        "CONFIG_MBEDTLS_TLS_SERVER_AND_CLIENT=y",
+        "CONFIG_MBEDTLS_PEM_WRITE_C=y",
     ):
         assert flag in sdk
 
