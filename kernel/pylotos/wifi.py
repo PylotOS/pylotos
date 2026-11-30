@@ -415,6 +415,12 @@ class WifiManager:
                 ntptime.host = srv
             ntptime.settime()
             self._ntp_synced = True
+            try:
+                from pylotos import rtc
+
+                rtc.sync_to_hw_rtc()
+            except Exception:
+                pass
             return True
         except Exception:
             return False

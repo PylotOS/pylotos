@@ -145,8 +145,10 @@ def _is_readonly_tty_cmd(cmdline):
     if not parts:
         return True
     cmd = parts[0].lower()
-    if cmd in ("help", "?", "status", "mem", "info", "selftest", "post", "config", "beep", "splash"):
+    if cmd in ("help", "?", "status", "mem", "info", "selftest", "post", "config", "beep", "splash", "imu"):
         return True
+    if cmd in ("time", "rtc", "date"):
+        return len(parts) == 1 or parts[1].lower() in ("status", "json")
     if cmd == "i2c":
         return len(parts) == 1 or parts[1].lower() in ("0", "1", "grove", "info", "json")
     if cmd == "wifi":

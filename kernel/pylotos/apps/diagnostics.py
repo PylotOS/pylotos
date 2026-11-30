@@ -31,6 +31,7 @@ class DiagnosticsScreen:
                 ("Input / Key Matrix", "Live", "input"),
                 ("Display Color Bars", "RGB", "display"),
                 ("I2C Bus Scanner", "Scan", "i2c"),
+                ("6-Axis IMU Sensor", "Live", "imu"),
                 ("Battery & Memory", "Live", "power"),
                 ("Speaker Tone Test", "Beep", "audio"),
             ],
@@ -40,7 +41,7 @@ class DiagnosticsScreen:
     @property
     def needs_live_refresh(self):
         """Return True when active sub-tool displays real-time hardware state."""
-        return self.mode in ("input", "power")
+        return self.mode in ("input", "power", "imu")
 
     def _play_chime(self):
         if hasattr(hal, "beep"):
@@ -116,6 +117,8 @@ class DiagnosticsScreen:
             self._draw_display_tester(cv)
         elif self.mode == "i2c":
             self._draw_i2c_scanner(cv)
+        elif self.mode == "imu":
+            self._draw_imu_monitor(cv)
         elif self.mode == "power":
             self._draw_power_monitor(cv)
 
@@ -286,3 +289,57 @@ class DiagnosticsScreen:
             cv.text(k, 6, y, theme.MUTED)
             cv.text(v, 78, y, theme.CYAN, max_chars=max(4, (cv.width - 82) // 8))
             y += 13
+
+    def _draw_imu_monitor(self, cv):
+        from pylotos import sensors
+
+        cv.fill(theme.BG_MIDNIGHT)
+        dev = sensors.imu(0)
+        if dev is None:
+            draw_status_bar(cv, "6-Axis IMU")
+            draw_footer(cv, "Any key:Back")
+            cv.text_center("No onboard IMU on I2C0", cv.height // 2 - 4, theme.MUTED)
+            return
+        try:
+            sample = dev.read()
+        except Exception as exc:
+            draw_status_bar(cv, "IMU Error")
+            draw_footer(cv, "Any key:Back")
+            cv.text(str(exc), 6, 24, theme.RED, max_chars=max(6, (cv.width - 12) // 8))
+            return
+
+        t_lbl = " {:.1f}C".format(sample["temp_c"]) if sample.get("temp_c") is not None else ""
+        draw_status_bar(cv, "{} {}{}".format(sample["chip"], sample["addr"], t_lbl))
+        draw_footer(cv, "Any key:Back")
+
+        ax, ay, az = sample["accel"]
+        gx, gy, gz = sample["gyro"]
+        max_c = max(8, (cv.width - 12) // 8)
+        cv.text("Acc(g):", 6, 20, theme.MUTED, max_c)
+        cv.text(
+            "X:{:+.2f} Y:{:+.2f} Z:{:+.2f}".format(ax, ay, az),
+            6,
+            32,
+            theme.CYAN,
+            max_c,
+        )
+        if cv.height >= 64:
+            cv.text("Gyro(dps):", 6, 48, theme.MUTED, max_c)
+            cv.text(
+                "X:{:+.0f} Y:{:+.0f} Z:{:+.0f}".format(gx, gy, gz),
+                6,
+                60,
+                theme.GOLD_HI,
+                max_c,
+            )
+        if cv.height >= 120 and cv.width >= 160:
+            # Visual tilt bubble target on the lower/right area
+            r = 18
+            cx = cv.width - r - 10
+            cy = min(cv.height - r - 18, 92)
+            cv.rect(cx - r, cy - r, r * 2, r * 2, theme.BORDER_SLATE)
+            cv.hline(cx - r, cy, r * 2, theme.BG_SURFACE)
+            cv.vline(cx, cy - r, r * 2, theme.BG_SURFACE)
+            bx = cx + max(-r + 3, min(r - 3, int(ax * r)))
+            by = cy - max(-r + 3, min(r - 3, int(ay * r)))
+            cv.fill_rect(bx - 2, by - 2, 5, 5, theme.GREEN)
