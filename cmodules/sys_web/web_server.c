@@ -6,7 +6,7 @@
  * - Serves the pre-gzipped responsive PylotOS 2B-2 SPA directly from Flash `rodata`.
  * - Answers `GET /api/ui/state?since=<rev>` directly from a mutex-protected C cache (`< 0.5 ms`).
  * - Queues browser widget interactions (`POST /api/ui/event`) to Core 1 via FreeRTOS queue.
- * - Responds to Let's Encrypt `HTTP-01` challenges at `/.well-known/acme-challenge/*`.
+ * - Responds to Let's Encrypt `HTTP-01` challenges at `/.well-known/acme-challenge/<token>`.
  * - Persists ECDSA P-256 certs/keys in NVS (`pylotos_tls`) and supports zero-reboot TLS hot-reload.
  */
 
@@ -154,9 +154,9 @@ static esp_err_t h_redirect_https(httpd_req_t *req) {
     }
     char loc[256];
     if (s_cfg.https_port == 443) {
-        snprintf(loc, sizeof(loc), "https://%s%s", host, req->uri);
+        snprintf(loc, sizeof(loc), "https://%.100s%.120s", host, req->uri);
     } else {
-        snprintf(loc, sizeof(loc), "https://%s:%u%s", host, (unsigned)s_cfg.https_port, req->uri);
+        snprintf(loc, sizeof(loc), "https://%.100s:%u%.110s", host, (unsigned)s_cfg.https_port, req->uri);
     }
     httpd_resp_set_status(req, "301 Moved Permanently");
     httpd_resp_set_hdr(req, "Location", loc);
@@ -554,7 +554,7 @@ esp_err_t sys_web_generate_self_signed(const char *common_name) {
     }
 
     char subj[160];
-    snprintf(subj, sizeof(subj), "CN=%s,O=PylotOS", cn);
+    snprintf(subj, sizeof(subj), "CN=%.128s,O=PylotOS", cn);
     mbedtls_x509write_crt_set_version(&crt, MBEDTLS_X509_CRT_VERSION_3);
     mbedtls_x509write_crt_set_md_alg(&crt, MBEDTLS_MD_SHA256);
     mbedtls_x509write_crt_set_subject_key(&crt, &pk);
