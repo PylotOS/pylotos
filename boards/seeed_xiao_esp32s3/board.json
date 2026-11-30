@@ -1,0 +1,13 @@
+{
+  "board_id": "seeed_xiao_esp32s3",
+  "board_name": "Seeed Studio XIAO ESP32S3",
+  "vendor": "Seeed Studio",
+  "category": "compact",
+  "chip": "esp32s3",
+  "flash_mb": 8,
+  "psram_mb": 8,
+  "partition_table": "partitions/partitions_8MiB_ota.csv",
+  "min_kernel_version": "0.1.0",
+  "flash_offset": "0x0",
+  "boot_hint": "Hold the B (Boot / GPIO0) button while plugging in USB-C (or tapping R Reset), wait 1 second, then release B to enter ESP32-S3 ROM download mode."
+}

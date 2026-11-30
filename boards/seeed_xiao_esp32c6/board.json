@@ -1,0 +1,13 @@
+{
+  "board_id": "seeed_xiao_esp32c6",
+  "board_name": "Seeed Studio XIAO ESP32C6",
+  "vendor": "Seeed Studio",
+  "category": "compact",
+  "chip": "esp32c6",
+  "flash_mb": 4,
+  "psram_mb": 0,
+  "partition_table": "partitions/partitions_4MiB_ota.csv",
+  "min_kernel_version": "0.1.0",
+  "flash_offset": "0x0",
+  "boot_hint": "Hold the BOOT (GPIO9) button while plugging in USB-C (or tapping RESET), wait 1 second, then release BOOT to enter ESP32-C6 ROM download mode."
+}

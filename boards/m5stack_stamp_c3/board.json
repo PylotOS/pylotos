@@ -1,0 +1,13 @@
+{
+  "board_id": "m5stack_stamp_c3",
+  "board_name": "M5Stack Stamp C3 / C3U",
+  "vendor": "M5Stack",
+  "category": "headless",
+  "chip": "esp32c3",
+  "flash_mb": 4,
+  "psram_mb": 0,
+  "partition_table": "partitions/partitions_4MiB_ota.csv",
+  "min_kernel_version": "0.1.0",
+  "flash_offset": "0x0",
+  "boot_hint": "On Stamp-C3U, hold the central G9 button while plugging in USB-C to enter ESP32-C3 download mode; Stamp-C3 with CH9102 USB-UART enters download mode automatically."
+}
