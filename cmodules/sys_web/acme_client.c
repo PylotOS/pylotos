@@ -16,12 +16,13 @@
 #include <strings.h>
 #include <time.h>
 
-#include "esp_crt_bundle.h"
-#include "esp_http_client.h"
-#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
