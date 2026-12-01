@@ -470,7 +470,7 @@ def parse_sidebar(sidebar_path: Path, known_wiki_slugs: set[str]) -> list[tuple[
             label, target = link_match.group(1), link_match.group(2).strip()
             if any(
                 skip in target
-                for skip in ("pylotos.github.io/pylotos", "pylotos.org", "BRAND.md")
+                for skip in ("pylotos.github.io/pylotos", "://pylotos.org", "BRAND.md")
             ):
                 continue
             external = target.startswith(("http://", "https://"))
@@ -522,6 +522,7 @@ def render_navbar(root_prefix: str, active_nav: str) -> str:
       <a href="{root_prefix}flash/index.html"{flash_cls}>Web Flasher</a>
       <a href="{root_prefix}apps/index.html"{apps_cls}>App Manager</a>
       <a href="{root_prefix}docs/Home.html"{docs_cls}>Docs &amp; Tutorials</a>
+      <a href="https://sdk.pylotos.org/" target="_blank" rel="noopener noreferrer">SDK Docs</a>
       <a class="btn btn-secondary btn-sm" href="https://github.com/PylotOS/pylotos" target="_blank" rel="noopener noreferrer">GitHub</a>
     </nav>
   </div>
@@ -534,11 +535,12 @@ def render_footer(root_prefix: str) -> str:
   <div class="container">
     <div class="footer-inner">
       <div>
-        <strong>PylotOS</strong> &mdash; Open-source ESP32 MicroPython OS &amp; Dual-OTA Kernel (MIT License).
+        <strong>PylotOS</strong> &mdash; Open-source ESP32 MicroPython OS &amp; Asymmetric Recovery-OTA Kernel (MIT License).
       </div>
       <div class="nav-links">
         <a href="{root_prefix}flash/index.html">Web Flasher</a>
         <a href="{root_prefix}apps/index.html">App Manager</a>
+        <a href="https://sdk.pylotos.org/" target="_blank" rel="noopener noreferrer">Developer SDK (sdk.pylotos.org)</a>
         <a href="{root_prefix}docs/Getting-Started.html">Getting Started</a>
         <a href="{root_prefix}docs/Supported-Boards.html">Supported Boards</a>
         <a href="{root_prefix}docs/Porting-a-New-Board.html">Port a Board</a>
@@ -608,15 +610,15 @@ def build_landing_page(boards: list[BoardRecord]) -> str:
     <div class="hero-grid-bg"></div>
     <div class="container hero-inner">
       <div>
-        <span class="eyebrow">Open-Source · MIT License · ESP-IDF v5.5.2 + MicroPython v1.29</span>
+        <span class="eyebrow">Open-Source · MIT License · ESP-IDF v5.5.6 + MicroPython v1.29</span>
         <h1>Fly <span class="accent-cyan">MicroPython</span> on ESP32 with a <span class="accent-gold">Pure-C Kernel</span>.</h1>
         <p class="hero-subtitle">
-          <strong>PylotOS</strong> separates time-critical hardware drivers and anti-brick Dual-OTA firmware updates into a reusable pure-C HAL while giving you an effortless Python runtime across <strong>{len(boards)} M5Stack &amp; ESP32 boards</strong>.
+          <strong>PylotOS</strong> separates time-critical hardware &amp; wireless drivers and anti-brick Asymmetric Recovery-OTA updates into a reusable pure-C HAL while giving you an effortless Python runtime across <strong>{len(boards)} M5Stack &amp; ESP32 boards</strong>.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="./flash/index.html">&#9889; Web Flasher &rarr;</a>
           <a class="btn btn-gold" href="./apps/index.html">&#9881; App Manager</a>
-          <a class="btn btn-secondary" href="./docs/Tutorial-First-Flash-Cardputer-ADV.html">Cardputer ADV Guide</a>
+          <a class="btn btn-secondary" href="https://sdk.pylotos.org/" target="_blank" rel="noopener noreferrer">&#128218; SDK Docs (sdk.pylotos.org)</a>
           <a class="btn btn-secondary" href="./docs/Getting-Started.html">Get Started</a>
         </div>
         <div class="hero-stats">

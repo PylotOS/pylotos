@@ -7,17 +7,19 @@ This tutorial explains how **PylotOS** combines deterministic **pure-C hardware 
 ## 1. The Four Layers
 
 ```text
-Layer 3: Python Runtime     -> kernel/pylotos/ (frozen ROM OS, POST, UI, Settings, TTY) + /vfs/apps/
-Layer 2: C <-> Python Glue  -> cmodules/hal/, cmodules/sys_ota/
-Layer 1: Pure-C HAL         -> drivers/ (bus, display, pmic, input, audio) + boards/ (12 profiles)
-Layer 0: ESP-IDF v5.5.2     -> FreeRTOS, esp_lcd, i2c_master, spi_master, adc_oneshot, esp_https_ota
+Layer 3: Python Runtime     -> kernel/pylotos/ + pylotos-sdk (UI, Wireless, Events, Services, Store, TTY) + /vfs/apps/
+Layer 2: C <-> Python Glue  -> cmodules/hal/ (core + wireless + audio + ulp + can), cmodules/sys_ota/, cmodules/sys_web/
+Layer 1: Pure-C HAL         -> drivers/ (bus, display, pmic, input, audio, storage, ulp, wireless) + boards/ (30 profiles)
+Layer 0: ESP-IDF v5.5.6     -> FreeRTOS, esp_lcd, i2c_master, spi_master, esp_pm, esp_coex, NimBLE, RMT v2, I2S DMA
 ```
 
+> Full Python SDK & `import hal` API documentation is hosted at **[sdk.pylotos.org](https://sdk.pylotos.org/)**.
+
 ### Why Separate `drivers/` from `boards/`?
-In many embedded projects, LCD, touch, keyboard, battery, and audio drivers are copy-pasted into every board directory. In PylotOS:
-- **`drivers/include/*.h`** defines clean C configuration structs and vtables (`hal_pmic_ops_t`, `hal_display_ops_t`, `hal_board_desc_t`, `hal_input_cfg_t`).
-- **`drivers/<subsystem>/`** implements reusable chip drivers (`panel_mipi_spi.c`, `boot_splash.c`, `hal_power.c`, `axp192.c`, `axp2101.c`, `hal_input.c`, `hal_tone.c`, `hal_bus.c`) parameterized by GPIO, I2C, and SPI handles — never hardcoded pins.
-- **`boards/<board_id>/`** only defines pinouts (`board_config.h`), flash/PSRAM/partition settings (`sdkconfig.board`), and a concise `board_init.c` wiring the board's peripherals together.
+In many embedded projects, LCD, touch, keyboard, battery, radio, and audio drivers are copy-pasted into every board directory. In PylotOS:
+- **`drivers/include/*.h`** defines clean C configuration structs, lock-free SPSC packet ringbuffers (`hal_wireless_ring.h`), GPIO pin guards (`hal_pin_guard.h`), ISM duty-cycle calculators (`hal_rf_reg.h`), and vtables (`hal_pmic_ops_t`, `hal_display_ops_t`, `hal_rf_ops_t`, `hal_nfc_ops_t`).
+- **`drivers/<subsystem>/`** implements reusable chip drivers (`panel_mipi_spi.c`, `boot_splash.c`, `hal_power.c`, `hal_input.c`, `hal_tone.c`, `hal_sdcard.c`, `hal_wireless_core.c`, `hal_rf_sx1262.c`, `hal_rf_cc1101.c`, `hal_nfc_mfrc522.c`, `hal_ir_rmt.c`, `hal_gnss.c`) parameterized by GPIO, I2C, and SPI handles — never hardcoded pins.
+- **`boards/<board_id>/`** only defines pinouts (`board_config.h`), declarative v2 capabilities (`board.json` with `radios` and `expansion_ports`), flash/PSRAM/partition settings (`sdkconfig.board`), and a concise `board_init.c`.
 
 ---
 

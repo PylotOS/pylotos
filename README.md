@@ -11,12 +11,13 @@
   <a href="https://github.com/PylotOS/pylotos/actions/workflows/pages.yml"><img src="https://github.com/PylotOS/pylotos/actions/workflows/pages.yml/badge.svg" alt="GitHub Pages"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://pylotos.org/"><img src="https://img.shields.io/badge/Website-pylotos.org-38BDF8.svg" alt="Website & Docs"></a>
+  <a href="https://sdk.pylotos.org/"><img src="https://img.shields.io/badge/SDK_Docs-sdk.pylotos.org-0EA5E9.svg" alt="Developer SDK"></a>
   <a href="https://pylotos.org/flash/"><img src="https://img.shields.io/badge/Web_Flasher-1--Click_USB-F59E0B.svg" alt="Web Flasher"></a>
   <a href="https://github.com/sponsors/PylotOS"><img src="https://img.shields.io/badge/Sponsor-GitHub-EA4AAA.svg" alt="GitHub Sponsors"></a>
   <a href="https://www.patreon.com/PylotOS"><img src="https://img.shields.io/badge/Support-Patreon-FF424D.svg" alt="Patreon"></a>
 </p>
 
-**PylotOS** ([pylotos.org](https://pylotos.org/) · [1-Click Web Flasher](https://pylotos.org/flash/)) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **GitHub Releases Dual-OTA updates**, **live USB/WLAN display mirroring & PNG screenshots**, and **in-browser Wi-Fi NVS pre-configuration**.
+**PylotOS** ([pylotos.org](https://pylotos.org/) · [Developer SDK (`sdk.pylotos.org`)](https://sdk.pylotos.org/) · [1-Click Web Flasher](https://pylotos.org/flash/)) is an open-source, multi-board **ESP32 MicroPython operating system and kernel** designed with a classic, clean separation between a **pure-C modular Hardware & Wireless Abstraction Layer (HAL)** and a **Python application runtime**, featuring first-class **Unified Hybrid Asymmetric Recovery-OTA (`asym-v1`)**, **zero-copy multi-radio drivers**, **live USB/WLAN display mirroring & PNG screenshots**, and **in-browser Wi-Fi NVS pre-configuration**.
 
 > **Status:** Active development — **30 ESP32 boards across 8 brands** (**M5Stack**, **Generic**, **Waveshare**, **Seeed Studio**, **LilyGO**, **Sunton / CYD**, **Adafruit**, **Heltec**) are supported across `ESP32`, `ESP32-S3`, `ESP32-C3`, and `ESP32-C6`; live website, Web Flasher, App Studio, and USB/WLAN Terminal are live at **[pylotos.org/flash](https://pylotos.org/flash/)**.
 
@@ -112,17 +113,19 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full technical design, partition 
 
 ---
 
-## Tutorials & GitHub Wiki
+## Tutorials, SDK Docs & GitHub Wiki
 
-All tutorials and guides live in [`docs/wiki/`](docs/wiki/) and are automatically mirrored to the **[PylotOS GitHub Wiki](https://github.com/PylotOS/pylotos/wiki)**:
+Python SDK documentation, `.pyi` API references, and 8 runnable example apps live at **[sdk.pylotos.org](https://sdk.pylotos.org/)** (`PylotOS/pylotos-sdk`). OS & kernel tutorials live in [`docs/wiki/`](docs/wiki/) and mirror automatically to **[pylotos.org/docs](https://pylotos.org/docs/Home.html)** and the **[GitHub Wiki](https://github.com/PylotOS/pylotos/wiki)**:
 
-- [Getting Started](docs/wiki/Getting-Started.md) — Clone, test locally, and build firmware
+- **[PylotOS Developer SDK (`sdk.pylotos.org`)](https://sdk.pylotos.org/)** — `pylotos.ui` HMI, `pylotos.wireless` zero-copy helpers, 30-board `pylotos-sim`, and 8 runnable examples
+- [Getting Started](docs/wiki/Getting-Started.md) — Clone, test locally, and build firmware (`ESP-IDF v5.5.6`)
 - [Supported Boards Matrix](docs/wiki/Supported-Boards.md) — All 30 ESP32 / S3 / C3 / C6 board profiles
-- [Tutorial: First Flash on M5Stack Cardputer ADV](docs/wiki/Tutorial-First-Flash-Cardputer-ADV.md) — ESP32-S3 USB download mode, flashing at `0x0`, and REPL verification
-- [Tutorial: First Flash on M5Stack Core2](docs/wiki/Tutorial-First-Flash-Core2.md) — Core2 v1.0 vs. v1.1, USB flashing at `0x1000`, and REPL walkthrough
-- [Tutorial: C HAL & MicroPython Architecture](docs/wiki/Tutorial-Architecture-C-and-Python.md) — How C vtables, `USER_C_MODULES`, and frozen Python connect
-- [Tutorial: GitHub PR Workflow](docs/wiki/Tutorial-GitHub-PR-Workflow.md) — Feature branches, Conventional Commits, CI, and Squash & Merge
-- [Porting a New Board](docs/wiki/Porting-a-New-Board.md) — Add another M5Stack or ESP32 board with zero driver duplication
+- [Tutorial: Unified Hybrid Asymmetric Recovery-OTA (`asym-v1`)](docs/wiki/Tutorial-Asymmetric-OTA-and-Recovery.md) — Consolidated 4/8/16 MiB partitions, 736 KiB pure-C Pull/Push Recovery, ECDSA-P256 signing & Safe Mode
+- [Tutorial: Security, Crash Diagnostics & LAN AI MCP Bridge](docs/wiki/Tutorial-Security-Diagnostics-and-MCP-Bridge.md) — HMAC NVS / SBv2 / C6 TEE, `policy.py`, ELF Core Dump + QR, `esp_pm` Light Sleep, Improv Wi-Fi & 15-tool MCP Bridge
+- [Tutorial: OS EventBus, Services, App Store & QEMU CI](docs/wiki/Tutorial-Events-Services-and-App-Store.md) — PubSub `events.py`, isolated `app_runner`, `/apps/services/`, `.pylot-app` catalog & ESP32-S3 QEMU smoke CI
+- [Tutorial: Wireless C HAL, Overlays, DMA Audio & Opt-In Profiles](docs/wiki/Tutorial-Wireless-HAL-Audio-and-Ecosystem.md) — `hal.net/ble/espnow/rf/nfc/ir/gnss/ieee802154`, pin-guarded `attach()`, Cap LoRa-1262 overlay, `EU868` duty-cycle, Core 0 I2S audio, MQTT-HA & CAN/Modbus
+- [Tutorial: First Flash on M5Stack Cardputer ADV](docs/wiki/Tutorial-First-Flash-Cardputer-ADV.md) & [M5Stack Core2](docs/wiki/Tutorial-First-Flash-Core2.md)
+- [Tutorial: C HAL & MicroPython Architecture](docs/wiki/Tutorial-Architecture-C-and-Python.md) & [Porting a New Board](docs/wiki/Porting-a-New-Board.md)
 - [Brand Guidelines & Assets](docs/assets/brand/BRAND.md) — Master SVGs, HEX & ESP32 RGB565 palette, favicons, and embedded TFT boot splashes
 
 ---

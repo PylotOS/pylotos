@@ -2,7 +2,8 @@
 
 include("$(PORT_DIR)/boards/manifest.py")
 
-# Freeze the PylotOS system package and external pylotos-sdk UI runtime into ROM
+# Freeze the PylotOS system package and external pylotos-sdk UI + wireless helpers into ROM
 package("pylotos", base_path=".")
 package("pylotos/ui", base_path="../libs/pylotos-sdk/src")
+module("pylotos/wireless.py", base_path="../libs/pylotos-sdk/src")
 module("main.py", base_path=".")
