@@ -1076,6 +1076,60 @@ def execute_command(line, shell=None):
                 return ("Softboot failed: {}".format(exc), None)
         return ("Usage: store [quota | softboot <app>]", None)
 
+    if cmd == "wireless":
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "region" and len(parts) >= 3:
+            if hasattr(hal, "rf") and hasattr(hal.rf, "set_region"):
+                try:
+                    hal.rf.set_region(parts[2].upper())
+                    cfg.set("rf_region", parts[2].upper(), save=True)
+                    return ("RF region set to {}.".format(parts[2].upper()), None)
+                except Exception as exc:
+                    return ("RF region error: {}".format(exc), None)
+            return ("hal.rf unavailable.", None)
+        if sub == "reset":
+            n = hal.wireless_reset_app_handles() if hasattr(hal, "wireless_reset_app_handles") else 0
+            return ("Released {} app-owned wireless handles (OS net preserved).".format(n), None)
+        desc = hal.describe()
+        out = {
+            "wireless": desc.get("wireless", {}),
+            "expansion_ports": desc.get("expansion_ports", []),
+            "usb": desc.get("usb", {}),
+        }
+        if hasattr(hal, "rf") and hasattr(hal.rf, "duty_info"):
+            try:
+                out["duty"] = hal.rf.duty_info()
+            except Exception:
+                pass
+        return (json.dumps(out), None)
+
+    if cmd == "overlay":
+        from pylotos import overlays
+
+        sub = parts[1].lower() if len(parts) > 1 else "list"
+        if sub == "list":
+            cat = overlays.load_overlays()
+            lines = ["Hardware Overlays ({}):".format(len(cat))]
+            for oid in sorted(cat.keys()):
+                ov = cat[oid]
+                lines.append("  {} [{} / {} @ {}]".format(oid, ov.get("subsystem"), ov.get("driver"), ov.get("port")))
+            return ("\n".join(lines), None)
+        if sub == "apply" and len(parts) >= 3:
+            try:
+                persist = len(parts) >= 4 and parts[3].lower() in ("save", "persist", "1")
+                res = overlays.apply_overlay(parts[2], persist=persist)
+                return ("Overlay applied: {}".format(json.dumps(res)), None)
+            except Exception as exc:
+                return ("Overlay error: {}".format(exc), None)
+        if sub == "remove" and len(parts) >= 3:
+            overlays.remove_overlay(parts[2])
+            return ("Removed overlay '{}'.".format(parts[2]), None)
+        return ("Usage: overlay [list | apply <id> [save] | remove <id>]", None)
+
+    if cmd == "audio":
+        info = hal.audio_info() if hasattr(hal, "audio_info") else {"open": False}
+        return (json.dumps(info), None)
+
     return ("Unknown command '{}'. Type 'help' or 'repl'.".format(cmd), None)
 
 

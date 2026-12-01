@@ -87,9 +87,15 @@ DEFAULTS = {
     "theme": "dark",          # "dark" | "light" | "high_contrast"
     "apps_quota_kb": 0,       # 0 = unlimited (otherwise max KiB under /apps)
     "store_catalog_url": "https://pylotos.org/apps/apps-index.json",
+    "rf_region": "EU868",     # "EU868" | "US915" | "AU915" | "AS923" | "EU433"
+    "overlays": [],           # Persistent hardware overlay IDs
+    "mqtt_host": "",
+    "mqtt_port": 1883,
+    "mqtt_user": "",
+    "mqtt_pass": "",
 }
 
-SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key", "admin_pass", "gh_token", "acme_dns_token")
+SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key", "admin_pass", "gh_token", "acme_dns_token", "mqtt_pass")
 
 
 def _default_hostname():
