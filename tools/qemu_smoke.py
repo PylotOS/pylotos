@@ -127,18 +127,21 @@ def run_qemu_smoke(
         )
         cmd = [
             resolved_qemu,
-            "-nographic",
+            "-display",
+            "none",
+            "-monitor",
+            "none",
             "-machine",
             "esp32s3",
             "-drive",
             f"file={flash_img},if=mtd,format=raw",
             "-global",
-            "driver=timer.esp32s3.timg,property=wdt_disable,value=true",
+            "driver=timer.esp32c3.timg,property=wdt_disable,value=true",
             "-no-reboot",
             "-serial",
             "stdio",
         ]
-        print(f"[pylotos-qemu] $ {' '.join(cmd)}")
+        print(f"[pylotos-qemu] $ {' '.join(cmd)}", flush=True)
         t0 = time.monotonic()
         proc = subprocess.Popen(
             cmd,
@@ -186,7 +189,7 @@ def run_qemu_smoke(
                 if item is None:
                     break
                 lines.append(item)
-                print(f"[qemu-uart] {item}")
+                print(f"[qemu-uart] {item}", flush=True)
 
                 cur = analyze_boot_log(lines)
                 if cur.panicked:
