@@ -229,6 +229,41 @@ def format_tty_report(report):
     return "\n".join(lines)
 
 
+def format_crash_qr_payload(cd=None, board_id="", version=""):
+    """Build a compact single-line crash code suitable for LCD display or QR sharing.
+
+    Format: `PYLOT-CRASH|b=<board>|v=<ver>|t=<task>|pc=<pc>|bt=<top3>|sha=<sha8>`.
+    Returns an empty string when no core dump is present.
+    """
+    info = cd
+    if info is None:
+        if hasattr(hal, "coredump_info"):
+            try:
+                info = hal.coredump_info()
+            except Exception:
+                info = None
+    if not isinstance(info, dict) or not info.get("present"):
+        return ""
+    if not board_id or not version:
+        try:
+            binfo = hal.board_info() if hasattr(hal, "board_info") else {}
+            if not board_id:
+                board_id = str(binfo.get("board_id", "") or "unknown")
+            if not version:
+                version = str(binfo.get("kernel_version", "") or "0.0.0")
+        except Exception:
+            board_id = board_id or "unknown"
+            version = version or "0.0.0"
+    task = str(info.get("task", "") or "-").replace("|", "_")[:16]
+    pc = str(info.get("pc", "") or "0x0")
+    bt_raw = info.get("backtrace") or ()
+    bt_str = ",".join(str(a) for a in bt_raw[:3]) if bt_raw else "-"
+    sha8 = str(info.get("sha256", "") or "")[:8] or "-"
+    return "PYLOT-CRASH|b={}|v={}|t={}|pc={}|bt={}|sha={}".format(
+        board_id, version, task, pc, bt_str, sha8
+    )
+
+
 def run_boot_post(cv=None, redraw_logo=False):
     """Run POST at boot, keeping the big 2B-2 Aviator logo continuously on screen.
 

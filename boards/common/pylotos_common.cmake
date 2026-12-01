@@ -19,12 +19,25 @@ list(APPEND IDF_COMPONENTS
     esp_adc
     nvs_flash
     sdmmc
+    espcoredump
 )
 
-# Apply common PylotOS sdkconfig defaults (Dual-OTA rollback, TLS CRT bundle, HTTPS)
+# Apply common PylotOS sdkconfig defaults (Asym-OTA rollback, TLS CRT bundle, HTTPS, Core Dump)
 list(APPEND SDKCONFIG_DEFAULTS
     ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.common
 )
+
+if(DEFINED PYLOTOS_SECURITY_PROFILE AND NOT "${PYLOTOS_SECURITY_PROFILE}" STREQUAL "")
+    list(APPEND SDKCONFIG_DEFAULTS
+        ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.security_${PYLOTOS_SECURITY_PROFILE}
+    )
+endif()
+
+if(PYLOTOS_DEBUG_SANITIZERS)
+    list(APPEND SDKCONFIG_DEFAULTS
+        ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.debug_sanitizers
+    )
+endif()
 
 # Expose PylotOS version macro and drivers/include to board and C module sources
 list(APPEND MICROPY_DEF_BOARD

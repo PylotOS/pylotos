@@ -95,18 +95,19 @@ Full pinout notes and flashing guides are in [Supported Boards](docs/wiki/Suppor
 ```text
 pylotos/
 ├── boards/          # Thin board profiles (sdkconfig, mpconfigboard, board_init.c)
-├── cmodules/        # MicroPython USER_C_MODULES (hal, sys_ota, sys_bridge)
+├── cmodules/        # MicroPython USER_C_MODULES (hal, sys_ota, sys_web)
 ├── docs/            # Version-controlled Wiki tutorials & Brand Kit (docs/assets/brand/)
 ├── drivers/         # Reusable pure-C ESP-IDF chip drivers & vtable headers
 ├── kernel/          # Frozen MicroPython OS layer (boot.py, OTA, Wi-Fi, AppLoader)
-├── partitions/      # Standard 4 / 8 / 16 MiB Dual-OTA partition tables
-├── tools/           # Build, manifest, provisioning, and static site generator CLIs
+├── partitions/      # Standard 4 / 8 / 16 MiB Asymmetric Recovery-OTA partition tables
+├── recovery/        # Pure-C board-agnostic Recovery firmware (`ota_1`, <= 736 KiB)
+├── tools/           # Build, signing, manifest, provisioning, and static site CLIs
 ├── website/         # GitHub Pages stylesheet & site assets (deployed via Actions)
 ├── tests/           # Host unit tests (pytest) and on-device self-tests
 └── micropython/     # Upstream MicroPython Git submodule (unmodified)
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full technical design, partition tables, OTA manifest schema, and 7-phase roadmap.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full technical design, partition tables, OTA manifest schema, and roadmap.
 
 ---
 
@@ -115,7 +116,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full technical design, partition 
 All tutorials and guides live in [`docs/wiki/`](docs/wiki/) and are automatically mirrored to the **[PylotOS GitHub Wiki](https://github.com/PylotOS/pylotos/wiki)**:
 
 - [Getting Started](docs/wiki/Getting-Started.md) — Clone, test locally, and build firmware
-- [Supported Boards Matrix](docs/wiki/Supported-Boards.md) — All 12 M5Stack ESP32 / S3 / C6 profiles
+- [Supported Boards Matrix](docs/wiki/Supported-Boards.md) — All 30 ESP32 / S3 / C3 / C6 board profiles
 - [Tutorial: First Flash on M5Stack Cardputer ADV](docs/wiki/Tutorial-First-Flash-Cardputer-ADV.md) — ESP32-S3 USB download mode, flashing at `0x0`, and REPL verification
 - [Tutorial: First Flash on M5Stack Core2](docs/wiki/Tutorial-First-Flash-Core2.md) — Core2 v1.0 vs. v1.1, USB flashing at `0x1000`, and REPL walkthrough
 - [Tutorial: C HAL & MicroPython Architecture](docs/wiki/Tutorial-Architecture-C-and-Python.md) — How C vtables, `USER_C_MODULES`, and frozen Python connect
@@ -128,7 +129,7 @@ All tutorials and guides live in [`docs/wiki/`](docs/wiki/) and are automaticall
 ## Quick Start (Building from Source)
 
 ### Prerequisites
-- **ESP-IDF `v5.5.2`** (matching pinned MicroPython `v1.29.0`) or Docker (`espressif/idf:v5.5.2`)
+- **ESP-IDF `v5.5.6`** (matching pinned MicroPython `v1.29.0`) or Docker (`espressif/idf:v5.5.6`)
 - **Python 3.11+** and **Git**
 
 ### Clone & Build
@@ -137,7 +138,7 @@ All tutorials and guides live in [`docs/wiki/`](docs/wiki/) and are automaticall
 git clone --recursive https://github.com/PylotOS/pylotos.git
 cd pylotos
 
-# Inside an activated ESP-IDF v5.5.2 environment:
+# Inside an activated ESP-IDF v5.5.6 environment:
 python3 tools/build.py --board m5stack_core2
 ```
 

@@ -19,6 +19,8 @@ import hal
 
 from pylotos.config import cfg
 from pylotos.ota import constant_time_eq, sha256_hex
+from pylotos.policy import DENY
+from pylotos.policy import evaluate as policy_evaluate
 from pylotos.wifi import wifi
 
 try:
@@ -381,7 +383,12 @@ class WebService:
                         status_code = 401
                         resp_obj = {"error": "Missing or expired admin session token"}
                     else:
-                        resp_obj = admin_ctrl.apply_patch(body)
+                        dec, rsn = policy_evaluate("admin.config", source="lan")
+                        if dec == DENY:
+                            status_code = 403
+                            resp_obj = {"error": rsn}
+                        else:
+                            resp_obj = admin_ctrl.apply_patch(body)
                 elif method == "POST" and path == "/api/admin/action":
                     authed = lan_ota_srv._verify_dev_token({"x-pylot-token": token}) if lan_ota_srv else True
                     if not authed:
@@ -389,7 +396,12 @@ class WebService:
                         resp_obj = {"error": "Missing or expired admin session token"}
                     else:
                         act_name = str(body.get("action", "") or "")
-                        resp_obj = admin_ctrl.run_action(act_name, body.get("args"))
+                        dec, rsn = policy_evaluate("admin.action", target=act_name, source="lan")
+                        if dec == DENY:
+                            status_code = 403
+                            resp_obj = {"error": rsn}
+                        else:
+                            resp_obj = admin_ctrl.run_action(act_name, body.get("args"))
                 else:
                     status_code = 404
                     resp_obj = {"error": "Unknown admin endpoint: " + str(path)}

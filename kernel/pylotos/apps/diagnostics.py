@@ -6,7 +6,7 @@ import time
 
 import hal
 
-from pylotos.post import resolve_i2c_chip_name
+from pylotos.post import format_crash_qr_payload, resolve_i2c_chip_name
 from pylotos.ui import theme
 from pylotos.ui.widgets import MenuList, draw_footer, draw_status_bar
 
@@ -14,16 +14,17 @@ _sleep_ms = getattr(time, "sleep_ms", lambda ms: time.sleep(ms / 1000.0))
 
 
 class DiagnosticsScreen:
-    """Interactive on-device hardware testers for input, display, I2C, power, and audio."""
+    """Interactive on-device hardware testers for input, display, I2C, power, audio, and crashes."""
 
     def __init__(self, shell):
         self.shell = shell
-        self.mode = "menu"  # "menu" | "input" | "display" | "i2c" | "power"
+        self.mode = "menu"  # "menu" | "input" | "display" | "i2c" | "power" | "imu" | "coredump"
         self.color_step = 0
         self.last_evt = None
         self.esc_streak = 0
         self.i2c_list = []
         self._pwr_rows = []
+        self.cd_info = {}
         self.menu = MenuList(
             "Diagnostics",
             [
@@ -33,6 +34,7 @@ class DiagnosticsScreen:
                 ("I2C Bus Scanner", "Scan", "i2c"),
                 ("6-Axis IMU Sensor", "Live", "imu"),
                 ("Battery & Memory", "Live", "power"),
+                ("Crash Core Dump", "ELF", "coredump"),
                 ("Speaker Tone Test", "Beep", "audio"),
             ],
             footer_hint="Enter:Run  Esc:Back",
@@ -55,6 +57,14 @@ class DiagnosticsScreen:
         pmic = hal.power_status().get("pmic", "") if hasattr(hal, "power_status") else ""
         return [(a, resolve_i2c_chip_name(a, board_id, pmic, "I2C Periph")) for a in raw]
 
+    def _load_coredump(self):
+        if hasattr(hal, "coredump_info"):
+            try:
+                return hal.coredump_info()
+            except Exception:
+                pass
+        return {"enabled": False, "present": False, "size": 0}
+
     def handle_event(self, evt, cv):
         if self.mode == "menu":
             res = self.menu.handle_event(evt, cv)
@@ -69,6 +79,9 @@ class DiagnosticsScreen:
                 elif act == "i2c":
                     self.i2c_list = self._scan_i2c_named(0)
                     self.mode = "i2c"
+                elif act == "coredump":
+                    self.cd_info = self._load_coredump()
+                    self.mode = "coredump"
                 else:
                     self.mode = act
                     self.color_step = 0
@@ -104,6 +117,13 @@ class DiagnosticsScreen:
         if etype in (theme.EVT_KEY_DOWN, theme.EVT_TOUCH):
             if self.mode == "i2c" and code == theme.KEY_ENTER:
                 self.i2c_list = self._scan_i2c_named(0)
+            elif self.mode == "coredump" and code == theme.KEY_ENTER and self.cd_info.get("present"):
+                if hasattr(hal, "coredump_erase"):
+                    try:
+                        hal.coredump_erase()
+                    except Exception:
+                        pass
+                self.cd_info = self._load_coredump()
             else:
                 self.mode = "menu"
 
@@ -121,6 +141,8 @@ class DiagnosticsScreen:
             self._draw_imu_monitor(cv)
         elif self.mode == "power":
             self._draw_power_monitor(cv)
+        elif self.mode == "coredump":
+            self._draw_coredump_viewer(cv)
 
     def _draw_input_tester(self, cv):
         cv.fill(theme.BG_MIDNIGHT)
@@ -343,3 +365,38 @@ class DiagnosticsScreen:
             bx = cx + max(-r + 3, min(r - 3, int(ax * r)))
             by = cy - max(-r + 3, min(r - 3, int(ay * r)))
             cv.fill_rect(bx - 2, by - 2, 5, 5, theme.GREEN)
+
+    def _draw_coredump_viewer(self, cv):
+        cv.fill(theme.BG_MIDNIGHT)
+        cd = self.cd_info or {}
+        present = bool(cd.get("present", False))
+        draw_status_bar(cv, "Crash Core Dump")
+        draw_footer(cv, "Enter:Erase  Esc:Back" if present else "Any key:Back")
+        max_c = max(8, (cv.width - 12) // 8)
+        if not present:
+            msg = "No crash dump stored" if cd.get("enabled", True) else "Core dump disabled"
+            cv.text_center(msg, cv.height // 2 - 4, theme.GREEN if cd.get("enabled", True) else theme.MUTED)
+            return
+
+        size_kb = max(1, int(cd.get("size", 0) or 0) // 1024)
+        task = str(cd.get("task", "") or "-")
+        pc = str(cd.get("pc", "") or "0x0")
+        bt = cd.get("backtrace") or ()
+        reason = str(cd.get("reason", "") or "")
+        code = format_crash_qr_payload(cd)
+        rows = [
+            ("Size:", "{} KB (ELF)".format(size_kb), theme.GOLD_HI),
+            ("Task:", task, theme.CYAN),
+            ("PC:", pc, theme.RED),
+        ]
+        if bt:
+            rows.append(("BT:", " ".join(str(x) for x in bt[:2]), theme.WHITE))
+        if reason:
+            rows.append(("Why:", reason, theme.MUTED))
+        y = 20
+        for lbl, val, col in rows[: max(3, (cv.height - 46) // 12)]:
+            cv.text(lbl, 6, y, theme.MUTED)
+            cv.text(val, 46, y, col, max_chars=max(4, (cv.width - 50) // 8))
+            y += 12
+        if code and y + 10 <= cv.height - 16:
+            cv.text(code, 6, y + 2, theme.CYAN, max_chars=max_c)

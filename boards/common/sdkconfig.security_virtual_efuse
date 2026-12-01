@@ -1,0 +1,6 @@
+# PylotOS Opt-In Development Safe-Test Profile (`virtual_efuse`)
+# Emulates eFuse storage in flash so HMAC NVS / Anti-Rollback / Security flows can be
+# validated end-to-end without permanently blowing physical chip eFuses.
+CONFIG_EFUSE_VIRTUAL=y
+CONFIG_EFUSE_VIRTUAL_KEEP_IN_FLASH=y
+CONFIG_NVS_ENCRYPTION=y

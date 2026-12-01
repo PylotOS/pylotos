@@ -28,7 +28,12 @@ from pylotos.config import cfg
 from pylotos.git_sync import git_sync
 from pylotos.mdns import mdns
 from pylotos.ota import ota_mgr
-from pylotos.post import format_tty_report, resolve_i2c_chip_name, run_checks
+from pylotos.post import (
+    format_crash_qr_payload,
+    format_tty_report,
+    resolve_i2c_chip_name,
+    run_checks,
+)
 from pylotos.ui import theme
 from pylotos.wifi import wifi
 
@@ -52,6 +57,7 @@ PylotOS USB TTY Commands:
   mem [json]                 Heap fragmentation, DMA, OOM, and UI band stats
   info                       Machine-readable JSON `pylotos.describe()`
   selftest                   Run full 7-stage hardware POST self-test
+  coredump [status|json|erase] Inspect or erase Flash ELF crash core dump
   splash                     Replay the C boot logo & live POST on LCD
   i2c [0|1|grove|info|recover]  Scan/inspect/recover shared I2C buses
   imu [json]                 Read onboard 6-axis IMU (BMI270 / MPU6886 / QMI8658)
@@ -195,6 +201,49 @@ def execute_command(line, shell=None):
     if cmd in ("selftest", "post"):
         rep = run_checks(trigger_wifi=False)
         return (format_tty_report(rep), None)
+
+    if cmd == "coredump":
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "erase":
+            if not hasattr(hal, "coredump_erase"):
+                return ("Core dump HAL binding unavailable.", None)
+            ok = bool(hal.coredump_erase())
+            return (
+                "Flash ELF core dump erased." if ok else "Failed to erase core dump.",
+                None,
+            )
+        cd = (
+            hal.coredump_info()
+            if hasattr(hal, "coredump_info")
+            else {"enabled": False, "present": False, "size": 0}
+        )
+        out = dict(cd)
+        out["crash_code"] = format_crash_qr_payload(cd)
+        if sub == "json":
+            return (json.dumps(out), None)
+        if not cd.get("present"):
+            if not cd.get("enabled", True):
+                return ("Flash ELF core dump is disabled in this firmware build.", None)
+            return ("No Flash ELF core dump present (partition clean).", None)
+        lines = [
+            "CoreDump: {} bytes (ELF @ coredump partition)".format(cd.get("size", 0)),
+            "Task:     {}  |  PC: {}  |  Cause: {}".format(
+                cd.get("task") or "-",
+                cd.get("pc") or "0x0",
+                cd.get("cause", 0),
+            ),
+        ]
+        if cd.get("reason"):
+            lines.append("Reason:   {}".format(cd["reason"]))
+        bt = cd.get("backtrace") or ()
+        if bt:
+            lines.append("Backtrace: {}".format(" ".join(str(x) for x in bt[:6])))
+        if cd.get("sha256"):
+            lines.append("App SHA:  {}".format(cd["sha256"]))
+        if out["crash_code"]:
+            lines.append("Code:     {}".format(out["crash_code"]))
+        lines.append("Tip: Download raw ELF via GET :8266/api/diag/coredump?raw=1 or run `coredump erase`.")
+        return ("\n".join(lines), None)
 
     if cmd == "splash":
         if shell is None or not shell.cv.present:

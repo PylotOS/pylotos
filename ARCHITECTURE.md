@@ -4,9 +4,10 @@ PylotOS separates hardware control from application logic across four clean laye
 
 ## 1. Layered Dual-Core System Design
 
-1. **Layer 0 — ESP-IDF `v5.5.2` + FreeRTOS + mbedTLS + LwIP + `espressif__mdns`**
+1. **Layer 0 — ESP-IDF `v5.5.6` + FreeRTOS + mbedTLS + LwIP + `espressif__mdns` + `espcoredump`**
    - Targets four Espressif SoC architectures: **`ESP32` (Xtensa LX6)**, **`ESP32-S3` (Xtensa LX7)**, **`ESP32-C3` (RISC-V)**, and **`ESP32-C6` (RISC-V Wi-Fi 6)**.
    - Dual-core workload isolation on `ESP32`/`ESP32-S3`: Core 0 serves high-throughput native C network daemons (`sys_web` HTTP/HTTPS, Web Admin, ACME v2, SSHv2) while Core 1 executes the MicroPython VM, LCD compositor, and user apps.
+   - Reproducible builds (`CONFIG_APP_REPRODUCIBLE_BUILD=y`), Flash ELF Core Dump (`coredump @ 0x13000`), and opt-in hardware security overlays (`hmac_nvs`, `prod`, `virtual_efuse`, `tee_c6`) + `--debug-sanitizers`.
 2. **Layer 1 — Pure-C Modular HAL (`drivers/` + `boards/`)**
    - Reusable chip drivers expose strict C vtables (`hal_pmic_ops_t`, `hal_display_ops_t`, etc.):
      - **Display DMA (`drivers/display/`):** `ST7789V2`, `ILI9342C`, `ILI9341`, `GC9107`, `GC9A01`, `SSD1306` OLED with `< 100 ms` 2B-2 C boot logo and real-time RLE-565 USB/LAN mirroring.
@@ -16,10 +17,10 @@ PylotOS separates hardware control from application logic across four clean laye
      - **Thread-Safe microSD (`drivers/storage/hal_sdcard.c`):** `sdspi` + `sdmmc` block driver guarded by `hal_spi_bus_lock()` across shared-SPI and dedicated-SPI boards.
    - **30 Thin Board Profiles (`boards/<board_id>/`)** spanning **8 hardware brands** (`M5Stack`, `Generic`, `Waveshare`, `Seeed Studio`, `LilyGO`, `Adafruit`, `Heltec`, `Sunton / CYD`), declaring pins, runtime probing, and `HAL_CAP_*` flags.
 3. **Layer 2 — MicroPython C Bindings (`cmodules/` via `USER_C_MODULES`) & Pure-C Recovery (`recovery/`)**
-   - **`hal` (`cmodules/hal/mod_hal.c`):** Uniform Python API covering board telemetry (`describe()`, `mem_info()`, `bus_info()`), display DMA & RLE-565 encoder, power/haptics/charge, shared I2C, input, audio, ESP-IDF NVS v2 strings, mutex-safe microSD blocks (`sd_init`, `sd_readblocks`, `sd_writeblocks`), and native `espressif__mdns` service advertisement (`mdns_start`, `mdns_stop`).
-   - **`sys_ota` (`cmodules/sys_ota/`):** Unified Asymmetric Recovery-OTA (`asym-v1`: `stage_pull`, `stage_push`, `update_recovery`, health-gated `confirm_boot`, `boot_fail_inc`/`clear`, verified-TLS `http_get`).
+   - **`hal` (`cmodules/hal/mod_hal.c`):** Uniform Python API covering board telemetry (`describe()`, `mem_info()`, `bus_info()`), display DMA & RLE-565 encoder, power/haptics/charge, shared I2C, input, audio, ESP-IDF NVS v2 strings, mutex-safe microSD blocks (`sd_init`, `sd_readblocks`, `sd_writeblocks`), native `espressif__mdns` service advertisement (`mdns_start`, `mdns_stop`), and Flash ELF Core Dump (`coredump_info`, `coredump_read`, `coredump_erase`).
+   - **`sys_ota` (`cmodules/sys_ota/`):** Unified Asymmetric Recovery-OTA (`asym-v1`: `stage_pull`, `stage_push`, `update_recovery`, health-gated `confirm_boot`, `boot_fail_inc`/`clear`, optional ECDSA-P256 `PYLOTOS_OTA_PUBKEY_PEM` verification, verified-TLS `http_get`).
    - **`sys_web` (`cmodules/sys_web/`):** Core 0 native C App WebServer (`:80`/`:443`) + Let's Encrypt ACME v2 (`DNS-01`/`HTTP-01`), Device Control Center Web Admin (`:8080`/`:8443` with unified `/api/admin/ota/stage`), and native C SSHv2 daemon (`:22`) with PTY resize + ring-buffer bridge to Core 1.
-   - **`recovery/` (`ota_1`):** Ultra-minimal board-agnostic pure-C Recovery firmware (`<= 736 KiB` CI gate, 4 SoC binaries for all 30 boards) supporting both HTTPS/HTTP Pull (with Last-Known-Good self-healing) and token-authenticated Hybrid LAN Push (`:8266`).
+   - **`recovery/` (`ota_1`):** Ultra-minimal board-agnostic pure-C Recovery firmware (`<= 736 KiB` CI gate, 4 SoC binaries for all 30 boards) supporting both HTTPS/HTTP Pull (with Last-Known-Good self-healing + optional ECDSA-P256 verification) and token-authenticated Hybrid LAN Push (`:8266`).
 4. **Layer 3 — Frozen MicroPython Kernel (`kernel/pylotos/` + `libs/pylotos-sdk/`) & Dynamic Apps (`/apps/`, `/sd/apps/`)**
    - Frozen ROM modules survive LittleFS corruption and power-loss crashes:
      - `pylotos.os` (cooperative `asyncio` shell + priority modal compositor + Safe Mode boot-loop guard), `pylotos.config` (ESP-IDF NVS v2 JSON store), `pylotos.post` (7-stage health-gated boot self-test), `pylotos.wifi` (STA failover + Static IPv4 + First-Boot Rescue AP + NTP).

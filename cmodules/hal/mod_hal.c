@@ -17,10 +17,13 @@
  * - Audio tone: `beep([freq_hz, duration_ms, volume_pct])`
  */
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include "esp_system.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -32,6 +35,10 @@
 #if __has_include("mdns.h")
 #include "mdns.h"
 #define PYLOTOS_HAS_MDNS 1
+#endif
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && __has_include("esp_core_dump.h")
+#include "esp_core_dump.h"
+#define PYLOTOS_HAS_COREDUMP 1
 #endif
 #endif
 
@@ -1025,6 +1032,172 @@ static mp_obj_t hal_py_mdns_stop(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_mdns_stop_obj, hal_py_mdns_stop);
 
+/* --- Flash ELF Core Dump Diagnostics (`coredump` partition @ 0x13000) --- */
+
+static void hal_cd_dict_put(mp_obj_t d, const char *key, mp_obj_t val) {
+    mp_obj_dict_store(d, mp_obj_new_str(key, strlen(key)), val);
+}
+
+static mp_obj_t hal_py_coredump_info(void) {
+    mp_obj_t d = mp_obj_new_dict(9);
+    mp_obj_t bt_list = mp_obj_new_list(0, NULL);
+#if defined(PYLOTOS_HAS_COREDUMP)
+    hal_cd_dict_put(d, "enabled", mp_const_true);
+    size_t cd_addr = 0;
+    size_t cd_size = 0;
+    bool present = (esp_core_dump_image_check() == ESP_OK &&
+                    esp_core_dump_image_get(&cd_addr, &cd_size) == ESP_OK && cd_size > 0);
+    hal_cd_dict_put(d, "present", mp_obj_new_bool(present));
+    hal_cd_dict_put(d, "size", mp_obj_new_int_from_uint(present ? cd_size : 0));
+
+    char task_buf[20] = { 0 };
+    char pc_buf[16] = { 0 };
+    char sha_buf[68] = { 0 };
+    char reason_buf[160] = { 0 };
+    mp_int_t cause = 0;
+
+#if CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF
+    if (present) {
+        esp_core_dump_summary_t *summary =
+            (esp_core_dump_summary_t *)calloc(1, sizeof(esp_core_dump_summary_t));
+        if (summary != NULL) {
+            if (esp_core_dump_get_summary(summary) == ESP_OK) {
+                size_t tlen = strnlen(summary->exc_task, sizeof(summary->exc_task));
+                if (tlen >= sizeof(task_buf)) {
+                    tlen = sizeof(task_buf) - 1;
+                }
+                memcpy(task_buf, summary->exc_task, tlen);
+                task_buf[tlen] = '\0';
+
+                snprintf(pc_buf, sizeof(pc_buf), "0x%08lx", (unsigned long)summary->exc_pc);
+
+                size_t slen =
+                    strnlen((const char *)summary->app_elf_sha256, sizeof(summary->app_elf_sha256));
+                if (slen >= sizeof(sha_buf)) {
+                    slen = sizeof(sha_buf) - 1;
+                }
+                memcpy(sha_buf, summary->app_elf_sha256, slen);
+                sha_buf[slen] = '\0';
+
+#if CONFIG_IDF_TARGET_ARCH_XTENSA
+                cause = (mp_int_t)summary->ex_info.exc_cause;
+                uint32_t depth = summary->exc_bt_info.depth;
+                if (depth > 16) {
+                    depth = 16;
+                }
+                for (uint32_t i = 0; i < depth; ++i) {
+                    char addr_s[16];
+                    int n = snprintf(addr_s, sizeof(addr_s), "0x%08lx",
+                                     (unsigned long)summary->exc_bt_info.bt[i]);
+                    if (n > 0) {
+                        mp_obj_list_append(bt_list, mp_obj_new_str(addr_s, (size_t)n));
+                    }
+                }
+#elif CONFIG_IDF_TARGET_ARCH_RISCV
+                cause = (mp_int_t)summary->ex_info.mcause;
+                if (summary->exc_pc != 0) {
+                    mp_obj_list_append(bt_list, mp_obj_new_str(pc_buf, strlen(pc_buf)));
+                }
+                if (summary->ex_info.ra != 0 && summary->ex_info.ra != summary->exc_pc) {
+                    char ra_s[16];
+                    int n = snprintf(ra_s, sizeof(ra_s), "0x%08lx",
+                                     (unsigned long)summary->ex_info.ra);
+                    if (n > 0) {
+                        mp_obj_list_append(bt_list, mp_obj_new_str(ra_s, (size_t)n));
+                    }
+                }
+#endif
+            }
+            free(summary);
+        }
+        if (esp_core_dump_get_panic_reason(reason_buf, sizeof(reason_buf)) != ESP_OK) {
+            reason_buf[0] = '\0';
+        }
+    }
+#endif
+
+    hal_cd_dict_put(d, "task", mp_obj_new_str(task_buf, strlen(task_buf)));
+    hal_cd_dict_put(d, "pc", mp_obj_new_str(pc_buf, strlen(pc_buf)));
+    hal_cd_dict_put(d, "cause", mp_obj_new_int(cause));
+    hal_cd_dict_put(d, "reason", mp_obj_new_str(reason_buf, strlen(reason_buf)));
+    hal_cd_dict_put(d, "sha256", mp_obj_new_str(sha_buf, strlen(sha_buf)));
+    hal_cd_dict_put(d, "backtrace", bt_list);
+#else
+    hal_cd_dict_put(d, "enabled", mp_const_false);
+    hal_cd_dict_put(d, "present", mp_const_false);
+    hal_cd_dict_put(d, "size", MP_OBJ_NEW_SMALL_INT(0));
+    hal_cd_dict_put(d, "task", mp_obj_new_str("", 0));
+    hal_cd_dict_put(d, "pc", mp_obj_new_str("", 0));
+    hal_cd_dict_put(d, "cause", MP_OBJ_NEW_SMALL_INT(0));
+    hal_cd_dict_put(d, "reason", mp_obj_new_str("", 0));
+    hal_cd_dict_put(d, "sha256", mp_obj_new_str("", 0));
+    hal_cd_dict_put(d, "backtrace", bt_list);
+#endif
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_coredump_info_obj, hal_py_coredump_info);
+
+static mp_obj_t hal_py_coredump_read(size_t n_args, const mp_obj_t *args) {
+    mp_int_t offset = (n_args >= 1 && args[0] != mp_const_none) ? mp_obj_get_int(args[0]) : 0;
+    mp_int_t length = (n_args >= 2 && args[1] != mp_const_none) ? mp_obj_get_int(args[1]) : 1024;
+    if (offset < 0 || length < 1) {
+        mp_raise_ValueError(MP_ERROR_TEXT("offset >= 0 and length >= 1 required"));
+    }
+    if (length > 4096) {
+        length = 4096;
+    }
+#if defined(PYLOTOS_HAS_COREDUMP)
+    size_t cd_addr = 0;
+    size_t cd_size = 0;
+    if (esp_core_dump_image_get(&cd_addr, &cd_size) != ESP_OK || cd_size == 0 ||
+        (size_t)offset >= cd_size) {
+        return mp_const_empty_bytes;
+    }
+    const esp_partition_t *part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL);
+    if (part == NULL) {
+        return mp_const_empty_bytes;
+    }
+    size_t part_base = (cd_addr >= part->address) ? (cd_addr - part->address) : 0;
+    size_t read_off = part_base + (size_t)offset;
+    if (read_off >= part->size) {
+        return mp_const_empty_bytes;
+    }
+    size_t avail = cd_size - (size_t)offset;
+    if (avail > part->size - read_off) {
+        avail = part->size - read_off;
+    }
+    size_t to_read = ((size_t)length < avail) ? (size_t)length : avail;
+    if (to_read == 0) {
+        return mp_const_empty_bytes;
+    }
+    uint8_t *buf = (uint8_t *)malloc(to_read);
+    if (buf == NULL) {
+        mp_raise_OSError(MP_ENOMEM);
+    }
+    esp_err_t err = esp_partition_read(part, read_off, buf, to_read);
+    if (err != ESP_OK) {
+        free(buf);
+        mp_raise_OSError(MP_EIO);
+    }
+    mp_obj_t out = mp_obj_new_bytes(buf, to_read);
+    free(buf);
+    return out;
+#else
+    return mp_const_empty_bytes;
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_coredump_read_obj, 0, 2, hal_py_coredump_read);
+
+static mp_obj_t hal_py_coredump_erase(void) {
+#if defined(PYLOTOS_HAS_COREDUMP)
+    return mp_obj_new_bool(esp_core_dump_image_erase() == ESP_OK);
+#else
+    return mp_const_false;
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_coredump_erase_obj, hal_py_coredump_erase);
+
 static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),          MP_ROM_QSTR(MP_QSTR_hal) },
     { MP_ROM_QSTR(MP_QSTR_board_info),        MP_ROM_PTR(&hal_py_board_info_obj) },
@@ -1070,6 +1243,9 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_sd_writeblocks),    MP_ROM_PTR(&hal_py_sd_writeblocks_obj) },
     { MP_ROM_QSTR(MP_QSTR_mdns_start),        MP_ROM_PTR(&hal_py_mdns_start_obj) },
     { MP_ROM_QSTR(MP_QSTR_mdns_stop),         MP_ROM_PTR(&hal_py_mdns_stop_obj) },
+    { MP_ROM_QSTR(MP_QSTR_coredump_info),     MP_ROM_PTR(&hal_py_coredump_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_coredump_read),     MP_ROM_PTR(&hal_py_coredump_read_obj) },
+    { MP_ROM_QSTR(MP_QSTR_coredump_erase),    MP_ROM_PTR(&hal_py_coredump_erase_obj) },
 };
 static MP_DEFINE_CONST_DICT(hal_module_globals, hal_module_globals_table);
 

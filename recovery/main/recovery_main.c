@@ -45,6 +45,10 @@
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "mbedtls/sha256.h"
+#ifdef PYLOTOS_OTA_PUBKEY_PEM
+#include "mbedtls/md.h"
+#include "mbedtls/pk.h"
+#endif
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -53,6 +57,34 @@
 static const char *TAG = "pylot_rec";
 
 extern const uint8_t github_roots_pem_start[] asm("_binary_github_roots_pem_start");
+
+#ifdef PYLOTOS_OTA_PUBKEY_PEM
+static bool verify_recovery_ecdsa_sig(const char sha_hex[PYLOT_SHA256_HEX_LEN + 1],
+                                      const char *sig_hex) {
+    uint8_t der[72];
+    size_t der_len = 0;
+    if (sig_hex == NULL || !pylot_ota_rs_hex_to_der(sig_hex, der, &der_len)) {
+        return false;
+    }
+    char msg[sizeof(PYLOT_SIG_DOMAIN_PREFIX) + PYLOT_SHA256_HEX_LEN];
+    memcpy(msg, PYLOT_SIG_DOMAIN_PREFIX, sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1);
+    memcpy(msg + sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1, sha_hex, PYLOT_SHA256_HEX_LEN);
+
+    uint8_t msg_hash[32];
+    mbedtls_sha256((const unsigned char *)msg,
+                   (sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1) + PYLOT_SHA256_HEX_LEN, msg_hash, 0);
+
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    const char *pem = PYLOTOS_OTA_PUBKEY_PEM;
+    int rc = mbedtls_pk_parse_public_key(&pk, (const unsigned char *)pem, strlen(pem) + 1);
+    if (rc == 0) {
+        rc = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, msg_hash, sizeof(msg_hash), der, der_len);
+    }
+    mbedtls_pk_free(&pk);
+    return rc == 0;
+}
+#endif
 
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
@@ -69,6 +101,9 @@ typedef struct {
     uint16_t push_port;
     char target_url[257];
     char target_sha[PYLOT_SHA256_HEX_LEN + 1];
+#ifdef PYLOTOS_OTA_PUBKEY_PEM
+    char target_sig[PYLOT_SIG_HEX_LEN + 1];
+#endif
     char push_token[PYLOT_PUSH_TOKEN_MAX + 1];
     char lkg_url[257];
     char lkg_sha[PYLOT_SHA256_HEX_LEN + 1];
@@ -130,6 +165,9 @@ static void load_recovery_cfg(recovery_cfg_t *rc) {
         }
         nvs_read_str_opt(h, PYLOT_NVS_KEY_TARGET_URL, rc->target_url, sizeof(rc->target_url));
         nvs_read_str_opt(h, PYLOT_NVS_KEY_TARGET_SHA, rc->target_sha, sizeof(rc->target_sha));
+#ifdef PYLOTOS_OTA_PUBKEY_PEM
+        nvs_read_str_opt(h, PYLOT_NVS_KEY_TARGET_SIG, rc->target_sig, sizeof(rc->target_sig));
+#endif
         nvs_read_str_opt(h, PYLOT_NVS_KEY_PUSH_TOK, rc->push_token, sizeof(rc->push_token));
         nvs_read_str_opt(h, PYLOT_NVS_KEY_LKG_URL, rc->lkg_url, sizeof(rc->lkg_url));
         nvs_read_str_opt(h, PYLOT_NVS_KEY_LKG_SHA, rc->lkg_sha, sizeof(rc->lkg_sha));
@@ -353,7 +391,8 @@ static esp_err_t pull_http_event(esp_http_client_event_t *evt) {
 }
 
 static esp_err_t run_pull_ota(const esp_partition_t *ota0, const char *url,
-                              const char *expected_sha) {
+                              const char *expected_sha, const char *expected_sig) {
+    (void)expected_sig;
     char norm_sha[PYLOT_SHA256_HEX_LEN + 1];
     if (url == NULL || (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)) {
         return ESP_ERR_INVALID_ARG;
@@ -410,6 +449,14 @@ static esp_err_t run_pull_ota(const esp_partition_t *ota0, const char *url,
         (void)esp_ota_abort(ctx.handle);
         return ESP_ERR_OTA_VALIDATE_FAILED;
     }
+
+#ifdef PYLOTOS_OTA_PUBKEY_PEM
+    if (expected_sig != NULL && !verify_recovery_ecdsa_sig(got_sha, expected_sig)) {
+        ESP_LOGE(TAG, "ECDSA-P256 OTA signature verification failed");
+        (void)esp_ota_abort(ctx.handle);
+        return ESP_ERR_OTA_VALIDATE_FAILED;
+    }
+#endif
 
     esp_err_t eerr = esp_ota_end(ctx.handle);
     if (eerr != ESP_OK) {
@@ -826,7 +873,12 @@ void app_main(void) {
 
     const char *dl_url = (rc.state == PYLOT_OTA_FALLBACK_LKG) ? rc.lkg_url : rc.target_url;
     const char *dl_sha = (rc.state == PYLOT_OTA_FALLBACK_LKG) ? rc.lkg_sha : rc.target_sha;
-    esp_err_t oerr = run_pull_ota(ota0, dl_url, dl_sha);
+#ifdef PYLOTOS_OTA_PUBKEY_PEM
+    const char *dl_sig = (rc.state == PYLOT_OTA_FALLBACK_LKG) ? NULL : rc.target_sig;
+#else
+    const char *dl_sig = NULL;
+#endif
+    esp_err_t oerr = run_pull_ota(ota0, dl_url, dl_sha, dl_sig);
     if (oerr == ESP_OK) {
         nvs_save_state(PYLOT_OTA_VERIFYING, 0, ESP_OK);
         esp_restart();

@@ -1,0 +1,6 @@
+# PylotOS Opt-In Security Profile: HMAC-Based NVS Encryption (`hmac_nvs`)
+# Works on ESP32-S3 and ESP32-C6 WITHOUT full Flash Encryption by deriving XTS-AES
+# NVS keys at runtime from a single read-protected eFuse HMAC key (nvs_keys @ 0x12000).
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y
+CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=0
