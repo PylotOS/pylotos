@@ -372,6 +372,12 @@ def test_qemu_smoke_flash_builder_and_log_analyzer(tmp_path: Path) -> None:
     assert data[:4] == b"\xe9\x04\x02\x20"
     assert data[-4:] == b"\xff\xff\xff\xff"
 
+    efuse_img = qemu_smoke.prepare_virtual_efuse(tmp_path / "efuse.bin")
+    efuse = efuse_img.read_bytes()
+    assert len(efuse) == 1024
+    assert efuse[0x40] == 0x01  # BLK_VERSION_MAJOR = 1 (ADC calib V1)
+    assert efuse[0x18:0x1E] == bytes((0x54, 0x4F, 0x4C, 0x59, 0x50, 0x02))
+
     good = qemu_smoke.analyze_boot_log(
         [
             "ESP-ROM:esp32s3-20210327",

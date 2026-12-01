@@ -71,6 +71,26 @@ def prepare_virtual_flash(
     return out_flash
 
 
+def prepare_virtual_efuse(out_efuse: Path) -> Path:
+    """Create a 1024-byte ESP32-S3 virtual eFuse image with factory ADC calib v1 & MAC.
+
+    Real ESP32-S3 silicon ships with ``BLK_VERSION_MAJOR=1`` burned into BLOCK2
+    (``EFUSE_RD_SYS_PART1_DATA4_REG`` = ``0x6C``, offset ``0x40`` from ``0x2C``).
+    With an all-zero eFuse file, ESP-IDF's early ``adc2_init_code_calibration()``
+    constructor falls back to self-calibration and spins on SAR ADC hardware flags
+    that QEMU does not emulate. Supplying factory eFuse bits boots stock production
+    firmware unmodified.
+    """
+    buf = bytearray(1024)
+    # BLOCK1 (0x18..0x1D): locally-administered unicast MAC 02:50:59:4C:4F:54 ("02:PYLOT")
+    buf[0x18:0x1E] = bytes((0x54, 0x4F, 0x4C, 0x59, 0x50, 0x02))
+    # BLOCK2 bit 128..129 (0x30 + 16 = 0x40): BLK_VERSION_MAJOR = 1 (ADC calib V1)
+    buf[0x40] = 0x01
+    out_efuse.parent.mkdir(parents=True, exist_ok=True)
+    out_efuse.write_bytes(buf)
+    return out_efuse
+
+
 def analyze_boot_log(lines: list[str]) -> QemuSmokeResult:
     """Evaluate captured ESP32-S3 QEMU UART lines against PylotOS boot milestones."""
     res = QemuSmokeResult(ok=False, lines=list(lines))
@@ -125,6 +145,7 @@ def run_qemu_smoke(
             flash_size_mb=flash_size_mb,
             flash_offset=flash_offset,
         )
+        efuse_img = prepare_virtual_efuse(Path(tmp) / "efuse.bin")
         cmd = [
             resolved_qemu,
             "-display",
@@ -135,8 +156,12 @@ def run_qemu_smoke(
             "esp32s3",
             "-drive",
             f"file={flash_img},if=mtd,format=raw",
+            "-drive",
+            f"file={efuse_img},if=none,format=raw,id=efuse",
             "-global",
-            "driver=timer.esp32c3.timg,property=wdt_disable,value=true",
+            "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
+            "-global",
+            "driver=timer.esp32s3.timg,property=wdt_disable,value=true",
             "-no-reboot",
             "-serial",
             "stdio",
