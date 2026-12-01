@@ -249,7 +249,7 @@ class AtomicFileWriter:
         self._hash = None
         self._size = 0
 
-    def begin(self, rel_path, expected_sha256=None, make_backup=True):
+    def begin(self, rel_path, expected_sha256=None, make_backup=True, quota_kb=0):
         self.abort()
         clean_rel, dst_path = resolve_apps_path(rel_path)
         _ensure_dir(_APPS_ROOT)
@@ -260,6 +260,8 @@ class AtomicFileWriter:
         self._tmp_path = _join(_APPS_ROOT, _TMP_UPLOAD)
         self._expected_sha = str(expected_sha256 or "").strip().lower()
         self._make_backup = bool(make_backup)
+        self._quota_kb = max(0, int(quota_kb or 0))
+        self._existing_size = _file_size(dst_path) if _exists(dst_path) else 0
         self._hash = hashlib.sha256()
         self._size = 0
         self._fp = open(self._tmp_path, "wb")
@@ -269,9 +271,13 @@ class AtomicFileWriter:
             raise OSError("No active app upload")
         if not chunk:
             return 0
+        next_size = self._size + len(chunk)
+        if self._quota_kb > 0:
+            delta = max(0, next_size - self._existing_size)
+            check_quota(delta, quota_kb=self._quota_kb)
         self._fp.write(chunk)
         self._hash.update(chunk)
-        self._size += len(chunk)
+        self._size = next_size
         return self._size
 
     def finish(self):
@@ -613,3 +619,274 @@ class AppLogBuffer:
 
 
 log_buf = AppLogBuffer()
+
+
+# --- `/apps` Storage Quota & App Store Catalog (`apps-index.json` / `.pylot-app`) ---
+
+
+def _dir_size_bytes(path):
+    if not _exists(path):
+        return 0
+    if not _is_dir(path):
+        return _file_size(path)
+    total = 0
+    try:
+        names = os.listdir(path)
+    except Exception:
+        return 0
+    for name in names:
+        total += _dir_size_bytes(_join(path, name))
+    return total
+
+
+def apps_usage_bytes():
+    """Return total byte footprint currently occupied under `/apps`."""
+    return _dir_size_bytes(_APPS_ROOT)
+
+
+def check_quota(extra_bytes=0, quota_kb=0):
+    """Enforce optional `/apps` storage quota (`quota_kb > 0`), raising ValueError if exceeded."""
+    qkb = int(quota_kb or 0)
+    if qkb <= 0:
+        return True
+    used = apps_usage_bytes()
+    limit = qkb * 1024
+    if (used + int(extra_bytes or 0)) > limit:
+        raise ValueError(
+            "App storage quota exceeded ({} + {} B > {} KiB)".format(used, int(extra_bytes or 0), qkb)
+        )
+    return True
+
+
+def _board_caps_set(board_caps=None):
+    if board_caps is not None:
+        return {str(c).strip().lower() for c in board_caps if str(c).strip()}
+    try:
+        import hal
+
+        binfo = hal.board_info() if hasattr(hal, "board_info") else {}
+        return {str(c).strip().lower() for c in (binfo.get("caps") or [])}
+    except Exception:
+        return set()
+
+
+def _board_chip(chip=None):
+    if chip is not None:
+        return str(chip).strip().lower()
+    try:
+        import hal
+
+        binfo = hal.board_info() if hasattr(hal, "board_info") else {}
+        return str(binfo.get("chip", "") or "").strip().lower()
+    except Exception:
+        return ""
+
+
+def verify_catalog_signature(index_doc):
+    """Verify optional ECDSA-P256 `signature` on an `apps-index.json` catalog via `sys_ota`."""
+    if not isinstance(index_doc, dict):
+        return False
+    sig = str(index_doc.get("signature", "") or "").strip().lower()
+    if not sig:
+        return True
+    payload = dict(index_doc)
+    payload.pop("signature", None)
+    # Canonical deterministic JSON digest (sorted keys)
+    keys = sorted(payload.keys())
+    canon = "{" + ",".join(json.dumps(k) + ":" + json.dumps(payload[k]) for k in keys) + "}"
+    digest = binascii.hexlify(hashlib.sha256(canon.encode("utf-8")).digest()).decode("utf-8")
+    try:
+        import sys_ota
+
+        if hasattr(sys_ota, "verify_ecdsa"):
+            return bool(sys_ota.verify_ecdsa(digest, sig))
+    except Exception:
+        return False
+    return False
+
+
+def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False):
+    """Filter an `apps-index.json` catalog against active board `HAL_CAP_*` capabilities & chip."""
+    if not isinstance(index_doc, dict) or not isinstance(index_doc.get("apps"), list):
+        raise ValueError("Invalid apps-index.json catalog schema")
+    caps = _board_caps_set(board_caps)
+    cur_chip = _board_chip(chip)
+    installed_map = {}
+    for it in list_apps().get("apps", []):
+        installed_map[it["name"]] = (it.get("meta") or {}).get("version", "")
+
+    entries = []
+    for raw in index_doc["apps"]:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            aid = normalize_app_name(raw.get("id") or raw.get("name") or "")
+        except ValueError:
+            continue
+        req_caps = [str(c).strip().lower() for c in (raw.get("requires_caps") or []) if str(c).strip()]
+        missing = [c for c in req_caps if c not in caps]
+        chips = [str(c).strip().lower() for c in (raw.get("chips") or []) if str(c).strip()]
+        chip_ok = (not chips) or (not cur_chip) or (cur_chip in chips)
+        compat = (not missing) and chip_ok
+        if only_compatible and not compat:
+            continue
+        inst_ver = installed_map.get(aid, "")
+        cat_ver = str(raw.get("version", "0.1.0") or "0.1.0")
+        entries.append(
+            {
+                "id": aid,
+                "name": str(raw.get("name", aid) or aid),
+                "version": cat_ver,
+                "type": str(raw.get("type", "app") or "app").lower(),
+                "description": str(raw.get("description", "") or ""),
+                "author": str(raw.get("author", "") or ""),
+                "requires_caps": req_caps,
+                "missing_caps": missing,
+                "chips": chips,
+                "compatible": compat,
+                "installed": aid in installed_map,
+                "installed_version": inst_ver,
+                "update_available": (aid in installed_map) and bool(inst_ver) and (inst_ver != cat_ver),
+                "bundle_url": str(raw.get("bundle_url", "") or ""),
+                "bundle_sha256": str(raw.get("bundle_sha256", "") or "").lower(),
+                "bundle_sig": str(raw.get("bundle_sig", "") or "").lower(),
+            }
+        )
+    return {
+        "schema_version": int(index_doc.get("schema_version", 1) or 1),
+        "catalog_name": str(index_doc.get("name", "PylotOS App Store") or "PylotOS App Store"),
+        "apps": entries,
+    }
+
+
+def install_pylot_app_bundle(raw_bytes, board_caps=None, expected_sha256=None, quota_kb=0):
+    """Validate and atomically install a `.pylot-app` (`pylot-app-v1`) JSON bundle into `/apps/<id>/`."""
+    if isinstance(raw_bytes, str):
+        raw = raw_bytes.encode("utf-8")
+    else:
+        raw = bytes(raw_bytes)
+    bundle_sha = binascii.hexlify(hashlib.sha256(raw).digest()).decode("utf-8").lower()
+    exp = str(expected_sha256 or "").strip().lower()
+    if exp and bundle_sha != exp:
+        raise ValueError("Bundle SHA-256 mismatch")
+
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise ValueError("Invalid .pylot-app JSON bundle: " + str(exc)) from exc
+    if not isinstance(doc, dict) or doc.get("format") != "pylot-app-v1":
+        raise ValueError("Unsupported bundle format (expected 'pylot-app-v1')")
+
+    app_id = normalize_app_name(doc.get("id") or "")
+    caps = _board_caps_set(board_caps)
+    req_caps = [str(c).strip().lower() for c in (doc.get("requires_caps") or []) if str(c).strip()]
+    missing = [c for c in req_caps if c not in caps]
+    if missing:
+        raise ValueError("Board missing required capabilities: " + ", ".join(missing))
+
+    files = doc.get("files")
+    if not isinstance(files, dict) or not files:
+        raise ValueError("Bundle contains no files")
+
+    decoded_files = []
+    total_bytes = 0
+    for rel_name, fspec in files.items():
+        if "/" in str(rel_name) or "\\" in str(rel_name) or not _is_valid_segment(str(rel_name)):
+            raise ValueError("Invalid bundle filename: " + str(rel_name))
+        if isinstance(fspec, dict):
+            b64_s = fspec.get("content_b64")
+            if b64_s is not None:
+                fdata = binascii.a2b_base64(str(b64_s).encode("utf-8"))
+            else:
+                fdata = str(fspec.get("content", "")).encode("utf-8")
+            fsha = str(fspec.get("sha256", "") or "").strip().lower()
+        else:
+            fdata = str(fspec).encode("utf-8")
+            fsha = ""
+        actual_sha = binascii.hexlify(hashlib.sha256(fdata).digest()).decode("utf-8").lower()
+        if fsha and actual_sha != fsha:
+            raise ValueError("File SHA-256 mismatch for " + str(rel_name))
+        total_bytes += len(fdata)
+        decoded_files.append((str(rel_name), fdata, actual_sha))
+
+    check_quota(total_bytes, quota_kb=quota_kb)
+
+    written = []
+    for rel_name, fdata, fsha in decoded_files:
+        w = AtomicFileWriter()
+        w.begin(app_id + "/" + rel_name, expected_sha256=fsha, make_backup=True, quota_kb=quota_kb)
+        w.write(fdata)
+        written.append(w.finish())
+
+    # Write manifest.json automatically if bundle declares a service and didn't include one
+    has_manifest = any(r[0] == "manifest.json" for r in decoded_files)
+    if not has_manifest:
+        manifest_obj = {
+            "id": app_id,
+            "name": str(doc.get("name", app_id) or app_id),
+            "version": str(doc.get("version", "0.1.0") or "0.1.0"),
+            "type": str(doc.get("type", "app") or "app").lower(),
+            "entry": str(doc.get("entry", "main.py") or "main.py"),
+            "on_boot": bool(doc.get("on_boot", False)),
+            "delay_s": float(doc.get("delay_s", 0) or 0),
+            "max_heap_kb": int(doc.get("max_heap_kb", 0) or 0),
+            "requires_caps": req_caps,
+        }
+        w = AtomicFileWriter()
+        w.begin(app_id + "/manifest.json", make_backup=False, quota_kb=quota_kb)
+        w.write(json.dumps(manifest_obj).encode("utf-8"))
+        w.finish()
+
+    meta = {
+        "source": "app_store",
+        "version": str(doc.get("version", "0.1.0") or "0.1.0"),
+        "type": str(doc.get("type", "app") or "app").lower(),
+        "bundle_sha256": bundle_sha,
+    }
+    write_app_meta(app_id, meta)
+    return {
+        "ok": True,
+        "app": app_id,
+        "version": meta["version"],
+        "type": meta["type"],
+        "files": [x["path"] for x in written],
+        "size": total_bytes,
+        "bundle_sha256": bundle_sha,
+    }
+
+
+def install_from_catalog(app_id, index_doc, fetch_fn=None, board_caps=None, chip=None, quota_kb=0):
+    """Install a compatible app/service from an `apps-index.json` catalog."""
+    if not verify_catalog_signature(index_doc):
+        raise ValueError("Catalog ECDSA signature verification failed")
+    clean_id = normalize_app_name(app_id)
+    cat = filter_catalog(index_doc, board_caps=board_caps, chip=chip, only_compatible=False)
+    entry = None
+    for item in cat["apps"]:
+        if item["id"] == clean_id:
+            entry = item
+            break
+    if entry is None:
+        raise ValueError("App not found in catalog: " + clean_id)
+    if not entry["compatible"]:
+        raise ValueError(
+            "App '{}' incompatible (missing caps: {})".format(
+                clean_id, ", ".join(entry["missing_caps"]) or "chip"
+            )
+        )
+    url = entry.get("bundle_url", "")
+    if not url:
+        raise ValueError("Catalog entry missing bundle_url")
+    if callable(fetch_fn):
+        raw = fetch_fn(url)
+    else:
+        import sys_ota
+
+        raw = sys_ota.http_get(url)
+    return install_pylot_app_bundle(
+        raw,
+        board_caps=board_caps,
+        expected_sha256=entry.get("bundle_sha256") or None,
+        quota_kb=quota_kb,
+    )
+

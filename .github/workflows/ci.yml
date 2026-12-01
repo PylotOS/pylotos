@@ -195,3 +195,47 @@ jobs:
             dist/manifest.json
             dist/SHA256SUMS.txt
           retention-days: 14
+
+  qemu-smoke:
+    name: QEMU Boot Smoke (ESP32-S3)
+    runs-on: ubuntu-latest
+    needs: [build-firmware]
+    container:
+      image: espressif/idf:v5.5.6
+    steps:
+      - name: Configure git safe directories
+        run: git config --global --add safe.directory "*"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download ESP32-S3 Cardputer ADV firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: pylotos-m5stack_cardputer_adv-firmware
+          path: dist/m5stack_cardputer_adv
+
+      - name: Cache Espressif qemu-xtensa toolchain
+        id: cache-qemu
+        uses: actions/cache@v4
+        with:
+          path: /opt/esp/tools/qemu-xtensa
+          key: qemu-xtensa-idf556-v1
+
+      - name: Install qemu-xtensa if not cached
+        if: steps.cache-qemu.outputs.cache-hit != 'true'
+        run: |
+          python3 /opt/esp/idf/tools/idf_tools.py install qemu-xtensa
+
+      - name: Boot compiled ESP32-S3 full.bin in QEMU & verify boot milestones
+        run: |
+          . /opt/esp/idf/export.sh
+          QEMU_BIN="$(find /opt/esp/tools/qemu-xtensa -name qemu-system-xtensa -type f | head -n 1)"
+          if [ -z "$QEMU_BIN" ]; then
+            QEMU_BIN="$(command -v qemu-system-xtensa)"
+          fi
+          FULL_BIN="$(ls dist/m5stack_cardputer_adv/pylotos-m5stack_cardputer_adv-*-full.bin | head -n 1)"
+          python3 tools/qemu_smoke.py "$FULL_BIN" --flash-mb 8 --offset 0x0 --timeout 35 --qemu-bin "$QEMU_BIN"
+

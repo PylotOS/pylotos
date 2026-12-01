@@ -219,10 +219,16 @@ def build_board(
     recovery_bin: Path | None = None,
     security_profile: str | None = None,
     debug_sanitizers: bool = False,
+    enable_lvgl: bool = False,
 ) -> Path:
     """Compile and package `asym-v1` OTA + merged FULL firmware binaries for a single board."""
     meta = load_board_meta(board)
     chip = meta["chip"]
+    if enable_lvgl and int(meta.get("psram_mb", 0) or 0) < 4:
+        raise ValueError(
+            f"--enable-lvgl requires >= 4 MiB PSRAM; board {board!r} has "
+            f"{meta.get('psram_mb', 0)} MiB PSRAM (use dirty-band Canvas instead)"
+        )
     board_dir = BOARDS_DIR / board
     build_dir = REPO_ROOT / "build" / board
     part_csv = REPO_ROOT / meta["partition_table"]
@@ -267,6 +273,8 @@ def build_board(
         idf_cmd.append(f"-DPYLOTOS_SECURITY_PROFILE={security_profile}")
     if debug_sanitizers:
         idf_cmd.append("-DPYLOTOS_DEBUG_SANITIZERS=ON")
+    if enable_lvgl:
+        idf_cmd.append("-DPYLOTOS_ENABLE_LVGL=ON")
     idf_cmd.append("build")
     run(idf_cmd)
 
@@ -391,6 +399,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Enable heap poisoning, stack smashing protection, GDB stub, and JTAG tracing",
     )
     parser.add_argument(
+        "--enable-lvgl",
+        action="store_true",
+        help="Enable opt-in LVGL C-HAL profile (requires >= 4 MiB PSRAM display board)",
+    )
+    parser.add_argument(
         "--version",
         default=None,
         help="Semantic version string (defaults to 0.1.0-dev.<short_sha>)",
@@ -425,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
             recovery_bin=args.recovery_bin,
             security_profile=args.security_profile,
             debug_sanitizers=args.debug_sanitizers,
+            enable_lvgl=args.enable_lvgl,
         )
     return 0
 

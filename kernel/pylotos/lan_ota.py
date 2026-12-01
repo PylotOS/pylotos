@@ -183,6 +183,14 @@ def _is_readonly_tty_cmd(cmdline):
         return len(parts) == 1 or parts[1].lower() == "status"
     if cmd == "web":
         return len(parts) == 1 or parts[1].lower() == "status"
+    if cmd == "svc":
+        return len(parts) == 1 or parts[1].lower() in ("list", "status", "json")
+    if cmd == "events":
+        return len(parts) == 1 or parts[1].lower() in ("stats", "topics")
+    if cmd == "theme":
+        return len(parts) == 1
+    if cmd == "store":
+        return len(parts) == 1 or parts[1].lower() == "quota"
     return False
 
 
@@ -935,7 +943,12 @@ class LanOtaServer:
         file_writer = app_store.AtomicFileWriter()
         try:
             gc.collect()
-            file_writer.begin(clean_rel, expected_sha256=expected_sha or None, make_backup=True)
+            file_writer.begin(
+                clean_rel,
+                expected_sha256=expected_sha or None,
+                make_backup=True,
+                quota_kb=int(cfg.get("apps_quota_kb", 0) or 0),
+            )
             rem = content_len
             while rem > 0:
                 chunk = await reader.read(min(_APP_CHUNK_BYTES, rem))
@@ -1090,6 +1103,15 @@ class LanOtaServer:
             return
 
         if path == "/api/apps/run":
+            if body.get("soft_reset"):
+                from pylotos.apps.app_runner import schedule_soft_reset_app
+
+                schedule_soft_reset_app(app_name)
+                await self._send_json(
+                    writer, 200, {"ok": True, "app": app_name, "soft_reset": True, "rebooting": True}
+                )
+                _create_task(self.ota.schedule_reboot(400, self._reboot_fn))
+                return
             if self.shell is None:
                 await self._send_json(writer, 404, {"error": "No interactive shell available"})
                 return
@@ -1493,6 +1515,12 @@ class LanOtaServer:
                 await self._send_json(writer, 200, git_sync.status())
                 return
 
+            if method == "GET" and path == "/api/services/list":
+                from pylotos.services import services
+
+                await self._send_json(writer, 200, services.status())
+                return
+
             if method == "POST" and path == "/api/apps/upload":
                 await self._handle_apps_upload(reader, writer, query_str, headers)
                 return
@@ -1538,6 +1566,9 @@ class LanOtaServer:
                 "/api/apps/action",
                 "/api/apps/git/config",
                 "/api/apps/git/sync",
+                "/api/services/start",
+                "/api/services/stop",
+                "/api/store/install",
                 "/api/tty/exec",
             ):
                 clen = int(headers.get("content-length", "0") or 0)
@@ -1571,6 +1602,49 @@ class LanOtaServer:
                     await self._handle_diag_coredump_erase(headers, writer)
                 elif path == "/api/apps/auth":
                     await self._handle_apps_auth(body, writer)
+                elif path.startswith("/api/services/"):
+                    if not self._verify_dev_token(headers):
+                        await self._send_json(writer, 401, {"error": "Missing or expired dev session token"})
+                        return
+                    from pylotos.services import services
+
+                    sname = str(body.get("service", body.get("name", "")) or "").strip()
+                    try:
+                        if path == "/api/services/start":
+                            ok = await services.start(sname)
+                        else:
+                            ok = await services.stop(sname)
+                        await self._send_json(writer, 200, {"ok": bool(ok), "status": services.status(sname)})
+                    except (OSError, ValueError) as exc:
+                        await self._send_json(writer, 404, {"error": str(exc)})
+                elif path == "/api/store/install":
+                    if not self._verify_dev_token(headers):
+                        await self._send_json(writer, 401, {"error": "Missing or expired dev session token"})
+                        return
+                    dec, rsn = policy_evaluate("apps.install", source="lan")
+                    if dec == DENY:
+                        await self._send_json(writer, 403, {"error": rsn})
+                        return
+                    try:
+                        qkb = int(cfg.get("apps_quota_kb", 0) or 0)
+                        if isinstance(body.get("bundle"), dict):
+                            res = app_store.install_pylot_app_bundle(
+                                json.dumps(body["bundle"]),
+                                expected_sha256=body.get("sha256"),
+                                quota_kb=qkb,
+                            )
+                        else:
+                            res = app_store.install_from_catalog(
+                                str(body.get("app_id", "") or ""),
+                                body.get("catalog") or {},
+                                quota_kb=qkb,
+                            )
+                        apps_scr = self._apps_screen()
+                        if apps_scr is not None:
+                            apps_scr.refresh()
+                        await self._send_json(writer, 200, res)
+                    except ValueError as exc:
+                        await self._send_json(writer, 422, {"error": str(exc)})
                 elif path == "/api/tty/exec":
                     await self._handle_tty_exec(body, headers, writer)
                 else:

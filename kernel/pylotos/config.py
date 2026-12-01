@@ -84,6 +84,9 @@ DEFAULTS = {
     "ssh_user": "admin",
     "ssh_pubkey": "",
     "charge_ma": 0,
+    "theme": "dark",          # "dark" | "light" | "high_contrast"
+    "apps_quota_kb": 0,       # 0 = unlimited (otherwise max KiB under /apps)
+    "store_catalog_url": "https://pylotos.org/apps/apps-index.json",
 }
 
 SECRET_KEYS = ("wifi_pass", "wifi2_pass", "ota_key", "admin_pass", "gh_token", "acme_dns_token")
