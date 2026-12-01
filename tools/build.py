@@ -127,13 +127,23 @@ def ensure_mpy_cross(jobs: int) -> None:
         run(["make", "-C", str(MPY_DIR / "mpy-cross"), f"-j{jobs}"])
 
 
-def build_recovery(chip: str, version: str, clean: bool = False) -> Path:
+SUPPORTED_SECURITY_PROFILES = ("hmac_nvs", "prod", "virtual_efuse", "tee_c6")
+
+
+def build_recovery(
+    chip: str,
+    version: str,
+    clean: bool = False,
+    security_profile: str | None = None,
+) -> Path:
     """Compile a SoC-specific ultra-minimal pure-C Recovery binary (`<= 736 KiB`).
 
     Args:
         chip: Espressif target (`esp32`, `esp32s3`, `esp32c3`, `esp32c6`).
         version: Semantic version string embedded into `PROJECT_VER`.
         clean: If True, remove `build/recovery/<chip>` before building.
+        security_profile: Optional opt-in profile (`hmac_nvs`, `virtual_efuse`, etc.)
+            mirrored into Recovery so NVS encryption stays synchronized with `ota_0`.
 
     Returns:
         Path to `dist/recovery/recovery-<chip>.bin`.
@@ -145,7 +155,13 @@ def build_recovery(chip: str, version: str, clean: bool = False) -> Path:
     if clean and build_dir.exists():
         shutil.rmtree(build_dir)
 
-    sdk_defaults = f"sdkconfig.defaults;sdkconfig.defaults.{chip}"
+    sdk_list = ["sdkconfig.defaults", f"sdkconfig.defaults.{chip}"]
+    if security_profile in ("hmac_nvs", "virtual_efuse", "prod"):
+        sec_path = (BOARDS_DIR / "common" / f"sdkconfig.security_{security_profile}").resolve()
+        if sec_path.is_file():
+            sdk_list.append(str(sec_path))
+    sdk_defaults = ";".join(sdk_list)
+
     idf_cmd = [
         "idf.py",
         "-C",
@@ -201,6 +217,8 @@ def build_board(
     jobs: int,
     clean: bool = False,
     recovery_bin: Path | None = None,
+    security_profile: str | None = None,
+    debug_sanitizers: bool = False,
 ) -> Path:
     """Compile and package `asym-v1` OTA + merged FULL firmware binaries for a single board."""
     meta = load_board_meta(board)
@@ -223,7 +241,9 @@ def build_board(
     # Locate or build the SoC-specific Recovery binary for `ota_1`
     rec_path = recovery_bin or (DIST_DIR / "recovery" / f"recovery-{chip}.bin")
     if not rec_path.is_file():
-        rec_path = build_recovery(chip=chip, version=version, clean=False)
+        rec_path = build_recovery(
+            chip=chip, version=version, clean=False, security_profile=security_profile
+        )
     rec_size = rec_path.stat().st_size
     if rec_size > min(RECOVERY_MAX_BYTES, ota1_size):
         raise RuntimeError(
@@ -242,8 +262,12 @@ def build_board(
         f"-DUSER_C_MODULES={CMODULES_CMAKE}",
         f"-DMICROPY_FROZEN_MANIFEST={KERNEL_MANIFEST}",
         f"-DPYLOTOS_VERSION={version}",
-        "build",
     ]
+    if security_profile:
+        idf_cmd.append(f"-DPYLOTOS_SECURITY_PROFILE={security_profile}")
+    if debug_sanitizers:
+        idf_cmd.append("-DPYLOTOS_DEBUG_SANITIZERS=ON")
+    idf_cmd.append("build")
     run(idf_cmd)
 
     out_dir = DIST_DIR / board
@@ -356,6 +380,17 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional prebuilt recovery-<chip>.bin path to embed into full.bin",
     )
     parser.add_argument(
+        "--security-profile",
+        default=None,
+        choices=list(SUPPORTED_SECURITY_PROFILES),
+        help="Optional hardware security sdkconfig overlay (hmac_nvs, prod, virtual_efuse, tee_c6)",
+    )
+    parser.add_argument(
+        "--debug-sanitizers",
+        action="store_true",
+        help="Enable heap poisoning, stack smashing protection, GDB stub, and JTAG tracing",
+    )
+    parser.add_argument(
         "--version",
         default=None,
         help="Semantic version string (defaults to 0.1.0-dev.<short_sha>)",
@@ -374,7 +409,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.build_recovery:
         chips = SUPPORTED_RECOVERY_CHIPS if args.build_recovery == "all" else (args.build_recovery,)
         for chip in chips:
-            build_recovery(chip=chip, version=version, clean=args.clean)
+            build_recovery(
+                chip=chip,
+                version=version,
+                clean=args.clean,
+                security_profile=args.security_profile,
+            )
 
     if args.board:
         build_board(
@@ -383,6 +423,8 @@ def main(argv: list[str] | None = None) -> int:
             jobs=args.jobs,
             clean=args.clean,
             recovery_bin=args.recovery_bin,
+            security_profile=args.security_profile,
+            debug_sanitizers=args.debug_sanitizers,
         )
     return 0
 

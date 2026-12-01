@@ -30,3 +30,12 @@ CONFIG_LOG_DEFAULT_LEVEL_WARN=y
 
 # Default network hostname
 CONFIG_LWIP_LOCAL_HOSTNAME="pylotos"
+
+# Deterministic / reproducible firmware images (Phase 2A)
+CONFIG_APP_REPRODUCIBLE_BUILD=y
+
+# Postmortem Flash ELF Core Dump into the 52 KiB `coredump` partition (0x13000)
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_SHA256=y
+CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=16

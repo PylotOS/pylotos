@@ -36,6 +36,8 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
+#include "mbedtls/md.h"
+#include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 #include "nvs.h"
 
@@ -45,6 +47,46 @@
 #include "py/runtime.h"
 
 #include "pylot_ota_nvs.h"
+
+#ifdef PYLOTOS_OTA_PUBKEY_PEM
+static bool verify_ota_ecdsa_sig(const char sha_hex[PYLOT_SHA256_HEX_LEN + 1],
+                                 const char *sig_hex) {
+    uint8_t der[72];
+    size_t der_len = 0;
+    if (sig_hex == NULL || !pylot_ota_rs_hex_to_der(sig_hex, der, &der_len)) {
+        return false;
+    }
+    char msg[sizeof(PYLOT_SIG_DOMAIN_PREFIX) + PYLOT_SHA256_HEX_LEN];
+    memcpy(msg, PYLOT_SIG_DOMAIN_PREFIX, sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1);
+    memcpy(msg + sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1, sha_hex, PYLOT_SHA256_HEX_LEN);
+
+    uint8_t msg_hash[32];
+    mbedtls_sha256((const unsigned char *)msg,
+                   (sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1) + PYLOT_SHA256_HEX_LEN, msg_hash, 0);
+
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    const char *pem = PYLOTOS_OTA_PUBKEY_PEM;
+    int rc = mbedtls_pk_parse_public_key(&pk, (const unsigned char *)pem, strlen(pem) + 1);
+    if (rc == 0) {
+        rc = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, msg_hash, sizeof(msg_hash), der, der_len);
+    }
+    mbedtls_pk_free(&pk);
+    return rc == 0;
+}
+#define PYLOT_OTA_SIG_ENFORCED true
+#else
+static bool verify_ota_ecdsa_sig(const char sha_hex[PYLOT_SHA256_HEX_LEN + 1],
+                                 const char *sig_hex) {
+    (void)sha_hex;
+    if (sig_hex == NULL || sig_hex[0] == '\0') {
+        return true;
+    }
+    char norm[PYLOT_SIG_HEX_LEN + 1];
+    return pylot_ota_normalize_sig_hex(sig_hex, norm);
+}
+#define PYLOT_OTA_SIG_ENFORCED false
+#endif
 
 #if MICROPY_PY_THREAD
 #define PYLOT_GIL_EXIT()  MP_THREAD_GIL_EXIT()
@@ -202,7 +244,7 @@ static mp_obj_t sys_ota_status(void) {
     uint32_t ota1_sz = (ota1 != NULL) ? ota1->size : 0;
     bool rec_present = partition_has_valid_app(ota1);
 
-    mp_obj_t d = mp_obj_new_dict(14);
+    mp_obj_t d = mp_obj_new_dict(15);
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_running_slot),
                       mp_obj_new_str(run_lbl, strlen(run_lbl)));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_boot_slot),
@@ -223,6 +265,8 @@ static mp_obj_t sys_ota_status(void) {
     mp_obj_dict_store(d, mp_obj_new_str("ota_0_size", 10), mp_obj_new_int_from_uint(ota0_sz));
     mp_obj_dict_store(d, mp_obj_new_str("ota_1_size", 10), mp_obj_new_int_from_uint(ota1_sz));
     mp_obj_dict_store(d, mp_obj_new_str("recovery_present", 16), mp_obj_new_bool(rec_present));
+    mp_obj_dict_store(d, mp_obj_new_str("sig_enforced", 12),
+                      mp_obj_new_bool(PYLOT_OTA_SIG_ENFORCED));
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_ota_status_obj, sys_ota_status);
@@ -324,15 +368,17 @@ static mp_obj_t sys_ota_boot_fail_clear(void) {
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_ota_boot_fail_clear_obj, sys_ota_boot_fail_clear);
 
 /**
- * @brief Python binding: `sys_ota.stage_pull(url, sha256, image_size=0, reboot=False) -> dict`
+ * @brief Python binding: `sys_ota.stage_pull(url, sha256, image_size=0, reboot=False, sig="") -> dict`
  *
- * Arms the `ota_1` Recovery firmware to pull `url` into `ota_0` with mandatory SHA-256.
+ * Arms the `ota_1` Recovery firmware to pull `url` into `ota_0` with mandatory SHA-256
+ * and optional ECDSA-P256 release signature verification.
  */
 static mp_obj_t sys_ota_stage_pull(size_t n_args, const mp_obj_t *args) {
     const char *url = mp_obj_str_get_str(args[0]);
     const char *sha = mp_obj_str_get_str(args[1]);
     mp_int_t image_size = (n_args >= 3 && args[2] != mp_const_none) ? mp_obj_get_int(args[2]) : 0;
     bool do_reboot = (n_args >= 4) ? mp_obj_is_true(args[3]) : false;
+    const char *sig = (n_args >= 5 && args[4] != mp_const_none) ? mp_obj_str_get_str(args[4]) : "";
 
     if (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0) {
         mp_raise_ValueError(MP_ERROR_TEXT("OTA pull URL must use https:// or http://"));
@@ -343,6 +389,9 @@ static mp_obj_t sys_ota_stage_pull(size_t n_args, const mp_obj_t *args) {
     char norm_sha[PYLOT_SHA256_HEX_LEN + 1];
     if (!pylot_ota_normalize_sha256_hex(sha, norm_sha)) {
         mp_raise_ValueError(MP_ERROR_TEXT("sha256 must be a 64-character hex string"));
+    }
+    if (!verify_ota_ecdsa_sig(norm_sha, sig)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("ECDSA-P256 OTA signature verification failed"));
     }
     if (image_size < 0) {
         mp_raise_ValueError(MP_ERROR_TEXT("image_size must be non-negative"));
@@ -372,6 +421,7 @@ static mp_obj_t sys_ota_stage_pull(size_t n_args, const mp_obj_t *args) {
 
     (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_URL, url);
     (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SHA, norm_sha);
+    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SIG, sig ? sig : "");
     (void)nvs_set_u32(h, PYLOT_NVS_KEY_TARGET_SZ, (uint32_t)image_size);
     (void)nvs_set_u8(h, PYLOT_NVS_KEY_STATE, PYLOT_OTA_PULL_PENDING);
     (void)nvs_set_u8(h, PYLOT_NVS_KEY_RETRY, 0);
@@ -398,7 +448,7 @@ static mp_obj_t sys_ota_stage_pull(size_t n_args, const mp_obj_t *args) {
     mp_obj_dict_store(d, mp_obj_new_str("ota_0_size", 10), mp_obj_new_int_from_uint(ota0->size));
     return d;
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_stage_pull_obj, 2, 4, sys_ota_stage_pull);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_stage_pull_obj, 2, 5, sys_ota_stage_pull);
 
 /**
  * @brief Python binding: `sys_ota.stage_push(sha256, token, image_size=0, port=8266, reboot=False) -> dict`

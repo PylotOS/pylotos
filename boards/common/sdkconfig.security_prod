@@ -1,0 +1,10 @@
+# PylotOS Opt-In Production Root-of-Trust Profile (`prod`)
+# Enables Secure Boot v2, AES-XTS Flash Encryption, eFuse Anti-Rollback, and NVS Encryption.
+# WARNING: Test with `--security-profile virtual_efuse` BEFORE burning real hardware eFuses!
+CONFIG_SECURE_BOOT=y
+CONFIG_SECURE_BOOT_V2_ENABLED=y
+CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
+CONFIG_SECURE_FLASH_ENC_ENABLED=y
+CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y
+CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y
+CONFIG_NVS_ENCRYPTION=y

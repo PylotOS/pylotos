@@ -59,6 +59,8 @@
 #define PYLOT_ESP_APP_DESC_MAGIC 0xABCD5432u
 #define PYLOT_HDR_CHECK_LEN      36u
 #define PYLOT_SHA256_HEX_LEN     64u
+#define PYLOT_SIG_HEX_LEN        128u
+#define PYLOT_SIG_DOMAIN_PREFIX  "pylotos-ota-v1:"
 #define PYLOT_PUSH_TOKEN_MAX     64u
 
 /**
@@ -96,25 +98,79 @@ static inline const char *pylot_ota_state_name(uint8_t state) {
 }
 
 /**
- * @brief Validate and lowercase a 64-character hexadecimal SHA-256 string.
+ * @brief Validate and lowercase a fixed-length hexadecimal string.
  */
-static inline bool pylot_ota_normalize_sha256_hex(const char *src,
-                                                  char dst[PYLOT_SHA256_HEX_LEN + 1]) {
+static inline bool pylot_ota_normalize_hex_n(const char *src, char *dst, size_t expected_len) {
     if (src == NULL || dst == NULL) {
         return false;
     }
-    size_t len = strlen(src);
-    if (len != PYLOT_SHA256_HEX_LEN) {
+    if (strlen(src) != expected_len) {
         return false;
     }
-    for (size_t i = 0; i < PYLOT_SHA256_HEX_LEN; ++i) {
+    for (size_t i = 0; i < expected_len; ++i) {
         unsigned char ch = (unsigned char)src[i];
         if (!isxdigit(ch)) {
             return false;
         }
         dst[i] = (char)tolower(ch);
     }
-    dst[PYLOT_SHA256_HEX_LEN] = '\0';
+    dst[expected_len] = '\0';
+    return true;
+}
+
+/**
+ * @brief Validate and lowercase a 64-character hexadecimal SHA-256 string.
+ */
+static inline bool pylot_ota_normalize_sha256_hex(const char *src,
+                                                  char dst[PYLOT_SHA256_HEX_LEN + 1]) {
+    return pylot_ota_normalize_hex_n(src, dst, PYLOT_SHA256_HEX_LEN);
+}
+
+/**
+ * @brief Validate and lowercase a 128-character ECDSA-P256 raw `r||s` hex signature.
+ */
+static inline bool pylot_ota_normalize_sig_hex(const char *src,
+                                               char dst[PYLOT_SIG_HEX_LEN + 1]) {
+    return pylot_ota_normalize_hex_n(src, dst, PYLOT_SIG_HEX_LEN);
+}
+
+/**
+ * @brief Encode a 128-character ECDSA-P256 `r||s` hex signature to ASN.1 DER for `mbedtls_pk_verify`.
+ */
+static inline bool pylot_ota_rs_hex_to_der(const char *sig_hex, uint8_t der_out[72],
+                                           size_t *der_len) {
+    char norm[PYLOT_SIG_HEX_LEN + 1];
+    if (der_out == NULL || der_len == NULL || !pylot_ota_normalize_sig_hex(sig_hex, norm)) {
+        return false;
+    }
+    uint8_t rs[64];
+    for (size_t i = 0; i < 64; ++i) {
+        unsigned int hi = (unsigned int)(norm[i * 2] <= '9' ? norm[i * 2] - '0'
+                                                            : norm[i * 2] - 'a' + 10);
+        unsigned int lo = (unsigned int)(norm[i * 2 + 1] <= '9' ? norm[i * 2 + 1] - '0'
+                                                                : norm[i * 2 + 1] - 'a' + 10);
+        rs[i] = (uint8_t)((hi << 4) | lo);
+    }
+    size_t pos = 2;
+    for (int part = 0; part < 2; ++part) {
+        const uint8_t *p = &rs[part * 32];
+        size_t off = 0;
+        while (off < 31 && p[off] == 0) {
+            ++off;
+        }
+        size_t plen = 32 - off;
+        bool pad = (p[off] & 0x80u) != 0;
+        der_out[pos++] = 0x02u;
+        der_out[pos++] = (uint8_t)(plen + (pad ? 1u : 0u));
+        if (pad) {
+            der_out[pos++] = 0x00u;
+        }
+        memcpy(&der_out[pos], &p[off], plen);
+        pos += plen;
+    }
+    der_out[0] = 0x30u;
+    der_out[1] = (uint8_t)(pos - 2u);
+    *der_len = pos;
     return true;
 }
 

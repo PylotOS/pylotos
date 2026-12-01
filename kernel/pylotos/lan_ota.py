@@ -32,6 +32,9 @@ from pylotos.admin import AdminController
 from pylotos.config import cfg
 from pylotos.git_sync import git_sync
 from pylotos.ota import constant_time_eq, ota_mgr, random_hex, sha256_hex
+from pylotos.policy import DENY
+from pylotos.policy import evaluate as policy_evaluate
+from pylotos.post import format_crash_qr_payload
 from pylotos.ui import theme
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
@@ -152,6 +155,8 @@ def _is_readonly_tty_cmd(cmdline):
     if cmd == "sd":
         return len(parts) == 1 or parts[1].lower() in ("status", "json", "ls")
     if cmd == "mdns":
+        return len(parts) == 1 or parts[1].lower() in ("status", "json")
+    if cmd == "coredump":
         return len(parts) == 1 or parts[1].lower() in ("status", "json")
     if cmd == "i2c":
         return len(parts) == 1 or parts[1].lower() in ("0", "1", "grove", "info", "json")
@@ -360,7 +365,10 @@ class LanOtaServer:
     async def _authorize_request(
         self, body, writer, action="ota.flash", target=None, fixed_subject=None
     ):
-        """Validate unified Admin Password / OTA key challenge-response OR request ConfirmDialog."""
+        """Validate policy gate plus unified Admin Password / OTA key challenge-response OR ConfirmDialog."""
+        decision, reason = policy_evaluate(action, target=target, source="lan")
+        if decision == DENY:
+            return (False, 403, reason)
         ota_key = cfg.effective_admin_pass()
         if ota_key:
             nonce = str(body.get("nonce", "") or "")
@@ -576,6 +584,7 @@ class LanOtaServer:
         cv = self.shell.cv if self.shell is not None else None
         url = str(body.get("url", "") or "").strip()
         sha = str(body.get("sha256", "") or tok.get("sha256", "")).strip() or None
+        sig = str(body.get("sig", "") or body.get("ota_sig", "") or "").strip()
         ver = str(body.get("version", "") or tok.get("version", ""))
         force = bool(body.get("force", True))
         pull_mode = "asym_pull" if self.ota.is_asymmetric() else "pull"
@@ -588,6 +597,7 @@ class LanOtaServer:
                     version=ver,
                     cv=cv,
                     image_size=int(body.get("size", tok.get("size", 0)) or 0),
+                    sig=sig,
                 )
                 res = {
                     "ok": True,
@@ -1282,6 +1292,10 @@ class LanOtaServer:
             return
         ctrl = self._admin_ctrl()
         if path == "/api/admin/config":
+            dec, rsn = policy_evaluate("admin.config", source="lan")
+            if dec == DENY:
+                await self._send_json(writer, 403, {"error": rsn})
+                return
             try:
                 res = ctrl.apply_patch(body)
                 await self._send_json(writer, 200, res)
@@ -1295,6 +1309,10 @@ class LanOtaServer:
             if not act:
                 await self._send_json(writer, 400, {"error": "action is required"})
                 return
+            dec, rsn = policy_evaluate("admin.action", target=act, source="lan")
+            if dec == DENY:
+                await self._send_json(writer, 403, {"error": rsn})
+                return
             try:
                 res = ctrl.run_action(act, body.get("args"))
                 await self._send_json(writer, 200, res)
@@ -1305,6 +1323,68 @@ class LanOtaServer:
             except Exception as exc:
                 await self._send_json(writer, 500, {"error": str(exc)})
             return
+
+    async def _handle_diag_coredump(self, query_str, headers, writer):
+        dec, rsn = policy_evaluate("diag.coredump", source="lan")
+        if dec == DENY:
+            await self._send_json(writer, 403, {"error": rsn})
+            return
+        cd = (
+            hal.coredump_info()
+            if hasattr(hal, "coredump_info")
+            else {"enabled": False, "present": False, "size": 0}
+        )
+        params = _parse_query(query_str)
+        raw_mode = params.get("raw") in ("1", "true", "yes")
+        if not raw_mode:
+            out = dict(cd)
+            out["crash_code"] = format_crash_qr_payload(cd)
+            await self._send_json(writer, 200, out)
+            return
+
+        if not self._verify_dev_token(headers):
+            await self._send_json(
+                writer, 401, {"error": "Missing or expired dev session token"}
+            )
+            return
+        if not cd.get("present") or not hasattr(hal, "coredump_read"):
+            await self._send_json(writer, 404, {"error": "No Flash ELF core dump present"})
+            return
+        total = int(cd.get("size", 0) or 0)
+        if total <= 0:
+            await self._send_json(writer, 404, {"error": "Core dump image is empty"})
+            return
+
+        hdr = (
+            "HTTP/1.1 200 OK\r\n"
+            "{}"
+            'Content-Disposition: attachment; filename="pylotos-coredump.elf"\r\n'
+            "Content-Type: application/octet-stream\r\n"
+            "Content-Length: {}\r\n\r\n"
+        ).format(_CORS_HEADERS, total)
+        writer.write(hdr.encode("utf-8"))
+        await writer.drain()
+        off = 0
+        while off < total:
+            chunk = hal.coredump_read(off, min(2048, total - off))
+            if not chunk:
+                break
+            writer.write(chunk)
+            await writer.drain()
+            off += len(chunk)
+
+    async def _handle_diag_coredump_erase(self, headers, writer):
+        dec, rsn = policy_evaluate("diag.coredump_erase", source="lan")
+        if dec == DENY:
+            await self._send_json(writer, 403, {"error": rsn})
+            return
+        if not self._verify_dev_token(headers):
+            await self._send_json(
+                writer, 401, {"error": "Missing or expired dev session token"}
+            )
+            return
+        ok = bool(hal.coredump_erase()) if hasattr(hal, "coredump_erase") else False
+        await self._send_json(writer, 200, {"ok": ok, "erased": ok})
 
     async def _handle_client(self, reader, writer):
         try:
@@ -1349,6 +1429,10 @@ class LanOtaServer:
 
             if method == "GET" and path == "/api/admin/state":
                 await self._handle_admin_state(query_str, writer)
+                return
+
+            if method == "GET" and path == "/api/diag/coredump":
+                await self._handle_diag_coredump(query_str, headers, writer)
                 return
 
             if method == "GET" and path == "/api/display/frame":
@@ -1439,6 +1523,7 @@ class LanOtaServer:
                 "/api/admin/auth",
                 "/api/admin/config",
                 "/api/admin/action",
+                "/api/diag/coredump/erase",
                 "/api/apps/auth",
                 "/api/apps/config",
                 "/api/apps/run",
@@ -1478,6 +1563,8 @@ class LanOtaServer:
                     await self._handle_admin_auth(body, writer)
                 elif path.startswith("/api/admin/"):
                     await self._handle_admin_json(path, body, headers, writer)
+                elif path == "/api/diag/coredump/erase":
+                    await self._handle_diag_coredump_erase(headers, writer)
                 elif path == "/api/apps/auth":
                     await self._handle_apps_auth(body, writer)
                 elif path == "/api/tty/exec":

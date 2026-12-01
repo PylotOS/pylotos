@@ -239,6 +239,7 @@ def select_release_from_manifest(manifest, current_version=None, repo=None):
             "bin": rec_entry["bin"],
             "size": int(rec_entry.get("size", 0) or 0),
             "sha256": str(rec_entry.get("sha256", "") or ""),
+            "sig": str(rec_entry.get("sig", "") or ""),
             "url": rec_url,
         }
 
@@ -253,6 +254,7 @@ def select_release_from_manifest(manifest, current_version=None, repo=None):
         "ota_bin": ota_bin,
         "ota_size": ota_size,
         "ota_sha256": entry.get("ota_sha256", ""),
+        "ota_sig": str(entry.get("ota_sig", "") or ""),
         "url": url,
         "recovery": rec_info,
     }
@@ -521,7 +523,7 @@ class OtaManager:
         self.draw_progress(cv, "Recovery OTA", "Rebooting to ota_1...", 15)
         return res
 
-    def stage_pull(self, url, sha256, image_size=0, version="", cv=None):
+    def stage_pull(self, url, sha256, image_size=0, version="", cv=None, sig=""):
         """Stage an HTTPS/HTTP Pull OTA in `pylot_ota` NVS and arm Recovery (`ota_1`)."""
         if self.busy:
             raise RuntimeError("OTA update already in progress")
@@ -531,7 +533,14 @@ class OtaManager:
         if not hasattr(sys_ota, "stage_pull"):
             raise RuntimeError("sys_ota.stage_pull() unavailable on legacy dual-OTA firmware")
 
-        res = sys_ota.stage_pull(str(url), sha, int(image_size or 0), False)
+        sig_clean = str(sig or "").strip().lower()
+        if sig_clean:
+            try:
+                res = sys_ota.stage_pull(str(url), sha, int(image_size or 0), False, sig_clean)
+            except TypeError:
+                res = sys_ota.stage_pull(str(url), sha, int(image_size or 0), False)
+        else:
+            res = sys_ota.stage_pull(str(url), sha, int(image_size or 0), False)
         self.busy = True
         self.stage = "rebooting"
         self.progress_pct = 15
@@ -563,10 +572,10 @@ class OtaManager:
         finally:
             self.busy = False
 
-    def pull_url(self, url, sha256=None, version="", cv=None, image_size=0):
+    def pull_url(self, url, sha256=None, version="", cv=None, image_size=0, sig=""):
         """Install an HTTPS `*-ota.bin` image via `asym-v1` Recovery staging or legacy pull."""
         if self.is_asymmetric() and hasattr(sys_ota, "stage_pull"):
-            self.stage_pull(url, sha256, image_size=image_size, version=version, cv=cv)
+            self.stage_pull(url, sha256, image_size=image_size, version=version, cv=cv, sig=sig)
             return str(sha256 or "").strip().lower()
 
         if self.busy:
@@ -614,6 +623,7 @@ class OtaManager:
             version=rel["release_version"],
             cv=cv,
             image_size=rel.get("ota_size", 0),
+            sig=rel.get("ota_sig", ""),
         )
         return {
             "updated": True,

@@ -41,6 +41,7 @@ ALLOW_ACTIONS = (
     "ui.state",
     "web.status",
     "admin.state",
+    "diag.coredump",
 )
 
 ASK_ACTIONS = (
@@ -64,6 +65,7 @@ ASK_ACTIONS = (
     "admin.config",
     "admin.action",
     "ssh.config",
+    "diag.coredump_erase",
     "sys.reboot",
 )
 
