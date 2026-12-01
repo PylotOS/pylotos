@@ -12,6 +12,7 @@
 #include "hal_input.h"
 #include "hal_panel_cfg.h"
 #include "hal_power_cfg.h"
+#include "hal_wireless.h"
 
 extern void boardctrl_startup(void);
 
@@ -21,7 +22,7 @@ static hal_board_desc_t s_dial_desc = {
     .chip_name = "esp32s3",
     .hw_revision = "v1.0",
     .capabilities = HAL_CAP_DISPLAY | HAL_CAP_TOUCH | HAL_CAP_RTC | HAL_CAP_AUDIO |
-                    HAL_CAP_WIFI | HAL_CAP_BLE,
+                    HAL_CAP_WIFI | HAL_CAP_BLE | HAL_CAP_NFC | HAL_CAP_USB_OTG,
     .display_width = DIAL_LCD_WIDTH,
     .display_height = DIAL_LCD_HEIGHT,
     .pmic = NULL,
@@ -78,6 +79,37 @@ static const hal_audio_cfg_t s_audio_cfg = {
     .buzzer_gpio = DIAL_BUZZER_GPIO,
 };
 
+static const hal_nfc_hw_cfg_t s_nfc_cfg = {
+    .driver_name = "ws1850s",
+    .use_spi = false,
+    .bus_port = DIAL_I2C_PORT,
+    .i2c_addr = DIAL_I2C_ADDR_RFID,
+    .cs_gpio = -1,
+    .rst_gpio = -1,
+    .irq_gpio = -1,
+};
+
+static const hal_exp_port_t s_exp_ports[] = {
+    {
+        .name = "port_a",
+        .modes = "i2c,uart,gpio",
+        .i2c_port = 1,
+        .spi_host = -1,
+        .uart_port = 1,
+        .pins = { 13, 15, -1, -1, -1, -1 },
+        .rf_sw_i2c_port = -1,
+    },
+    {
+        .name = "port_b",
+        .modes = "gpio,rmt,uart",
+        .i2c_port = -1,
+        .spi_host = -1,
+        .uart_port = 2,
+        .pins = { 1, 2, -1, -1, -1, -1 },
+        .rf_sw_i2c_port = -1,
+    },
+};
+
 esp_err_t hal_board_init(void) {
     /* Latch power-hold pin HIGH immediately so the Dial stays powered after wake-on-button. */
     gpio_reset_pin(DIAL_POWER_HOLD_GPIO);
@@ -90,6 +122,16 @@ esp_err_t hal_board_init(void) {
     s_dial_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);
     (void)hal_input_init(&s_in_cfg);
     (void)hal_audio_init(&s_audio_cfg);
+
+    static hal_wireless_board_cfg_t s_wcfg;
+    s_wcfg.reserved_pin_mask =
+        hal_gpio_bit(DIAL_POWER_HOLD_GPIO) | hal_gpio_bit(DIAL_LCD_CS_GPIO) |
+        hal_gpio_bit(DIAL_LCD_DC_GPIO) | hal_gpio_bit(DIAL_LCD_SCK_GPIO) |
+        hal_gpio_bit(DIAL_LCD_MOSI_GPIO) | hal_gpio_bit(19) | hal_gpio_bit(20);
+    s_wcfg.onboard_nfc = &s_nfc_cfg;
+    s_wcfg.exp_ports = s_exp_ports;
+    s_wcfg.exp_port_count = sizeof(s_exp_ports) / sizeof(s_exp_ports[0]);
+    hal_wireless_register_board(&s_wcfg);
     return ESP_OK;
 }
 

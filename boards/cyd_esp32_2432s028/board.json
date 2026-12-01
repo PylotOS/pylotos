@@ -10,5 +10,35 @@
   "partition_table": "partitions/partitions_4MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x1000",
-  "boot_hint": "Connect via Micro-USB / USB-C. Classic ESP32 CYD boards enter download mode automatically over CH340/CP2102 (if flashing stalls, hold the BOOT button while clicking Install)."
+  "boot_hint": "Connect via Micro-USB / USB-C. Classic ESP32 CYD boards enter download mode automatically over CH340/CP2102 (if flashing stalls, hold the BOOT button while clicking Install).",
+  "radios": {
+    "wifi": {
+      "standard": "802.11n",
+      "espnow": true
+    },
+    "ble": {
+      "stack": "nimble",
+      "version": "4.2",
+      "coded_phy": false
+    }
+  },
+  "expansion_ports": {
+    "user_ext": {
+      "modes": [
+        "i2c",
+        "uart",
+        "spi",
+        "gpio"
+      ],
+      "pins": []
+    }
+  },
+  "wired": {
+    "twai_native": true,
+    "twai_controllers": 1,
+    "rs485_uart_hw": true,
+    "rmii_emac": true,
+    "usb_ncm": false,
+    "spi_eth_ready": true
+  }
 }

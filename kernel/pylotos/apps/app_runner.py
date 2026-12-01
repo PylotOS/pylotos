@@ -212,8 +212,18 @@ class AppRunnerScreen:
         self._child_tasks = []
 
     def _teardown_isolation(self):
-        """Restore `sys.path` and unload non-frozen user modules imported during app execution."""
+        """Restore `sys.path`, release app-owned C HAL wireless/audio handles, and unload modules."""
         self._cancel_child_tasks()
+        if hasattr(hal, "wireless_reset_app_handles"):
+            try:
+                hal.wireless_reset_app_handles()
+            except Exception:
+                pass
+        if hasattr(hal, "audio_close"):
+            try:
+                hal.audio_close()
+            except Exception:
+                pass
         for p in self._added_sys_paths:
             if p in sys.path:
                 try:

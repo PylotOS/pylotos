@@ -79,6 +79,7 @@ PylotOS USB TTY Commands:
   web [status|on|off|https|acme|selfsigned]  Manage C WebServer (:80/:443) & Let's Encrypt
   admin | setup | mc         Launch full-screen windowed Control Center TUI
   ip [status|dhcp|static <ip> <mask> <gw> [dns]]  Configure DHCP or Static IPv4
+  wired [status|net|can|rs485|reset]  Inspect Ethernet/USB-NCM routing, CAN & RS-485
   ssh [status|on|off|port <n>|user <u>|pubkey <key|clear>]  Manage Core 0 SSHv2 (:22)
   ota [status|check|update|rollback]  Inspect or trigger OS Dual-OTA firmware updates
   beep [freq_hz]             Play a short diagnostic tone
@@ -1075,6 +1076,88 @@ def execute_command(line, shell=None):
             except Exception as exc:
                 return ("Softboot failed: {}".format(exc), None)
         return ("Usage: store [quota | softboot <app>]", None)
+
+    if cmd == "wireless":
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "region" and len(parts) >= 3:
+            if hasattr(hal, "rf") and hasattr(hal.rf, "set_region"):
+                try:
+                    hal.rf.set_region(parts[2].upper())
+                    cfg.set("rf_region", parts[2].upper(), save=True)
+                    return ("RF region set to {}.".format(parts[2].upper()), None)
+                except Exception as exc:
+                    return ("RF region error: {}".format(exc), None)
+            return ("hal.rf unavailable.", None)
+        if sub == "reset":
+            n = hal.wireless_reset_app_handles() if hasattr(hal, "wireless_reset_app_handles") else 0
+            return ("Released {} app-owned wireless handles (OS net preserved).".format(n), None)
+        desc = hal.describe()
+        out = {
+            "wireless": desc.get("wireless", {}),
+            "expansion_ports": desc.get("expansion_ports", []),
+            "usb": desc.get("usb", {}),
+        }
+        if hasattr(hal, "rf") and hasattr(hal.rf, "duty_info"):
+            try:
+                out["duty"] = hal.rf.duty_info()
+            except Exception:
+                pass
+        return (json.dumps(out), None)
+
+    if cmd == "overlay":
+        from pylotos import overlays
+
+        sub = parts[1].lower() if len(parts) > 1 else "list"
+        if sub == "list":
+            cat = overlays.load_overlays()
+            lines = ["Hardware Overlays ({}):".format(len(cat))]
+            for oid in sorted(cat.keys()):
+                ov = cat[oid]
+                lines.append("  {} [{} / {} @ {}]".format(oid, ov.get("subsystem"), ov.get("driver"), ov.get("port")))
+            return ("\n".join(lines), None)
+        if sub == "apply" and len(parts) >= 3:
+            try:
+                persist = len(parts) >= 4 and parts[3].lower() in ("save", "persist", "1")
+                res = overlays.apply_overlay(parts[2], persist=persist)
+                return ("Overlay applied: {}".format(json.dumps(res)), None)
+            except Exception as exc:
+                return ("Overlay error: {}".format(exc), None)
+        if sub == "remove" and len(parts) >= 3:
+            overlays.remove_overlay(parts[2])
+            return ("Removed overlay '{}'.".format(parts[2]), None)
+        return ("Usage: overlay [list | apply <id> [save] | remove <id>]", None)
+
+    if cmd == "audio":
+        info = hal.audio_info() if hasattr(hal, "audio_info") else {"open": False}
+        return (json.dumps(info), None)
+
+    if cmd == "wired":
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "reset":
+            n = hal.wired_reset_app_handles() if hasattr(hal, "wired_reset_app_handles") else 0
+            return ("Released {} app-owned wired handles (OS net preserved).".format(n), None)
+        if sub == "net":
+            ifaces = hal.net.interfaces() if (hasattr(hal, "net") and hasattr(hal.net, "interfaces")) else {}
+            route = hal.net.active_route() if (hasattr(hal, "net") and hasattr(hal.net, "active_route")) else "none"
+            return (json.dumps({"active_route": route, "interfaces": ifaces}), None)
+        if sub == "can":
+            st = hal.can.stats() if (hasattr(hal, "can") and hasattr(hal.can, "stats")) else {"active": False}
+            return (json.dumps(st), None)
+        if sub == "rs485":
+            st = hal.rs485.stats() if (hasattr(hal, "rs485") and hasattr(hal.rs485, "stats")) else {"active": False}
+            return (json.dumps(st), None)
+        desc = hal.describe()
+        out = {
+            "wired": desc.get("wired", {}),
+            "active_route": (
+                hal.net.active_route() if (hasattr(hal, "net") and hasattr(hal.net, "active_route")) else "none"
+            ),
+            "can": hal.can.stats() if (hasattr(hal, "can") and hasattr(hal.can, "stats")) else {"active": False},
+            "rs485": (
+                hal.rs485.stats() if (hasattr(hal, "rs485") and hasattr(hal.rs485, "stats")) else {"active": False}
+            ),
+        }
+        return (json.dumps(out), None)
 
     return ("Unknown command '{}'. Type 'help' or 'repl'.".format(cmd), None)
 

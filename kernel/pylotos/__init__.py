@@ -20,6 +20,14 @@ try:
 except Exception:
     pass
 
+# Deterministically clear any app-owned wireless IRQ/attach handles left across soft-reset
+# while keeping HAL_OWNER_OS Wi-Fi / Bridge / OTA connectivity intact.
+if hasattr(hal, "wireless_reset_app_handles"):
+    try:
+        hal.wireless_reset_app_handles()
+    except Exception:
+        pass
+
 
 def info():
     """Return a combined snapshot of hardware metadata and OTA partition state.

@@ -1,0 +1,21 @@
+{
+  "id": "cardputer_adv_cap_lora1262",
+  "name": "M5Stack Cardputer ADV Cap LoRa-1262 (SX1262 + PI4IOE5V6408 P0 RF Switch)",
+  "boards": ["m5stack_cardputer_adv"],
+  "subsystem": "rf",
+  "driver": "sx1262",
+  "port": "ext_cap",
+  "params": {
+    "spi_host": 2,
+    "cs": 5,
+    "rst": 3,
+    "busy": 6,
+    "irq": 4,
+    "rf_sw_port": 0,
+    "rf_sw_addr": 67,
+    "rf_sw_pin": 0,
+    "dio2_sw": false,
+    "dio3_tcxo": true
+  },
+  "region": "EU868"
+}

@@ -63,23 +63,63 @@
 #define PYLOTOS_VERSION "0.1.0-dev"
 #endif
 
+extern const mp_obj_module_t hal_submod_net;
+extern const mp_obj_module_t hal_submod_ble;
+extern const mp_obj_module_t hal_submod_espnow;
+extern const mp_obj_module_t hal_submod_rf;
+extern const mp_obj_module_t hal_submod_nfc;
+extern const mp_obj_module_t hal_submod_ir;
+extern const mp_obj_module_t hal_submod_gnss;
+extern const mp_obj_module_t hal_submod_ieee802154;
+extern const mp_obj_fun_builtin_fixed_t hal_py_wireless_reset_app_handles_obj;
+extern const mp_obj_fun_builtin_var_t hal_py_audio_open_obj;
+extern const mp_obj_fun_builtin_var_t hal_py_audio_write_obj;
+extern const mp_obj_fun_builtin_var_t hal_py_audio_read_into_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_audio_set_volume_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_audio_close_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_audio_info_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_ulp_info_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_ulp_load_obj;
+extern const mp_obj_fun_builtin_var_t hal_py_ulp_run_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_ulp_stop_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_ulp_write_shared_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_ulp_read_shared_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_usb_info_obj;
+extern const mp_obj_fun_builtin_var_t hal_py_can_init_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_can_deinit_obj;
+extern const mp_obj_fun_builtin_var_t hal_py_can_send_obj;
+extern const mp_obj_fun_builtin_var_t hal_py_can_recv_into_obj;
+extern const mp_obj_module_t hal_submod_can;
+extern const mp_obj_module_t hal_submod_rs485;
+extern const mp_obj_fun_builtin_fixed_t hal_py_wired_reset_app_handles_obj;
+extern mp_obj_t hal_build_wireless_dict(void);
+extern mp_obj_t hal_build_wired_dict(void);
+extern mp_obj_t hal_build_exp_ports_list(void);
+extern mp_obj_t hal_build_usb_dict(void);
+
 typedef struct {
     hal_cap_flags_t flag;
     const char *name;
 } cap_entry_t;
 
 static const cap_entry_t s_cap_table[] = {
-    { HAL_CAP_DISPLAY,  "display"  },
-    { HAL_CAP_TOUCH,    "touch"    },
-    { HAL_CAP_KEYBOARD, "keyboard" },
-    { HAL_CAP_SDCARD,   "sdcard"   },
-    { HAL_CAP_BATTERY,  "battery"  },
-    { HAL_CAP_IMU,      "imu"      },
-    { HAL_CAP_RTC,      "rtc"      },
-    { HAL_CAP_AUDIO,    "audio"    },
-    { HAL_CAP_PSRAM,    "psram"    },
-    { HAL_CAP_WIFI,     "wifi"     },
-    { HAL_CAP_BLE,      "ble"      },
+    { HAL_CAP_DISPLAY,    "display"    },
+    { HAL_CAP_TOUCH,      "touch"      },
+    { HAL_CAP_KEYBOARD,   "keyboard"   },
+    { HAL_CAP_SDCARD,     "sdcard"     },
+    { HAL_CAP_BATTERY,    "battery"    },
+    { HAL_CAP_IMU,        "imu"        },
+    { HAL_CAP_RTC,        "rtc"        },
+    { HAL_CAP_AUDIO,      "audio"      },
+    { HAL_CAP_PSRAM,      "psram"      },
+    { HAL_CAP_WIFI,       "wifi"       },
+    { HAL_CAP_BLE,        "ble"        },
+    { HAL_CAP_LORA,       "lora"       },
+    { HAL_CAP_NFC,        "nfc"        },
+    { HAL_CAP_IR,         "ir"         },
+    { HAL_CAP_IEEE802154, "ieee802154" },
+    { HAL_CAP_USB_OTG,    "usb_otg"    },
+    { HAL_CAP_CAN,        "can"        },
 };
 
 static mp_obj_t caps_to_py_list(uint32_t caps) {
@@ -295,10 +335,10 @@ static mp_obj_t hal_py_describe(void) {
         rollback_pending = (ota_state == ESP_OTA_IMG_PENDING_VERIFY);
     }
 
-    mp_obj_t root = mp_obj_new_dict(10);
+    mp_obj_t root = mp_obj_new_dict(13);
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_kernel_version),
         mp_obj_new_str(PYLOTOS_VERSION, strlen(PYLOTOS_VERSION)));
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_api_version), MP_OBJ_NEW_SMALL_INT(3));
+    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_api_version), MP_OBJ_NEW_SMALL_INT(4));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_board_id),
         mp_obj_new_str(desc->board_id, strlen(desc->board_id)));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_board_name),
@@ -311,6 +351,10 @@ static mp_obj_t hal_py_describe(void) {
 
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_memory), hal_build_mem_dict());
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_buses), hal_build_bus_dict(desc));
+    mp_obj_dict_store(root, mp_obj_new_str("wireless", 8), hal_build_wireless_dict());
+    mp_obj_dict_store(root, mp_obj_new_str("wired", 5), hal_build_wired_dict());
+    mp_obj_dict_store(root, mp_obj_new_str("expansion_ports", 15), hal_build_exp_ports_list());
+    mp_obj_dict_store(root, mp_obj_new_str("usb", 3), hal_build_usb_dict());
 
     mp_obj_t ota = mp_obj_new_dict(2);
     const char *slot = (running != NULL) ? running->label : "unknown";
@@ -1398,6 +1442,40 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_coredump_info),     MP_ROM_PTR(&hal_py_coredump_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_coredump_read),     MP_ROM_PTR(&hal_py_coredump_read_obj) },
     { MP_ROM_QSTR(MP_QSTR_coredump_erase),    MP_ROM_PTR(&hal_py_coredump_erase_obj) },
+    /* Phase 4 Wireless C HAL submodules & soft-reset cleanup */
+    { MP_ROM_QSTR(MP_QSTR_net),               MP_ROM_PTR(&hal_submod_net) },
+    { MP_ROM_QSTR(MP_QSTR_ble),               MP_ROM_PTR(&hal_submod_ble) },
+    { MP_ROM_QSTR(MP_QSTR_espnow),            MP_ROM_PTR(&hal_submod_espnow) },
+    { MP_ROM_QSTR(MP_QSTR_rf),                MP_ROM_PTR(&hal_submod_rf) },
+    { MP_ROM_QSTR(MP_QSTR_nfc),               MP_ROM_PTR(&hal_submod_nfc) },
+    { MP_ROM_QSTR(MP_QSTR_ir),                MP_ROM_PTR(&hal_submod_ir) },
+    { MP_ROM_QSTR(MP_QSTR_gnss),              MP_ROM_PTR(&hal_submod_gnss) },
+    { MP_ROM_QSTR(MP_QSTR_ieee802154),        MP_ROM_PTR(&hal_submod_ieee802154) },
+    { MP_ROM_QSTR(MP_QSTR_wireless_reset_app_handles), MP_ROM_PTR(&hal_py_wireless_reset_app_handles_obj) },
+    /* Phase 4 Core 0 DMA Full-Duplex I2S Audio */
+    { MP_ROM_QSTR(MP_QSTR_audio_open),        MP_ROM_PTR(&hal_py_audio_open_obj) },
+    { MP_ROM_QSTR(MP_QSTR_audio_write),       MP_ROM_PTR(&hal_py_audio_write_obj) },
+    { MP_ROM_QSTR(MP_QSTR_audio_read_into),   MP_ROM_PTR(&hal_py_audio_read_into_obj) },
+    { MP_ROM_QSTR(MP_QSTR_audio_set_volume),  MP_ROM_PTR(&hal_py_audio_set_volume_obj) },
+    { MP_ROM_QSTR(MP_QSTR_audio_close),       MP_ROM_PTR(&hal_py_audio_close_obj) },
+    { MP_ROM_QSTR(MP_QSTR_audio_info),        MP_ROM_PTR(&hal_py_audio_info_obj) },
+    /* Phase 4 ULP-RISC-V / LP-Core Coprocessor */
+    { MP_ROM_QSTR(MP_QSTR_ulp_info),          MP_ROM_PTR(&hal_py_ulp_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_ulp_load),          MP_ROM_PTR(&hal_py_ulp_load_obj) },
+    { MP_ROM_QSTR(MP_QSTR_ulp_run),           MP_ROM_PTR(&hal_py_ulp_run_obj) },
+    { MP_ROM_QSTR(MP_QSTR_ulp_stop),          MP_ROM_PTR(&hal_py_ulp_stop_obj) },
+    { MP_ROM_QSTR(MP_QSTR_ulp_write_shared),  MP_ROM_PTR(&hal_py_ulp_write_shared_obj) },
+    { MP_ROM_QSTR(MP_QSTR_ulp_read_shared),   MP_ROM_PTR(&hal_py_ulp_read_shared_obj) },
+    /* Phase 4 Wired Network & Fieldbus C HAL submodules */
+    { MP_ROM_QSTR(MP_QSTR_can),               MP_ROM_PTR(&hal_submod_can) },
+    { MP_ROM_QSTR(MP_QSTR_rs485),             MP_ROM_PTR(&hal_submod_rs485) },
+    { MP_ROM_QSTR(MP_QSTR_wired_reset_app_handles), MP_ROM_PTR(&hal_py_wired_reset_app_handles_obj) },
+    /* Phase 4 USB OTG & Industrial CAN/TWAI (compat) */
+    { MP_ROM_QSTR(MP_QSTR_usb_info),          MP_ROM_PTR(&hal_py_usb_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_can_init),          MP_ROM_PTR(&hal_py_can_init_obj) },
+    { MP_ROM_QSTR(MP_QSTR_can_deinit),        MP_ROM_PTR(&hal_py_can_deinit_obj) },
+    { MP_ROM_QSTR(MP_QSTR_can_send),          MP_ROM_PTR(&hal_py_can_send_obj) },
+    { MP_ROM_QSTR(MP_QSTR_can_recv_into),     MP_ROM_PTR(&hal_py_can_recv_into_obj) },
 };
 static MP_DEFINE_CONST_DICT(hal_module_globals, hal_module_globals_table);
 

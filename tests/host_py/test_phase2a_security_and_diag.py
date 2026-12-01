@@ -531,7 +531,13 @@ def _extract_c_exports(c_path: Path) -> set[str]:
 
 def _extract_pyi_funcs(pyi_path: Path) -> set[str]:
     tree = ast.parse(pyi_path.read_text(encoding="utf-8"), filename=str(pyi_path))
-    return {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+    out: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            out.add(node.name)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            out.add(node.target.id)
+    return out
 
 
 def test_c_modules_pyi_stub_parity() -> None:

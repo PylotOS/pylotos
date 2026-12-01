@@ -1,0 +1,7 @@
+# Opt-in Phase 4 Cellular 4G/LTE-M/NB-IoT (`esp_modem` + lwIP PPPoS) Profile
+# Activated via `tools/build.py --enable-modem`.
+
+CONFIG_LWIP_PPP_SUPPORT=y
+CONFIG_LWIP_PPP_PAP_SUPPORT=y
+CONFIG_LWIP_PPP_CHAP_SUPPORT=y
+CONFIG_LWIP_PPP_NOTIFY_PHASE_SUPPORT=y

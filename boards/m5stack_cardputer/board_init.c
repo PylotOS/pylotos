@@ -11,6 +11,7 @@
 #include "hal_input.h"
 #include "hal_panel_cfg.h"
 #include "hal_power_cfg.h"
+#include "hal_wireless.h"
 
 extern void boardctrl_startup(void);
 
@@ -20,7 +21,7 @@ static hal_board_desc_t s_desc = {
     .chip_name = "esp32s3",
     .hw_revision = "v1.0",
     .capabilities = HAL_CAP_DISPLAY | HAL_CAP_KEYBOARD | HAL_CAP_SDCARD | HAL_CAP_BATTERY |
-                    HAL_CAP_AUDIO | HAL_CAP_WIFI | HAL_CAP_BLE,
+                    HAL_CAP_AUDIO | HAL_CAP_WIFI | HAL_CAP_BLE | HAL_CAP_IR | HAL_CAP_USB_OTG,
     .display_width = CARDPUTER_LCD_WIDTH,
     .display_height = CARDPUTER_LCD_HEIGHT,
     .pmic = NULL,
@@ -87,6 +88,26 @@ static const hal_audio_cfg_t s_audio_cfg = {
     .i2s_ws_gpio = CARDPUTER_I2S_WS_GPIO,
     .i2s_dout_gpio = CARDPUTER_I2S_DOUT_GPIO,
     .buzzer_gpio = -1,
+    .i2s_din_gpio = CARDPUTER_MIC_DATA_GPIO,
+    .rx_is_pdm = true,
+};
+
+static const hal_ir_hw_cfg_t s_ir_cfg = {
+    .tx_gpio = CARDPUTER_IR_TX_GPIO,
+    .rx_gpio = -1,
+    .carrier_hz = 38000,
+};
+
+static const hal_exp_port_t s_exp_ports[] = {
+    {
+        .name = "grove_a",
+        .modes = "i2c,uart,gpio,rmt",
+        .i2c_port = 0,
+        .spi_host = -1,
+        .uart_port = 1,
+        .pins = { CARDPUTER_GROVE_SDA_GPIO, CARDPUTER_GROVE_SCL_GPIO, -1, -1, -1, -1 },
+        .rf_sw_i2c_port = -1,
+    },
 };
 
 esp_err_t hal_board_init(void) {
@@ -96,6 +117,16 @@ esp_err_t hal_board_init(void) {
     s_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);
     (void)hal_input_init(&s_in_cfg);
     (void)hal_audio_init(&s_audio_cfg);
+
+    static hal_wireless_board_cfg_t s_wcfg;
+    s_wcfg.reserved_pin_mask =
+        hal_gpio_bit(CARDPUTER_LCD_CS_GPIO) | hal_gpio_bit(CARDPUTER_LCD_DC_GPIO) |
+        hal_gpio_bit(CARDPUTER_LCD_BL_GPIO) | hal_gpio_bit(CARDPUTER_SD_CS_GPIO) |
+        hal_gpio_bit(19) | hal_gpio_bit(20);
+    s_wcfg.onboard_ir = &s_ir_cfg;
+    s_wcfg.exp_ports = s_exp_ports;
+    s_wcfg.exp_port_count = sizeof(s_exp_ports) / sizeof(s_exp_ports[0]);
+    hal_wireless_register_board(&s_wcfg);
     return ESP_OK;
 }
 

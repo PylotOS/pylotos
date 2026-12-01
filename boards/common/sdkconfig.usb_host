@@ -1,0 +1,7 @@
+# Opt-in Phase 4 ESP32-S3 USB OTG Host Profile (external HID keyboard/mouse/hub)
+# Activated via `tools/build.py --usb-mode host` (ESP32-S3 targets only).
+
+CONFIG_USB_OTG_SUPPORTED=y
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=256
+CONFIG_USB_HOST_HW_BUFFER_BIAS_BALANCED=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y

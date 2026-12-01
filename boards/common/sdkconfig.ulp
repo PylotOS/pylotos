@@ -1,0 +1,5 @@
+# Opt-in Phase 4 ULP Coprocessor Profile (ULP-RISC-V on ESP32-S3, LP-Core on ESP32-C6)
+# Activated via `tools/build.py --enable-ulp`.
+
+CONFIG_ULP_COPROC_ENABLED=y
+CONFIG_ULP_COPROC_RESERVE_MEM=4096

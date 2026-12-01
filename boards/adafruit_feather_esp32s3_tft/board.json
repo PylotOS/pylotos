@@ -10,5 +10,35 @@
   "partition_table": "partitions/partitions_4MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
-  "boot_hint": "Hold the D0 / BOOT (GPIO0) button, tap RESET, wait 1 second, then release BOOT to enter ESP32-S3 ROM download mode."
+  "boot_hint": "Hold the D0 / BOOT (GPIO0) button, tap RESET, wait 1 second, then release BOOT to enter ESP32-S3 ROM download mode.",
+  "radios": {
+    "wifi": {
+      "standard": "802.11n",
+      "espnow": true
+    },
+    "ble": {
+      "stack": "nimble",
+      "version": "5.0",
+      "coded_phy": true
+    }
+  },
+  "expansion_ports": {
+    "user_ext": {
+      "modes": [
+        "i2c",
+        "uart",
+        "spi",
+        "gpio"
+      ],
+      "pins": []
+    }
+  },
+  "wired": {
+    "twai_native": true,
+    "twai_controllers": 1,
+    "rs485_uart_hw": true,
+    "rmii_emac": false,
+    "usb_ncm": true,
+    "spi_eth_ready": true
+  }
 }

@@ -1,0 +1,14 @@
+{
+  "id": "lilygo_t_embed_cc1101",
+  "name": "LilyGO T-Embed CC1101 Sub-GHz Expansion",
+  "boards": ["lilygo_t_embed"],
+  "subsystem": "rf",
+  "driver": "cc1101",
+  "port": "ext_cap",
+  "params": {
+    "spi_host": 2,
+    "cs": 15,
+    "irq": 4
+  },
+  "region": "EU868"
+}

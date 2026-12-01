@@ -10,5 +10,67 @@
   "partition_table": "partitions/partitions_16MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
-  "boot_hint": "Press and hold the Trackball center click button (GPIO0), flip the power switch ON (or tap RESET), wait 1 second, then release the Trackball to enter ESP32-S3 download mode."
+  "boot_hint": "Press and hold the Trackball center click button (GPIO0), flip the power switch ON (or tap RESET), wait 1 second, then release the Trackball to enter ESP32-S3 download mode.",
+  "radios": {
+    "wifi": {
+      "standard": "802.11n",
+      "espnow": true
+    },
+    "ble": {
+      "stack": "nimble",
+      "version": "5.0",
+      "coded_phy": true
+    },
+    "rf": {
+      "driver": "sx1262",
+      "spi_host": 1,
+      "shared_bus": true,
+      "cs": 9,
+      "rst": 17,
+      "busy": 13,
+      "irq": 45,
+      "dio2_sw": true,
+      "dio3_tcxo": true
+    },
+    "gnss": {
+      "driver": "uart_gnss",
+      "uart_port": 1,
+      "tx": 43,
+      "rx": 44,
+      "baud": 38400,
+      "note": "T-Deck Plus"
+    }
+  },
+  "expansion_ports": {
+    "grove_a": {
+      "modes": [
+        "i2c",
+        "gpio"
+      ],
+      "i2c_port": 0,
+      "pins": [
+        18,
+        8
+      ]
+    },
+    "uart_ext": {
+      "modes": [
+        "uart",
+        "gpio"
+      ],
+      "uart_port": 1,
+      "pins": [
+        43,
+        44
+      ]
+    }
+  },
+  "wired": {
+    "twai_native": true,
+    "twai_controllers": 1,
+    "rs485_uart_hw": true,
+    "rmii_emac": false,
+    "usb_ncm": true,
+    "spi_eth_ready": true
+  }
 }

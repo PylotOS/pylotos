@@ -12,6 +12,7 @@
 #include "hal_bus.h"
 #include "hal_input.h"
 #include "hal_panel_cfg.h"
+#include "hal_wireless.h"
 
 extern void boardctrl_startup(void);
 
@@ -20,7 +21,7 @@ static hal_board_desc_t s_desc = {
     .board_name = "Heltec WiFi LoRa 32 V3",
     .chip_name = "esp32s3",
     .hw_revision = "v3",
-    .capabilities = HAL_CAP_DISPLAY | HAL_CAP_WIFI | HAL_CAP_BLE,
+    .capabilities = HAL_CAP_DISPLAY | HAL_CAP_WIFI | HAL_CAP_BLE | HAL_CAP_LORA | HAL_CAP_USB_OTG,
     .display_width = HELTEC_V3_OLED_WIDTH,
     .display_height = HELTEC_V3_OLED_HEIGHT,
     .pmic = NULL,
@@ -52,6 +53,21 @@ static const hal_input_cfg_t s_in_cfg = {
     .single_btn_nav = true,
 };
 
+static const hal_rf_hw_cfg_t s_lora_cfg = {
+    .driver_name = "sx1262",
+    .spi_host = 1, /* SPI2_HOST */
+    .sck_gpio = 9,
+    .mosi_gpio = 10,
+    .miso_gpio = 11,
+    .cs_gpio = HELTEC_V3_LORA_CS_GPIO,
+    .rst_gpio = 12,
+    .busy_gpio = 13,
+    .irq_gpio = 14,
+    .rf_sw_i2c_port = -1,
+    .dio2_rf_switch = true,
+    .dio3_tcxo = true,
+};
+
 esp_err_t hal_board_init(void) {
     /* Power up Vext rail (active-LOW on Heltec V3) so the 0.96" OLED turns on */
     gpio_reset_pin(HELTEC_V3_VEXT_GPIO);
@@ -67,6 +83,14 @@ esp_err_t hal_board_init(void) {
     s_desc.display = hal_panel_bind(&s_panel_cfg);
     hal_boot_splash_render(s_desc.display, "HELTEC V3", PYLOTOS_VERSION);
     (void)hal_input_init(&s_in_cfg);
+
+    static hal_wireless_board_cfg_t s_wcfg;
+    s_wcfg.reserved_pin_mask =
+        hal_gpio_bit(HELTEC_V3_VEXT_GPIO) | hal_gpio_bit(HELTEC_V3_OLED_SDA_GPIO) |
+        hal_gpio_bit(HELTEC_V3_OLED_SCL_GPIO) | hal_gpio_bit(HELTEC_V3_OLED_RST_GPIO) |
+        hal_gpio_bit(19) | hal_gpio_bit(20);
+    s_wcfg.onboard_rf = &s_lora_cfg;
+    hal_wireless_register_board(&s_wcfg);
     return ESP_OK;
 }
 

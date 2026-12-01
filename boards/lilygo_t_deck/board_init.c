@@ -14,6 +14,7 @@
 #include "hal_input.h"
 #include "hal_panel_cfg.h"
 #include "hal_power_cfg.h"
+#include "hal_wireless.h"
 
 extern void boardctrl_startup(void);
 
@@ -23,7 +24,8 @@ static hal_board_desc_t s_desc = {
     .chip_name = "esp32s3",
     .hw_revision = "v1.0",
     .capabilities = HAL_CAP_DISPLAY | HAL_CAP_TOUCH | HAL_CAP_KEYBOARD | HAL_CAP_SDCARD |
-                    HAL_CAP_BATTERY | HAL_CAP_PSRAM | HAL_CAP_WIFI | HAL_CAP_BLE,
+                    HAL_CAP_BATTERY | HAL_CAP_PSRAM | HAL_CAP_WIFI | HAL_CAP_BLE |
+                    HAL_CAP_LORA | HAL_CAP_USB_OTG,
     .display_width = TDECK_LCD_WIDTH,
     .display_height = TDECK_LCD_HEIGHT,
     .pmic = NULL,
@@ -83,6 +85,28 @@ static const hal_input_cfg_t s_in_cfg = {
     .single_btn_nav = false,
 };
 
+static const hal_rf_hw_cfg_t s_lora_cfg = {
+    .driver_name = "sx1262",
+    .spi_host = TDECK_SPI_HOST, /* Shares SPI2 mutex cleanly with LCD + microSD */
+    .sck_gpio = TDECK_SPI_SCLK_GPIO,
+    .mosi_gpio = TDECK_SPI_MOSI_GPIO,
+    .miso_gpio = TDECK_SPI_MISO_GPIO,
+    .cs_gpio = TDECK_LORA_CS_GPIO,
+    .rst_gpio = 17,
+    .busy_gpio = 13,
+    .irq_gpio = 45,
+    .rf_sw_i2c_port = -1,
+    .dio2_rf_switch = true,
+    .dio3_tcxo = true,
+};
+
+static const hal_gnss_hw_cfg_t s_gnss_cfg = {
+    .uart_port = 1,
+    .tx_gpio = 43,
+    .rx_gpio = 44,
+    .baudrate = 38400,
+};
+
 esp_err_t hal_board_init(void) {
     /* Power up T-Deck peripheral rail (Display, Keyboard, Touch, SD, LoRa) */
     gpio_reset_pin(TDECK_POWER_ON_GPIO);
@@ -100,6 +124,15 @@ esp_err_t hal_board_init(void) {
     hal_boot_splash_render(s_desc.display, "LILYGO T-DECK", PYLOTOS_VERSION);
     s_desc.pmic = hal_power_bind(&s_pwr_cfg, NULL);
     (void)hal_input_init(&s_in_cfg);
+
+    static hal_wireless_board_cfg_t s_wcfg;
+    s_wcfg.reserved_pin_mask =
+        hal_gpio_bit(TDECK_POWER_ON_GPIO) | hal_gpio_bit(TDECK_LCD_CS_GPIO) |
+        hal_gpio_bit(TDECK_LCD_DC_GPIO) | hal_gpio_bit(TDECK_LCD_BL_GPIO) |
+        hal_gpio_bit(TDECK_SD_CS_GPIO) | hal_gpio_bit(19) | hal_gpio_bit(20);
+    s_wcfg.onboard_rf = &s_lora_cfg;
+    s_wcfg.onboard_gnss = &s_gnss_cfg;
+    hal_wireless_register_board(&s_wcfg);
     return ESP_OK;
 }
 

@@ -1,0 +1,6 @@
+# Opt-in Phase 4 ESP32-S3 Edge AI / DSP Profile (`ulab`, `emlearn`, ESP-NN / ESP-DL / ESP-SR)
+# Activated via `tools/build.py --enable-edge-ai` (requires ESP32-S3 with >= 8 MiB Flash).
+
+CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=y
+CONFIG_DSP_OPTIMIZED=y
+CONFIG_NN_OPTIMIZED=y

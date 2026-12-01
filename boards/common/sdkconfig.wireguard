@@ -1,0 +1,8 @@
+# Opt-in Phase 4 WireGuard VPN Profile (lwIP tunnel netif + Curve25519/ChaCha20-Poly1305)
+# Activated via `tools/build.py --enable-wireguard`.
+
+CONFIG_LWIP_NETIF_LOOPBACK=y
+CONFIG_MBEDTLS_CHACHA20_C=y
+CONFIG_MBEDTLS_POLY1305_C=y
+CONFIG_MBEDTLS_CHACHAPOLY_C=y
+CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED=y
