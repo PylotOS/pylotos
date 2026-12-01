@@ -8,5 +8,47 @@
   "psram_mb": 0,
   "partition_table": "partitions/partitions_8MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
-  "flash_offset": "0x0"
+  "flash_offset": "0x0",
+  "radios": {
+    "wifi": {
+      "standard": "802.11n",
+      "espnow": true
+    },
+    "ble": {
+      "stack": "nimble",
+      "version": "5.0",
+      "coded_phy": true
+    },
+    "nfc": {
+      "driver": "ws1850s",
+      "i2c_port": 0,
+      "addr": "0x28",
+      "shared_bus": true
+    }
+  },
+  "expansion_ports": {
+    "port_a": {
+      "modes": [
+        "i2c",
+        "uart",
+        "gpio"
+      ],
+      "i2c_port": 1,
+      "pins": [
+        13,
+        15
+      ]
+    },
+    "port_b": {
+      "modes": [
+        "gpio",
+        "rmt",
+        "uart"
+      ],
+      "pins": [
+        1,
+        2
+      ]
+    }
+  }
 }

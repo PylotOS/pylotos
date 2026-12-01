@@ -1,0 +1,7 @@
+# Opt-in Phase 4 ESP32-C6 IEEE 802.15.4 / Thread / Zigbee Profile (`ota_0 = 2176 KiB`)
+# Activated via `tools/build.py --wireless-profile 802154|thread|zigbee` (ESP32-C6 targets only).
+
+CONFIG_IEEE802154_ENABLED=y
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+CONFIG_ESP_COEX_WIFI_TO_IEEE802154_ENABLE=y
+CONFIG_IEEE802154_RX_BUFFER_SIZE=20

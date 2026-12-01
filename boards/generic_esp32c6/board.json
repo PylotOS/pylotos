@@ -9,5 +9,32 @@
   "partition_table": "partitions/partitions_4MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
-  "boot_hint": "Hold BOOT (GPIO9), press RESET (or plug in USB-C), wait 1 second, then release BOOT to enter ESP32-C6 ROM download mode."
+  "boot_hint": "Hold BOOT (GPIO9), press RESET (or plug in USB-C), wait 1 second, then release BOOT to enter ESP32-C6 ROM download mode.",
+  "radios": {
+    "wifi": {
+      "standard": "802.11ax",
+      "espnow": true,
+      "twt": true
+    },
+    "ble": {
+      "stack": "nimble",
+      "version": "5.3",
+      "coded_phy": true
+    },
+    "ieee802154": {
+      "supported": true,
+      "profile": "c6_802154"
+    }
+  },
+  "expansion_ports": {
+    "user_ext": {
+      "modes": [
+        "i2c",
+        "uart",
+        "spi",
+        "gpio"
+      ],
+      "pins": []
+    }
+  }
 }

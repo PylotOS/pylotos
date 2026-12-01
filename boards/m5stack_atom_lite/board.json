@@ -8,5 +8,51 @@
   "psram_mb": 0,
   "partition_table": "partitions/partitions_4MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
-  "flash_offset": "0x1000"
+  "flash_offset": "0x1000",
+  "radios": {
+    "wifi": {
+      "standard": "802.11n",
+      "espnow": true
+    },
+    "ble": {
+      "stack": "nimble",
+      "version": "4.2",
+      "coded_phy": false
+    },
+    "ir": {
+      "driver": "rmt_ir",
+      "tx_gpio": 12,
+      "carrier_hz": 38000
+    }
+  },
+  "expansion_ports": {
+    "grove_a": {
+      "modes": [
+        "i2c",
+        "uart",
+        "gpio",
+        "rmt"
+      ],
+      "i2c_port": 0,
+      "pins": [
+        26,
+        32
+      ]
+    },
+    "bottom_hdr": {
+      "modes": [
+        "spi",
+        "uart",
+        "gpio"
+      ],
+      "pins": [
+        19,
+        21,
+        22,
+        23,
+        25,
+        33
+      ]
+    }
+  }
 }

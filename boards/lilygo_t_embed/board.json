@@ -10,5 +10,27 @@
   "partition_table": "partitions/partitions_16MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
-  "boot_hint": "Hold down the rotary encoder center button (GPIO0) while plugging in USB-C (or pressing RESET), wait 1 second, then release to enter ESP32-S3 download mode."
+  "boot_hint": "Hold down the rotary encoder center button (GPIO0) while plugging in USB-C (or pressing RESET), wait 1 second, then release to enter ESP32-S3 download mode.",
+  "radios": {
+    "wifi": {
+      "standard": "802.11n",
+      "espnow": true
+    },
+    "ble": {
+      "stack": "nimble",
+      "version": "5.0",
+      "coded_phy": true
+    }
+  },
+  "expansion_ports": {
+    "user_ext": {
+      "modes": [
+        "i2c",
+        "uart",
+        "spi",
+        "gpio"
+      ],
+      "pins": []
+    }
+  }
 }

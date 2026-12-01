@@ -9,5 +9,27 @@
   "partition_table": "partitions/partitions_4MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
-  "boot_hint": "On Stamp-C3U, hold the central G9 button while plugging in USB-C to enter ESP32-C3 download mode; Stamp-C3 with CH9102 USB-UART enters download mode automatically."
+  "boot_hint": "On Stamp-C3U, hold the central G9 button while plugging in USB-C to enter ESP32-C3 download mode; Stamp-C3 with CH9102 USB-UART enters download mode automatically.",
+  "radios": {
+    "wifi": {
+      "standard": "802.11n",
+      "espnow": true
+    },
+    "ble": {
+      "stack": "nimble",
+      "version": "5.0",
+      "coded_phy": true
+    }
+  },
+  "expansion_ports": {
+    "user_ext": {
+      "modes": [
+        "i2c",
+        "uart",
+        "spi",
+        "gpio"
+      ],
+      "pins": []
+    }
+  }
 }

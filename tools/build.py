@@ -220,14 +220,37 @@ def build_board(
     security_profile: str | None = None,
     debug_sanitizers: bool = False,
     enable_lvgl: bool = False,
+    usb_mode: str = "jtag",
+    wireless_profile: str | None = None,
+    enable_ulp: bool = False,
+    enable_modem: bool = False,
+    enable_can: bool = False,
+    enable_edge_ai: bool = False,
+    enable_w5500: bool = False,
+    enable_wireguard: bool = False,
 ) -> Path:
     """Compile and package `asym-v1` OTA + merged FULL firmware binaries for a single board."""
     meta = load_board_meta(board)
     chip = meta["chip"]
-    if enable_lvgl and int(meta.get("psram_mb", 0) or 0) < 4:
+    flash_mb = int(meta.get("flash_mb", 4) or 4)
+    psram_mb = int(meta.get("psram_mb", 0) or 0)
+    if enable_lvgl and psram_mb < 4:
         raise ValueError(
             f"--enable-lvgl requires >= 4 MiB PSRAM; board {board!r} has "
-            f"{meta.get('psram_mb', 0)} MiB PSRAM (use dirty-band Canvas instead)"
+            f"{psram_mb} MiB PSRAM (use dirty-band Canvas instead)"
+        )
+    if usb_mode in ("cdc_msc_hid", "host") and chip != "esp32s3":
+        raise ValueError(f"--usb-mode {usb_mode!r} requires ESP32-S3 USB OTG; board {board!r} is {chip!r}")
+    if wireless_profile in ("802154", "thread", "zigbee") and chip != "esp32c6":
+        raise ValueError(
+            f"--wireless-profile {wireless_profile!r} requires ESP32-C6 IEEE 802.15.4 radio; "
+            f"board {board!r} is {chip!r}"
+        )
+    if enable_ulp and chip not in ("esp32s3", "esp32c6"):
+        raise ValueError(f"--enable-ulp requires ESP32-S3 (ULP-RISC-V) or ESP32-C6 (LP-Core); got {chip!r}")
+    if enable_edge_ai and (chip != "esp32s3" or flash_mb < 8):
+        raise ValueError(
+            f"--enable-edge-ai requires ESP32-S3 with >= 8 MiB Flash; board {board!r} is {chip}/{flash_mb} MiB"
         )
     board_dir = BOARDS_DIR / board
     build_dir = REPO_ROOT / "build" / board
@@ -275,6 +298,22 @@ def build_board(
         idf_cmd.append("-DPYLOTOS_DEBUG_SANITIZERS=ON")
     if enable_lvgl:
         idf_cmd.append("-DPYLOTOS_ENABLE_LVGL=ON")
+    if usb_mode and usb_mode != "jtag":
+        idf_cmd.append(f"-DPYLOTOS_USB_MODE={usb_mode}")
+    if wireless_profile:
+        idf_cmd.append(f"-DPYLOTOS_WIRELESS_PROFILE={wireless_profile}")
+    if enable_ulp:
+        idf_cmd.append("-DPYLOTOS_ENABLE_ULP=ON")
+    if enable_modem:
+        idf_cmd.append("-DPYLOTOS_ENABLE_MODEM=ON")
+    if enable_can:
+        idf_cmd.append("-DPYLOTOS_ENABLE_CAN=ON")
+    if enable_edge_ai:
+        idf_cmd.append("-DPYLOTOS_ENABLE_EDGE_AI=ON")
+    if enable_w5500:
+        idf_cmd.append("-DPYLOTOS_ENABLE_W5500=ON")
+    if enable_wireguard:
+        idf_cmd.append("-DPYLOTOS_ENABLE_WIREGUARD=ON")
     idf_cmd.append("build")
     run(idf_cmd)
 
@@ -404,6 +443,48 @@ def main(argv: list[str] | None = None) -> int:
         help="Enable opt-in LVGL C-HAL profile (requires >= 4 MiB PSRAM display board)",
     )
     parser.add_argument(
+        "--usb-mode",
+        default="jtag",
+        choices=["jtag", "cdc_msc_hid", "host"],
+        help="ESP32-S3 USB OTG mode (default: jtag; cdc_msc_hid or host require esp32s3)",
+    )
+    parser.add_argument(
+        "--wireless-profile",
+        default=None,
+        choices=["802154", "thread", "zigbee"],
+        help="Opt-in ESP32-C6 IEEE 802.15.4 / Thread / Zigbee profile",
+    )
+    parser.add_argument(
+        "--enable-ulp",
+        action="store_true",
+        help="Enable ULP-RISC-V (S3) or LP-Core (C6) coprocessor profile",
+    )
+    parser.add_argument(
+        "--enable-modem",
+        action="store_true",
+        help="Enable Cellular esp_modem + lwIP PPPoS profile",
+    )
+    parser.add_argument(
+        "--enable-can",
+        action="store_true",
+        help="Enable Industrial CAN 2.0A/B (TWAI) C HAL driver",
+    )
+    parser.add_argument(
+        "--enable-edge-ai",
+        action="store_true",
+        help="Enable ESP32-S3 Edge AI / INT8 SIMD profile (ulab/ESP-NN/DL/SR; >= 8 MiB flash)",
+    )
+    parser.add_argument(
+        "--enable-w5500",
+        action="store_true",
+        help="Enable W5500 SPI Ethernet driver",
+    )
+    parser.add_argument(
+        "--enable-wireguard",
+        action="store_true",
+        help="Enable WireGuard VPN (Curve25519 + ChaCha20-Poly1305) profile",
+    )
+    parser.add_argument(
         "--version",
         default=None,
         help="Semantic version string (defaults to 0.1.0-dev.<short_sha>)",
@@ -439,6 +520,14 @@ def main(argv: list[str] | None = None) -> int:
             security_profile=args.security_profile,
             debug_sanitizers=args.debug_sanitizers,
             enable_lvgl=args.enable_lvgl,
+            usb_mode=args.usb_mode,
+            wireless_profile=args.wireless_profile,
+            enable_ulp=args.enable_ulp,
+            enable_modem=args.enable_modem,
+            enable_can=args.enable_can,
+            enable_edge_ai=args.enable_edge_ai,
+            enable_w5500=args.enable_w5500,
+            enable_wireguard=args.enable_wireguard,
         )
     return 0
 

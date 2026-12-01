@@ -10,5 +10,50 @@
   "partition_table": "partitions/partitions_8MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
-  "boot_hint": "Connect USB-C (CP2102 UART bridge enters ESP32-S3 download mode automatically; if flashing stalls, hold PRG/GPIO0 while tapping RST)."
+  "boot_hint": "Connect USB-C (CP2102 UART bridge enters ESP32-S3 download mode automatically; if flashing stalls, hold PRG/GPIO0 while tapping RST).",
+  "radios": {
+    "wifi": {
+      "standard": "802.11n",
+      "espnow": true
+    },
+    "ble": {
+      "stack": "nimble",
+      "version": "5.0",
+      "coded_phy": true
+    },
+    "rf": {
+      "driver": "sx1262",
+      "spi_host": 1,
+      "cs": 8,
+      "rst": 12,
+      "busy": 13,
+      "irq": 14,
+      "dio2_sw": true,
+      "dio3_tcxo": true
+    }
+  },
+  "expansion_ports": {
+    "header_uart": {
+      "modes": [
+        "uart",
+        "gpio"
+      ],
+      "uart_port": 1,
+      "pins": [
+        45,
+        46
+      ]
+    },
+    "header_i2c": {
+      "modes": [
+        "i2c",
+        "gpio"
+      ],
+      "i2c_port": 1,
+      "pins": [
+        41,
+        42
+      ]
+    }
+  }
 }
