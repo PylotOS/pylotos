@@ -390,3 +390,54 @@ def test_overlays_ble_dfu_mqtt_ha_modbus_and_tty_commands(monkeypatch, tmp_path:
     assert "cardputer_adv_cap_lora1262" in out_ov
     out_au, _ = tty.execute_command("audio")
     assert "sample_rate" in out_au
+
+
+def test_os_examples_overlays_services_and_host_tools(tmp_path: Path) -> None:
+    """Verify all OS examples (`overlays/`, `services/`, `apps/`, `host/`) parse and execute cleanly."""
+    import ast
+    import sys
+
+    examples_dir = REPO_ROOT / "examples"
+    assert examples_dir.is_dir()
+
+    # 1. Validate JSON hardware overlay examples against kernel schema
+    from pylotos import overlays
+
+    for ov_file in sorted((examples_dir / "overlays").glob("*.json")):
+        doc = json.loads(ov_file.read_text(encoding="utf-8"))
+        board_hint = doc["boards"][0] if doc.get("boards") else "m5stack_cardputer_adv"
+        assert overlays.validate_overlay(doc, board_id=board_hint) is True
+
+    # 2. Verify on-device MicroPython services & apps avoid CPython-only constructs
+    for sub in ("services", "apps"):
+        files = sorted((examples_dir / sub).glob("*.py"))
+        assert len(files) >= 2
+        for py in files:
+            src = py.read_text(encoding="utf-8")
+            assert "from __future__ import" not in src
+            tree = ast.parse(src, filename=str(py))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute):
+                    assert node.attr not in ("removeprefix", "removesuffix", "isascii")
+
+    # 3. Execute host MCP client demo & signed App Store packager demo end-to-end
+    mcp_res = subprocess.run(
+        [sys.executable, str(examples_dir / "host" / "mcp_ai_client_demo.py")],
+        cwd=str(REPO_ROOT),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Exposed MCP tools (15):" in mcp_res.stdout
+
+    store_out = tmp_path / "demo_store"
+    pack_res = subprocess.run(
+        [sys.executable, str(examples_dir / "host" / "pack_and_sign_app_store.py"), "--out", str(store_out)],
+        cwd=str(REPO_ROOT),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Created signed App Store catalog" in pack_res.stdout
+    assert (store_out / "apps-index.json").is_file()
+    assert (store_out / "store_demo-1.0.0.pylot-app").is_file()

@@ -33,7 +33,7 @@ jobs:
         run: python -m pip install --upgrade pip ruff pytest
 
       - name: Run Ruff lint check
-        run: ruff check tools kernel tests
+        run: ruff check tools kernel tests examples
 
       - name: Run host unit tests
         run: pytest -v

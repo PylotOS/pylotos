@@ -139,6 +139,8 @@ class MqttHaService:
             await self.publish(topic, payload, retain=True)
         return len(msgs)
 
+    publish_discovery = publish_ha_discovery
+
     async def publish_state(self, state_dict):
         await self.publish("pylotos/" + self.node_id + "/state", json.dumps(state_dict), retain=False)
 

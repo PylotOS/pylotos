@@ -98,14 +98,15 @@ pylotos/
 ├── boards/          # Thin board profiles (sdkconfig, mpconfigboard, board_init.c)
 ├── cmodules/        # MicroPython USER_C_MODULES (hal, sys_ota, sys_web)
 ├── docs/            # Version-controlled Wiki tutorials & Brand Kit (docs/assets/brand/)
-├── drivers/         # Reusable pure-C ESP-IDF chip drivers & vtable headers
-├── kernel/          # Frozen MicroPython OS layer (boot.py, OTA, Wi-Fi, AppLoader)
+├── drivers/         # Reusable pure-C ESP-IDF chip & wireless drivers + vtable headers
+├── examples/        # OS services, hardware overlays, HIL apps, MCP & App Store examples
+├── kernel/          # Frozen MicroPython OS layer (boot.py, OTA, Wi-Fi, Events, Services, Store)
 ├── partitions/      # Standard 4 / 8 / 16 MiB Asymmetric Recovery-OTA partition tables
 ├── recovery/        # Pure-C board-agnostic Recovery firmware (`ota_1`, <= 736 KiB)
 ├── skills/          # Repo-packaged AI coding agent skills (`skills/pylotos-dev/SKILL.md`)
-├── tools/           # Build, signing, manifest, provisioning, static site & LAN MCP Bridge
+├── tools/           # Build, signing, manifest, provisioning, static site, QEMU & LAN MCP Bridge
 ├── website/         # GitHub Pages stylesheet & site assets (deployed via Actions)
-├── tests/           # Host unit tests (pytest) and on-device self-tests
+├── tests/           # Host C11 + Python unit tests (pytest) and on-device self-tests
 └── micropython/     # Upstream MicroPython Git submodule (unmodified)
 ```
 
@@ -113,20 +114,26 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full technical design, partition 
 
 ---
 
-## Tutorials, SDK Docs & GitHub Wiki
+## Tutorials, Examples, SDK Docs & GitHub Wiki
 
-Python SDK documentation, `.pyi` API references, and 8 runnable example apps live at **[sdk.pylotos.org](https://sdk.pylotos.org/)** (`PylotOS/pylotos-sdk`). OS & kernel tutorials live in [`docs/wiki/`](docs/wiki/) and mirror automatically to **[pylotos.org/docs](https://pylotos.org/docs/Home.html)** and the **[GitHub Wiki](https://github.com/PylotOS/pylotos/wiki)**:
+Python SDK documentation (18 guides), `.pyi` API references, and **16 runnable UI/Wireless/Audio apps** live at **[sdk.pylotos.org](https://sdk.pylotos.org/)** (`PylotOS/pylotos-sdk`). OS-level services, overlays, and host scripts live in [`examples/`](examples/), and **22 OS & kernel tutorials** live in [`docs/wiki/`](docs/wiki/):
 
-- **[PylotOS Developer SDK (`sdk.pylotos.org`)](https://sdk.pylotos.org/)** — `pylotos.ui` HMI, `pylotos.wireless` zero-copy helpers, 30-board `pylotos-sim`, and 8 runnable examples
-- [Getting Started](docs/wiki/Getting-Started.md) — Clone, test locally, and build firmware (`ESP-IDF v5.5.6`)
-- [Supported Boards Matrix](docs/wiki/Supported-Boards.md) — All 30 ESP32 / S3 / C3 / C6 board profiles
-- [Tutorial: Unified Hybrid Asymmetric Recovery-OTA (`asym-v1`)](docs/wiki/Tutorial-Asymmetric-OTA-and-Recovery.md) — Consolidated 4/8/16 MiB partitions, 736 KiB pure-C Pull/Push Recovery, ECDSA-P256 signing & Safe Mode
-- [Tutorial: Security, Crash Diagnostics & LAN AI MCP Bridge](docs/wiki/Tutorial-Security-Diagnostics-and-MCP-Bridge.md) — HMAC NVS / SBv2 / C6 TEE, `policy.py`, ELF Core Dump + QR, `esp_pm` Light Sleep, Improv Wi-Fi & 15-tool MCP Bridge
-- [Tutorial: OS EventBus, Services, App Store & QEMU CI](docs/wiki/Tutorial-Events-Services-and-App-Store.md) — PubSub `events.py`, isolated `app_runner`, `/apps/services/`, `.pylot-app` catalog & ESP32-S3 QEMU smoke CI
-- [Tutorial: Wireless C HAL, Overlays, DMA Audio & Opt-In Profiles](docs/wiki/Tutorial-Wireless-HAL-Audio-and-Ecosystem.md) — `hal.net/ble/espnow/rf/nfc/ir/gnss/ieee802154`, pin-guarded `attach()`, Cap LoRa-1262 overlay, `EU868` duty-cycle, Core 0 I2S audio, MQTT-HA & CAN/Modbus
+- **[PylotOS Developer SDK (`sdk.pylotos.org`)](https://sdk.pylotos.org/)** — `pylotos.ui` HMI, `pylotos.wireless` zero-copy helpers, 30-board `pylotos-sim`, and 16 runnable examples
+- **[OS, Service, Overlay & Host Examples (`examples/`)](examples/README.md)** — MQTT-HA & Modbus/CAN `/apps/services/`, Cap LoRa-1262 & CC1101 `.overlays`, HIL bench, MCP client & `.pylot-app` packager
+- [Getting Started](docs/wiki/Getting-Started.md) & [Supported Boards Matrix (30 Boards)](docs/wiki/Supported-Boards.md)
+- [Tutorial: Unified Hybrid Asymmetric Recovery-OTA (`asym-v1`)](docs/wiki/Tutorial-Asymmetric-OTA-and-Recovery.md)
+- [Tutorial: Security Hardening, Policy Gate & Crash CoreDump QR](docs/wiki/Tutorial-Security-Diagnostics-and-MCP-Bridge.md)
+- [Tutorial: LAN AI MCP Bridge (15 Tools) & Agent Skills](docs/wiki/Tutorial-LAN-AI-MCP-Bridge.md)
+- [Tutorial: Power Management (`esp_pm`), ULP Coprocessors & Zero-Touch Onboarding](docs/wiki/Tutorial-Power-Management-ULP-and-Onboarding.md)
+- [Tutorial: OS EventBus, Services, App Store & QEMU CI](docs/wiki/Tutorial-Events-Services-and-App-Store.md)
+- [Tutorial: Wireless C HAL (`4W-1..3`) Overview](docs/wiki/Tutorial-Wireless-HAL-Audio-and-Ecosystem.md)
+- [Tutorial: Hardware Overlays (`overlays.py`), `board.json` v2 & GPIO Pin Guard](docs/wiki/Tutorial-Hardware-Overlays-and-Pin-Guard.md)
+- [Tutorial: Smart Home (`MQTT + Home Assistant`), Modbus RTU/TCP & CAN](docs/wiki/Tutorial-Smart-Home-MQTT-and-Industrial-Buses.md)
+- [Tutorial: Core 0 Full-Duplex DMA I2S Audio, USB OTG & Edge AI](docs/wiki/Tutorial-Audio-USB-OTG-and-Edge-AI.md)
+- [Tutorial: 6-Axis IMU, Hardware RTC, microSD `/sd/apps` & Core 0 Web/ACME/SSHv2](docs/wiki/Tutorial-Sensors-RTC-MicroSD-and-SSH.md)
 - [Tutorial: First Flash on M5Stack Cardputer ADV](docs/wiki/Tutorial-First-Flash-Cardputer-ADV.md) & [M5Stack Core2](docs/wiki/Tutorial-First-Flash-Core2.md)
 - [Tutorial: C HAL & MicroPython Architecture](docs/wiki/Tutorial-Architecture-C-and-Python.md) & [Porting a New Board](docs/wiki/Porting-a-New-Board.md)
-- [Brand Guidelines & Assets](docs/assets/brand/BRAND.md) — Master SVGs, HEX & ESP32 RGB565 palette, favicons, and embedded TFT boot splashes
+- [Brand Guidelines & Assets](docs/assets/brand/BRAND.md)
 
 ---
 
