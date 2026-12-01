@@ -170,7 +170,7 @@
 
   async function probeDevice(hostOrIp, port, timeoutMs, outerSignal) {
     const p = port || DEFAULT_PORT;
-    const ms = timeoutMs || 1200;
+    const ms = timeoutMs || 1800;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), ms);
     const onOuterAbort = () => ctrl.abort();
@@ -299,8 +299,8 @@
     const options = opts || {};
     const cleanPrefix = normalizeSubnetPrefix(prefix);
     const port = options.port || DEFAULT_PORT;
-    const concurrency = Math.max(1, Math.min(48, options.concurrency || 24));
-    const timeoutMs = options.timeoutMs || 900;
+    const concurrency = Math.max(1, Math.min(48, options.concurrency || 16));
+    const timeoutMs = options.timeoutMs || 1800;
     const signal = options.signal;
     const found = [];
     let nextOctet = 1;

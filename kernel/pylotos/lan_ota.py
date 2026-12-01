@@ -48,6 +48,8 @@ _DEV_SESSION_TTL_MS = 1800000
 _MAX_NONCES = 8
 _MAX_DEV_SESSIONS = 4
 _MAX_HEADER_BYTES = 8192
+_HEADER_READ_TIMEOUT_S = 5.0
+_TIMEOUT_ERR = getattr(asyncio, "TimeoutError", OSError)
 _PUSH_CHUNK_BYTES = 4096
 _APP_CHUNK_BYTES = 2048
 _MAX_APP_UPLOAD_BYTES = 524288
@@ -300,8 +302,15 @@ class LanOtaServer:
     async def _read_headers(self, reader):
         raw_lines = []
         total = 0
+        wait_for = getattr(asyncio, "wait_for", None)
         while True:
-            line = await reader.readline()
+            try:
+                if wait_for is not None:
+                    line = await wait_for(reader.readline(), _HEADER_READ_TIMEOUT_S)
+                else:
+                    line = await reader.readline()
+            except _TIMEOUT_ERR:
+                return None, None, "", {}
             if not line:
                 return None, None, "", {}
             total += len(line)
@@ -1417,6 +1426,12 @@ class LanOtaServer:
             method, path, query_str, headers = await self._read_headers(reader)
             if not method or not path:
                 return
+
+            if self.shell is not None and hasattr(self.shell, "wake_radio"):
+                try:
+                    self.shell.wake_radio()
+                except Exception:
+                    pass
 
             if method == "OPTIONS":
                 await self._send_response(writer, 204, b"", content_type="text/plain")

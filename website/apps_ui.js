@@ -1707,7 +1707,7 @@
             Array.from(new Set([...saved, ...catalogHosts])).map(async (h) => {
               if (signal.aborted) return;
               try {
-                upsertDevice(await OTA.probeDevice(h, OTA.DEFAULT_PORT, 1000, signal));
+                upsertDevice(await OTA.probeDevice(h, OTA.DEFAULT_PORT, 1800, signal));
               } catch (err) {
                 if (err && err.likelyMixedContent) mixedErr = true;
               }
@@ -1718,8 +1718,8 @@
           if (!signal.aborted) {
             await OTA.scanSubnet(prefix, {
               port: OTA.DEFAULT_PORT,
-              concurrency: 24,
-              timeoutMs: 900,
+              concurrency: 16,
+              timeoutMs: 1800,
               signal,
               onDevice: upsertDevice,
               onProgress: (done, total) => {
@@ -2383,7 +2383,7 @@
     Promise.all(
       autoHosts.map(async (h) => {
         try {
-          return upsertDevice(await OTA.probeDevice(h, OTA.DEFAULT_PORT, 1000));
+          return upsertDevice(await OTA.probeDevice(h, OTA.DEFAULT_PORT, 1800));
         } catch (_e) {
           return null;
         }
