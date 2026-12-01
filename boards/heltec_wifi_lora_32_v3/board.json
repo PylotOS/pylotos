@@ -7,7 +7,7 @@
   "flash_mb": 8,
   "psram_mb": 0,
   "display": "128x64 SSD1306 OLED",
-  "partition_table": "partitions/partitions_8MiB_ota.csv",
+  "partition_table": "partitions/partitions_8MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
   "boot_hint": "Connect USB-C (CP2102 UART bridge enters ESP32-S3 download mode automatically; if flashing stalls, hold PRG/GPIO0 while tapping RST)."

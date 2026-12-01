@@ -15,9 +15,9 @@ ALL_BOARDS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build-all-boards.ym
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 
 PARTITION_EXPECTATIONS = [
-    ("partitions_16MiB_ota.csv", 16 * 1024 * 1024),
-    ("partitions_8MiB_ota.csv", 8 * 1024 * 1024),
-    ("partitions_4MiB_ota.csv", 4 * 1024 * 1024),
+    ("partitions_16MiB_asym_ota.csv", 16 * 1024 * 1024, 0x3E0000, 0xB40000),
+    ("partitions_8MiB_asym_ota.csv", 8 * 1024 * 1024, 0x320000, 0x400000),
+    ("partitions_4MiB_asym_ota.csv", 4 * 1024 * 1024, 0x220000, 0x100000),
 ]
 
 REQUIRED_BOARD_FILES = (
@@ -45,21 +45,39 @@ def parse_partitions(csv_path: Path) -> list[dict]:
                 "subtype": parts[2],
                 "offset": int(parts[3], 0),
                 "size": int(parts[4], 0),
+                "flags": parts[5] if len(parts) > 5 else "",
             }
         )
     return entries
 
 
-@pytest.mark.parametrize("filename,expected_total", PARTITION_EXPECTATIONS)
-def test_dual_ota_partition_layout(filename: str, expected_total: int) -> None:
+@pytest.mark.parametrize(
+    "filename,expected_total,expected_ota0,expected_vfs", PARTITION_EXPECTATIONS
+)
+def test_asym_ota_partition_layout(
+    filename: str, expected_total: int, expected_ota0: int, expected_vfs: int
+) -> None:
     path = PARTITIONS_DIR / filename
     assert path.is_file(), f"Missing partition table: {path}"
     rows = parse_partitions(path)
     by_name = {r["name"]: r for r in rows}
 
-    # Required Dual-OTA partitions
-    for req in ("nvs", "otadata", "phy_init", "ota_0", "ota_1", "vfs"):
+    # Required Unified Asymmetric Recovery-OTA + future-proof security/diagnostics partitions
+    for req in ("nvs", "otadata", "phy_init", "nvs_keys", "coredump", "ota_0", "ota_1", "vfs"):
         assert req in by_name, f"{filename} missing required partition {req!r}"
+
+    # Web Flasher NVS v2 compatibility invariant (0x9000, 24 KiB) + alignment gap utilization
+    assert by_name["nvs"]["offset"] == 0x9000
+    assert by_name["nvs"]["size"] == 0x6000
+    assert by_name["otadata"]["offset"] == 0xF000
+    assert by_name["otadata"]["size"] == 0x2000
+    assert by_name["phy_init"]["offset"] == 0x11000
+    assert by_name["phy_init"]["size"] == 0x1000
+    assert by_name["nvs_keys"]["offset"] == 0x12000
+    assert by_name["nvs_keys"]["size"] == 0x1000
+    assert by_name["nvs_keys"]["flags"] == "encrypted"
+    assert by_name["coredump"]["offset"] == 0x13000
+    assert by_name["coredump"]["size"] == 0xD000
 
     # No overlapping ranges and sorted offsets
     prev_end = 0
@@ -73,11 +91,14 @@ def test_dual_ota_partition_layout(filename: str, expected_total: int) -> None:
         f"{filename} ends at 0x{prev_end:X}, expected 0x{expected_total:X}"
     )
 
-    # App slots must be 64 KiB aligned and identically sized
+    # App slots must be 64 KiB aligned; ota_0 < 4 MiB XIP cap; ota_1 is fixed 768 KiB Recovery
     for slot in ("ota_0", "ota_1"):
         assert by_name[slot]["offset"] % 0x10000 == 0, f"{slot} offset not 64 KiB aligned"
         assert by_name[slot]["size"] <= 0x400000, f"{slot} exceeds 4 MiB ESP32 MMU cache limit"
-    assert by_name["ota_0"]["size"] == by_name["ota_1"]["size"]
+    assert by_name["ota_0"]["offset"] == 0x20000
+    assert by_name["ota_0"]["size"] == expected_ota0
+    assert by_name["ota_1"]["size"] == 0xC0000
+    assert by_name["vfs"]["size"] == expected_vfs
 
 
 def test_board_manifests_and_ci_coverage() -> None:
@@ -88,6 +109,14 @@ def test_board_manifests_and_ci_coverage() -> None:
     assert "- m5stack_cardputer_adv" in ci_text, (
         "Active reference board m5stack_cardputer_adv missing from .github/workflows/ci.yml"
     )
+    for wf_name, wf_text in (
+        ("ci.yml", ci_text),
+        ("build-all-boards.yml", all_boards_text),
+        ("release.yml", release_text),
+    ):
+        assert "build-recovery:" in wf_text, f"{wf_name} missing 4-SoC build-recovery job"
+        for chip in ("esp32", "esp32s3", "esp32c3", "esp32c6"):
+            assert f"- {chip}" in wf_text, f"{wf_name} build-recovery missing chip {chip}"
     all_boards_dynamic = "fromJson(needs.discover.outputs.boards)" in all_boards_text
     release_dynamic = "fromJson(needs.prepare.outputs.boards)" in release_text
 

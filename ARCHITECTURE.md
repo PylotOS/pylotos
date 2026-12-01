@@ -15,37 +15,47 @@ PylotOS separates hardware control from application logic across four clean laye
      - **Input & Audio (`drivers/input/`, `drivers/audio/`):** `TCA8418` (`4×14` 3-layer QWERTY + live 56-key matrix), `74HC138`, `FT6336U`/`FT3267`/`CST816D`/`GT911`/`XPT2046` touch, rotary encoders, trackball, GPIO buttons, `ES8311`/I2S/PWM tone.
      - **Thread-Safe microSD (`drivers/storage/hal_sdcard.c`):** `sdspi` + `sdmmc` block driver guarded by `hal_spi_bus_lock()` across shared-SPI and dedicated-SPI boards.
    - **30 Thin Board Profiles (`boards/<board_id>/`)** spanning **8 hardware brands** (`M5Stack`, `Generic`, `Waveshare`, `Seeed Studio`, `LilyGO`, `Adafruit`, `Heltec`, `Sunton / CYD`), declaring pins, runtime probing, and `HAL_CAP_*` flags.
-3. **Layer 2 — MicroPython C Bindings (`cmodules/` via `USER_C_MODULES`)**
+3. **Layer 2 — MicroPython C Bindings (`cmodules/` via `USER_C_MODULES`) & Pure-C Recovery (`recovery/`)**
    - **`hal` (`cmodules/hal/mod_hal.c`):** Uniform Python API covering board telemetry (`describe()`, `mem_info()`, `bus_info()`), display DMA & RLE-565 encoder, power/haptics/charge, shared I2C, input, audio, ESP-IDF NVS v2 strings, mutex-safe microSD blocks (`sd_init`, `sd_readblocks`, `sd_writeblocks`), and native `espressif__mdns` service advertisement (`mdns_start`, `mdns_stop`).
-   - **`sys_ota` (`cmodules/sys_ota/`):** Native C streaming HTTPS/LAN OTA (`esp_https_ota`, `esp_crt_bundle`, HTTP 302 redirect handling, streaming SHA-256 verification, Dual-OTA rollback & confirmation).
-   - **`sys_web` (`cmodules/sys_web/`):** Core 0 native C App WebServer (`:80`/`:443`) + Let's Encrypt ACME v2 (`DNS-01`/`HTTP-01`), Device Control Center Web Admin (`:8080`/`:8443`), and native C SSHv2 daemon (`:22`) with PTY resize + ring-buffer bridge to Core 1.
+   - **`sys_ota` (`cmodules/sys_ota/`):** Unified Asymmetric Recovery-OTA (`asym-v1`: `stage_pull`, `stage_push`, `update_recovery`, health-gated `confirm_boot`, `boot_fail_inc`/`clear`, verified-TLS `http_get`).
+   - **`sys_web` (`cmodules/sys_web/`):** Core 0 native C App WebServer (`:80`/`:443`) + Let's Encrypt ACME v2 (`DNS-01`/`HTTP-01`), Device Control Center Web Admin (`:8080`/`:8443` with unified `/api/admin/ota/stage`), and native C SSHv2 daemon (`:22`) with PTY resize + ring-buffer bridge to Core 1.
+   - **`recovery/` (`ota_1`):** Ultra-minimal board-agnostic pure-C Recovery firmware (`<= 736 KiB` CI gate, 4 SoC binaries for all 30 boards) supporting both HTTPS/HTTP Pull (with Last-Known-Good self-healing) and token-authenticated Hybrid LAN Push (`:8266`).
 4. **Layer 3 — Frozen MicroPython Kernel (`kernel/pylotos/` + `libs/pylotos-sdk/`) & Dynamic Apps (`/apps/`, `/sd/apps/`)**
    - Frozen ROM modules survive LittleFS corruption and power-loss crashes:
-     - `pylotos.os` (cooperative `asyncio` shell + priority modal compositor), `pylotos.config` (ESP-IDF NVS v2 JSON store), `pylotos.post` (7-stage boot self-test), `pylotos.wifi` (STA failover + Static IPv4 + First-Boot Rescue AP + NTP).
+     - `pylotos.os` (cooperative `asyncio` shell + priority modal compositor + Safe Mode boot-loop guard), `pylotos.config` (ESP-IDF NVS v2 JSON store), `pylotos.post` (7-stage health-gated boot self-test), `pylotos.wifi` (STA failover + Static IPv4 + First-Boot Rescue AP + NTP).
      - `pylotos.mdns` (`<hostname>.local` + `_pylotos._tcp`, `_http._tcp`, `_https._tcp`, `_pylotos-admin._tcp`, `_ssh._tcp`).
      - `pylotos.sensors` (unified 6-axis IMU: `BMI270` / `MPU6886` / `QMI8658`), `pylotos.rtc` (`BM8563` BCD hardware RTC + POSIX timezone), `pylotos.storage` (FAT `/sd` mount + `/sd/apps` discovery).
      - `pylotos.admin` (unified Control Center across Display UI v2, `:8080`/`:8443` Web Admin, USB/SSH ANSI TUI, and `:8266` Fleet REST API), `pylotos.tui`, `pylotos.tty`, `pylotos.lan_ota`, `pylotos.ota`, `pylotos.git_sync`, `pylotos.web_service`.
    - User apps live on LittleFS (`/apps/`) or microSD (`/sd/apps/`) with 3-layer config merging, rollback backups, crash isolation, and autonomous Git Auto-Pull.
 
-## 2. Standard Dual-OTA Partition Profiles
+## 2. Unified Asymmetric Recovery-OTA Partition Profiles (`asym-v1`)
 
-| Profile | Example Target Boards | `ota_0` | `ota_1` | `vfs` (LittleFS) |
+All 30 boards share the same `0x9000`–`0x20000` prefix — preserving 100% Web Flasher NVS v2 compatibility (`nvs @ 0x9000 / 24 KiB`) while reclaiming the `0x12000..0x20000` alignment gap for `nvs_keys` (`4 KiB`) and `coredump` (`52 KiB`):
+
+| Profile | Target Boards | `ota_0` (Main PylotOS) | `ota_1` (Pure-C Recovery) | `vfs` (LittleFS) |
 | :--- | :--- | :--- | :--- | :--- |
-| `partitions_16MiB_ota.csv` | M5Stack Core2, CoreS3, LilyGO T-Deck, Waveshare Touch-LCD-2 | 4 MiB (`0x400000`) | 4 MiB (`0x400000`) | 7.875 MiB (`0x7E0000`) |
-| `partitions_8MiB_ota.csv` | Cardputer ADV, StickC Plus2, AtomS3, Generic S3, XIAO S3 | 3 MiB (`0x300000`) | 3 MiB (`0x300000`) | 1.875 MiB (`0x1E0000`) |
-| `partitions_4MiB_ota.csv` | Atom Lite, NanoC6, Generic ESP32/C3/C6, CYD, Feather S3 TFT | 1.8125 MiB (`0x1D0000`) | 1.8125 MiB (`0x1D0000`) | 256 KiB (`0x40000`) |
+| `partitions_16MiB_asym_ota.csv` | 7 × 16 MiB boards (Core2, CoreS3, Fire, T-Deck, T-Embed…) | **3.875 MiB** (`0x3E0000`) | **768 KiB** (`0xC0000` @ `0x400000`) | **11.25 MiB** (`0xB40000`) |
+| `partitions_8MiB_asym_ota.csv` | 9 × 8 MiB boards (Cardputer/ADV, StickC Plus2, AtomS3…) | **3.125 MiB** (`0x320000`) | **768 KiB** (`0xC0000` @ `0x340000`) | **4.0 MiB** (`0x400000`) |
+| `partitions_4MiB_asym_ota.csv` | 14 × 4 MiB boards (NanoC6, Atom Lite, CYD, XIAO, Generic…) | **2.125 MiB** (`0x220000`) | **768 KiB** (`0xC0000` @ `0x240000`) | **1.0 MiB** (`0x100000`) |
 
-All app slots are 64 KiB (`0x10000`) aligned. USB / Web Flasher installations write `*-full.bin` (optionally pre-patched with client-side NVS v2 at `0x9000`); GitHub & LAN OTA updates write **only** `*-ota.bin` (`0xE9` + `0xABCD5432` verified) while preserving `/apps` and NVS settings.
+All app slots are 64 KiB (`0x10000`) aligned. USB / Web Flasher `*-full.bin` images bundle both `ota_0` and the SoC-matched `recovery-<chip>.bin` in `ota_1` (optionally pre-patched with client-side NVS v2 at `0x9000`); GitHub Releases and LAN Push OTA updates stream **only** `*-ota.bin` (`0xE9` + `0xABCD5432` verified) into `ota_0` via Recovery while preserving `/apps` and NVS settings.
 
 ## 3. Multi-Board Releases & Web Flasher (`pylotos.org/flash/`)
 
-Every CI build and GitHub Release emits a unified `manifest.json` keyed by `board_id`, containing chip target, `min_kernel_version`, asset filenames, byte sizes, and SHA-256 checksums. Devices verify both `board_id` and `chip` before flashing, preventing cross-board bricks.
+Every CI build and GitHub Release emits a unified `schema_version: 1`, `ota_schema: "asym-v1"` `manifest.json` keyed by `board_id` (plus SoC-level `recovery` entries for `esp32`, `esp32s3`, `esp32c3`, `esp32c6`), containing chip target, `min_kernel_version`, `min_ota0_size`, asset filenames, byte sizes, and SHA-256 checksums.
 
-## 4. Roadmap Status
+## 4. Health-Gated Boot & Self-Healing LKG Rollback
 
-- **Phase 1–5 (Completed):** Public monorepo, MicroPython submodule, Dual-OTA partitions, pure-C HAL (`hal_bus`, `hal_power`, `panel_mipi_spi`, `boot_splash`, `hal_input`, `hal_tone`), streaming C `sys_ota`, Zero-Touch NVS v2 pre-provisioning, and `pylotos.org/flash/` Web Flasher.
+1. On boot, `post.py` runs the 7-stage hardware/memory/storage self-test **without** confirming the OTA slot prematurely.
+2. Only after `Memory` (`>= 32 KB`), `Storage` (`/` mounted), and the first cooperative UI frame/tick in `PylotOSShell.run_async()` succeed does `pylotos.safe_boot_check(health_ok=True)` call `sys_ota.confirm_boot()`, cancelling bootloader rollback and promoting `target_*` to `lkg_*`.
+3. If a bad `ota_0` image crashes or panics before confirmation, the ESP-IDF bootloader rolls back to `ota_1` Recovery, which detects `ota_state == VERIFYING` and automatically downloads and restores `lkg_url` into `ota_0`.
+
+## 5. Roadmap Status
+
+- **Phase 1–5 (Completed):** Public monorepo, MicroPython submodule, pure-C HAL (`hal_bus`, `hal_power`, `panel_mipi_spi`, `boot_splash`, `hal_input`, `hal_tone`), Zero-Touch NVS v2 pre-provisioning, and `pylotos.org/flash/` Web Flasher.
 - **Phase 6.1–6.4 (Completed):** LAN `:8266` REST API & Fleet Manager, `/apps` Studio (`pylotos.org/apps/`), 3-layer per-device configs, live IDE/GitHub watchers, Dev Hooks, Wi-Fi `pylot>` terminal, and autonomous ESP32 Git Auto-Pull.
 - **Phase 7 (Completed):** Multi-brand expansion to **30 boards across 8 brands** (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6`), `pylotos-sdk` UI v2, Core 0 native C `:80`/`:443` WebServer + Let's Encrypt ACME v2, `:8080`/`:8443` Web Admin, `:22` SSHv2, ANSI TUI, Static IPv4, First-Boot Rescue AP, and NTP.
 - **Phase 8.1–8.2 (Completed):** Unified 6-axis IMU (`BMI270`/`MPU6886`/`QMI8658`) & `BM8563` hardware RTC (`pylotos.sensors`, `pylotos.rtc`); pure-C mutex-safe microSD HAL (`drivers/storage/hal_sdcard.c`, all 11 SD-capable boards) & `/sd/apps` runner (`pylotos.storage`).
 - **Phase 9.1 (Completed):** Native C `espressif__mdns` service advertisement (`<hostname>.local`, `_pylotos._tcp`, `_http._tcp`, `_https._tcp`, `_pylotos-admin._tcp`, `_ssh._tcp`), confirmation modal priority while apps run, and full architecture/Wiki synchronization.
-- **Separate Research Track (Planned):** AI Agent & MCP Ecosystem (`tools/mcp_bridge/`, `skills/pylotos-dev/`).
+- **Phase 10 / `asym-v1` (Current PR):** Unified Hybrid Asymmetric Recovery-OTA across all 30 boards (4-SoC pure-C Recovery in `ota_1`), future-proof `nvs_keys` + `coredump` partitions, health-gated boot confirmation, and Safe Mode boot-loop guard.
+- **Next Phases (Planned):** ESP-IDF v5.5.6+, ECDSA-P256 signed OTA & HMAC NVS encryption, Flash ELF Core Dump + QR, `esp_pm` Tickless Light Sleep, Captive Portal + Improv BLE (re-enabling C6 BLE), AI Agent & MCP Bridge (`tools/mcp_bridge/`, `skills/pylotos-dev/`).

@@ -126,7 +126,8 @@ int main(void) {
     assert "/api/admin/state" in html
     assert "/api/admin/config" in html
     assert "/api/admin/action" in html
-    assert "/api/admin/ota/upload" in html
+    assert "/api/admin/ota/stage" in html
+    assert "/api/ota/push" in html
 
     node = shutil.which("node")
     if node:
@@ -147,7 +148,8 @@ int main(void) {
     web_c = (REPO_ROOT / "cmodules" / "sys_web" / "web_server.c").read_text(encoding="utf-8")
     assert "PYLOT_ADMIN_INDEX_GZ" in web_c
     assert "ctrl_port = 32770" in web_c and "ctrl_port = 32771" in web_c
-    assert "esp_ota_begin" in web_c
+    assert "/api/admin/ota/stage" in web_c
+    assert "esp_ota_begin" not in web_c
 
     sdk = (REPO_ROOT / "boards" / "common" / "sdkconfig.common").read_text(encoding="utf-8")
     assert "CONFIG_LWIP_MAX_SOCKETS=16" in sdk

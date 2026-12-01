@@ -26,9 +26,9 @@
 
 1. **Pure-C Hardware Layer, Python Runtime:** Time-critical drivers (PMIC, SPI DMA display, capacitive touch, IMU, RTC, shared SPI/I2C bus locking, and HTTPS OTA) live in pure C via ESP-IDF and MicroPython `USER_C_MODULES`. Application logic runs in MicroPython.
 2. **Zero Driver Duplication Across Boards:** Reusable chip drivers (`drivers/`) implement strict C vtables (`hal_pmic_ops_t`, `hal_display_ops_t`, etc.) while each board (`boards/<board_id>/`) is a thin declarative profile with runtime hardware probing (e.g., auto-detecting M5Stack Core2 v1.0 `AXP192` vs. v1.1 `AXP2101`).
-3. **Anti-Brick GitHub Dual-OTA:** Native C `esp_https_ota` with ESP-IDF's full root CA bundle (`esp_crt_bundle`), HTTP 302 redirect handling, SHA-256 verification, dual `ota_0`/`ota_1` slots, and hardware bootloader rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`).
-4. **Cloud-Free Dev & AI Ecosystem:** Planned LAN WebSocket JSON-RPC bridge (`mDNS` + on-screen 6-digit PIN), self-describing `hal.board.describe()`, repo-bundled `skills/pylotos-dev/SKILL.md`, and local MCP tooling compatible with any AI coding agent or IDE.
-5. **Zero-Touch First Flash:** One-click Web Flasher (`flash.pylotos.org`) with client-side NVS Wi-Fi & OTA repo provisioning plus automatic Captive Portal fallback.
+3. **Anti-Brick Asymmetric Recovery-OTA (`asym-v1`):** Unified two-stage OTA across all 30 boards — large `ota_0` main OS + permanent 768 KiB pure-C Hybrid Pull/Push Recovery in `ota_1` (4 SoC binaries), health-gated boot confirmation, Last-Known-Good (LKG) self-healing rollback, and future-proof `nvs_keys` + `coredump` partitions.
+4. **Cloud-Free Dev & AI Ecosystem:** Dual-core Core 0 HTTP/HTTPS Web UI & Admin (`:80`/`:443`, `:8080`/`:8443`), ACME v2 Let's Encrypt TLS, Core 0 C SSHv2 (`:22`), self-describing `hal.describe()`, and `:8266` LAN Fleet API.
+5. **Zero-Touch First Flash:** One-click Web Flasher (`pylotos.org/flash`) with client-side 24 KiB NVS v2 Wi-Fi & OTA pre-configuration plus automatic Rescue SoftAP fallback.
 
 ---
 

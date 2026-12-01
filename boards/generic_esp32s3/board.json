@@ -6,7 +6,7 @@
   "chip": "esp32s3",
   "flash_mb": 8,
   "psram_mb": 0,
-  "partition_table": "partitions/partitions_8MiB_ota.csv",
+  "partition_table": "partitions/partitions_8MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
   "boot_hint": "Connect USB-C (native USB or UART port). If no port appears, hold BOOT (GPIO0), press RESET (or plug in USB-C), then release BOOT."

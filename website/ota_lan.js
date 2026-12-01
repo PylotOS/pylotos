@@ -574,6 +574,34 @@
     throw new Error("Device rebooted; did not come back online within 38s");
   }
 
+  async function waitForRecoveryReady(host, port, onState, maxWaitMs) {
+    const deadline = Date.now() + (maxWaitMs || 25000);
+    await new Promise((r) => setTimeout(r, 2000));
+    while (Date.now() < deadline) {
+      if (typeof onState === "function") {
+        onState("recovery", "Waiting for Recovery (ota_1) on :" + port + "...");
+      }
+      try {
+        const resp = await fetch(deviceBaseUrl(host, port) + "/api/ota/status", {
+          method: "GET",
+          mode: "cors",
+          cache: "no-store",
+          targetAddressSpace: "local",
+        });
+        if (resp.ok) {
+          const st = await resp.json().catch(() => ({}));
+          if (st.stage === "recovery_ready") {
+            return st;
+          }
+        }
+      } catch (_e) {
+        // Device is rebooting into ota_1 Recovery
+      }
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    throw new Error("Recovery (ota_1) did not become ready within 25s");
+  }
+
   async function prepareSession(device, payload, otaKey, onState) {
     const host = device._host || device.ip || device._query_host;
     const port = device._port || DEFAULT_PORT;
@@ -602,7 +630,14 @@
     if (!resp.ok || !data.authorized) {
       throw new Error(data.error || "Prepare failed (HTTP " + resp.status + ")");
     }
-    return { host, port, token: data.token, fresh };
+    return {
+      host,
+      port,
+      pushPort: data.push_port || port,
+      mode: data.mode || payload.mode || "push",
+      token: data.token,
+      fresh,
+    };
   }
 
   async function uploadOtaToDevice(device, opts) {
@@ -624,17 +659,27 @@
       opts.onState
     );
 
-    if (typeof opts.onState === "function") opts.onState("uploading", "Streaming to OTA slot...");
+    const targetPort = prep.mode === "asym_push" ? prep.pushPort : prep.port;
+    if (prep.mode === "asym_push") {
+      await waitForRecoveryReady(prep.host, targetPort, opts.onState, 25000);
+    }
+
+    if (typeof opts.onState === "function") {
+      opts.onState(
+        "uploading",
+        prep.mode === "asym_push" ? "Streaming to Recovery ota_0..." : "Streaming to OTA slot..."
+      );
+    }
     const pushRes = await pushBytesXhr(
-      deviceBaseUrl(prep.host, prep.port) + "/api/ota/push",
+      deviceBaseUrl(prep.host, targetPort) + "/api/ota/push",
       prep.token,
       sha,
       bytes,
       opts.onProgress
     );
 
-    if (typeof opts.onState === "function") opts.onState("rebooting", "Rebooting into new slot...");
-    const updatedInfo = await waitForReboot(prep.host, prep.port, opts.onState);
+    if (typeof opts.onState === "function") opts.onState("rebooting", "Rebooting into ota_0...");
+    const updatedInfo = await waitForReboot(prep.host, prep.port, opts.onState, 45000);
     return { push: pushRes, device: updatedInfo };
   }
 
@@ -678,8 +723,19 @@
     if (!data.rebooting) {
       return { pull: data, device: prep.fresh };
     }
-    if (typeof opts.onState === "function") opts.onState("rebooting", "Rebooting into new slot...");
-    const updatedInfo = await waitForReboot(prep.host, prep.port, opts.onState);
+    const isAsym = data.mode === "asym_pull" || prep.mode === "asym_pull";
+    if (typeof opts.onState === "function") {
+      opts.onState(
+        "rebooting",
+        isAsym ? "Recovery downloading & flashing ota_0..." : "Rebooting into new slot..."
+      );
+    }
+    const updatedInfo = await waitForReboot(
+      prep.host,
+      prep.port,
+      opts.onState,
+      isAsym ? 65000 : 38000
+    );
     return { pull: data, device: updatedInfo };
   }
 
@@ -728,6 +784,7 @@
     execTtyCommand,
     clearTtySession,
     waitForReboot,
+    waitForRecoveryReady,
     uploadOtaToDevice,
     triggerPullOtaOnDevice,
     runFleetBatch,

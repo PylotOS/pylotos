@@ -6,7 +6,6 @@ import time
 
 import hal
 
-import pylotos
 from pylotos.config import cfg
 from pylotos.ui import theme
 from pylotos.wifi import wifi
@@ -86,15 +85,18 @@ def run_checks(trigger_wifi=True):
     checks = []
     warnings = 0
 
-    # 1. Board & Dual-OTA Partition Slot
+    # 1. Board & Asymmetric Recovery-OTA Partition Slot (confirm is health-gated after POST!)
     desc = hal.describe()
     board_id = desc.get("board_id", "unknown")
-    slot = desc.get("ota", {}).get("running_slot", "ota_0")
-    confirmed = pylotos.safe_boot_check()
+    ota_desc = desc.get("ota", {})
+    slot = ota_desc.get("running_slot", "ota_0")
+    pending = bool(ota_desc.get("rollback_pending", False))
     checks.append({
         "name": "Kernel & OTA",
         "ok": True,
-        "detail": "{} ({}{})".format(desc.get("chip", "esp32").upper(), slot, "+OK" if confirmed else ""),
+        "detail": "{} ({}{})".format(
+            desc.get("chip", "esp32").upper(), slot, "+VERIFY" if pending else ""
+        ),
     })
 
     # 2. Heap & PSRAM
@@ -104,8 +106,9 @@ def run_checks(trigger_wifi=True):
     heap_kb = int(mem.get("heap_free_bytes", free_fn())) // 1024
     psram_mb = int(mem.get("psram_bytes", 0)) // (1024 * 1024)
     mem_str = "{}KB RAM".format(heap_kb) + (" + {}MB PSRAM".format(psram_mb) if psram_mb else "")
-    checks.append({"name": "Memory", "ok": heap_kb >= 32, "detail": mem_str})
-    if heap_kb < 32:
+    mem_ok = heap_kb >= 32
+    checks.append({"name": "Memory", "ok": mem_ok, "detail": mem_str})
+    if not mem_ok:
         warnings += 1
 
     # 3. Display Engine
@@ -193,11 +196,13 @@ def run_checks(trigger_wifi=True):
         }
         for a in addrs
     ]
+    health_ok = bool(mem_ok and vfs_ok)
     return {
         "board_id": board_id,
         "board_name": desc.get("board_name", board_id),
         "version": desc.get("kernel_version", "0.1.0"),
         "passed": warnings == 0,
+        "health_ok": health_ok,
         "warnings": warnings,
         "checks": checks,
         "i2c_devices": named_i2c,

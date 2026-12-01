@@ -7,7 +7,7 @@
   "flash_mb": 16,
   "psram_mb": 8,
   "display": "320x240 ST7789V2 + GT911 Touch + QWERTY",
-  "partition_table": "partitions/partitions_16MiB_ota.csv",
+  "partition_table": "partitions/partitions_16MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
   "boot_hint": "Press and hold the Trackball center click button (GPIO0), flip the power switch ON (or tap RESET), wait 1 second, then release the Trackball to enter ESP32-S3 download mode."

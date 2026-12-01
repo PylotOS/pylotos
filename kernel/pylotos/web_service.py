@@ -339,6 +339,42 @@ class WebService:
                         resp_obj = {"error": "Missing or expired admin session token"}
                     else:
                         resp_obj = {"ok": True}
+                elif method == "POST" and path == "/api/admin/ota/stage":
+                    authed = lan_ota_srv._verify_dev_token({"x-pylot-token": token}) if lan_ota_srv else True
+                    if not authed:
+                        status_code = 401
+                        resp_obj = {"error": "Missing or expired admin session token"}
+                    else:
+                        from pylotos.ota import ota_mgr, random_hex
+
+                        sha = str(body.get("sha256", "") or "").strip().lower()
+                        sz = int(body.get("size", 0) or 0)
+                        rec_tok = random_hex(16)
+                        port = int(getattr(lan_ota_srv, "bound_port", 8266) or 8266)
+                        cv = self.shell.cv if self.shell is not None else None
+                        staged = ota_mgr.stage_push(
+                            sz, sha, rec_tok, port=port, cv=cv
+                        )
+                        resp_obj = {
+                            "ok": True,
+                            "mode": staged.get("mode", "asym_push"),
+                            "token": rec_tok,
+                            "port": int(staged.get("port", port)),
+                            "rebooting": True,
+                        }
+                        if lan_ota_srv is not None:
+                            try:
+                                import asyncio as _aio
+                            except ImportError:
+                                import uasyncio as _aio  # type: ignore
+
+                            coro = ota_mgr.schedule_reboot(
+                                400, getattr(lan_ota_srv, "_reboot_fn", None)
+                            )
+                            if hasattr(_aio, "create_task"):
+                                _aio.create_task(coro)
+                            else:
+                                _aio.get_event_loop().create_task(coro)
                 elif method == "POST" and path == "/api/admin/config":
                     authed = lan_ota_srv._verify_dev_token({"x-pylot-token": token}) if lan_ota_srv else True
                     if not authed:

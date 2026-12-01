@@ -7,7 +7,7 @@
   "flash_mb": 4,
   "psram_mb": 0,
   "display": "72x40 SSD1306 OLED",
-  "partition_table": "partitions/partitions_4MiB_ota.csv",
+  "partition_table": "partitions/partitions_4MiB_asym_ota.csv",
   "min_kernel_version": "0.1.0",
   "flash_offset": "0x0",
   "boot_hint": "Hold BOOT (GPIO9), press RESET (or plug in USB-C), wait 1 second, then release BOOT to enter ESP32-C3 ROM download mode."

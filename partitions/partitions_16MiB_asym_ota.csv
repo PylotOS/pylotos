@@ -1,0 +1,13 @@
+# PylotOS 16 MiB Unified Asymmetric Recovery-OTA Partition Table (`asym-v1`)
+# Targets: 7 x 16 MiB ESP32 / ESP32-S3 boards (Core2, CoreS3, Fire, T-Deck, T-Embed, etc.)
+# Total: 0x4C0000 + 0xB40000 = 0x1000000 (16 MiB exact)
+# Note: `ota_0` stays <= 0x3E0000 (< 4 MiB) for classic ESP32 XIP flash-mmap compatibility
+# Name,     Type, SubType,  Offset,   Size,     Flags
+nvs,        data, nvs,      0x9000,   0x6000,
+otadata,    data, ota,      0xF000,   0x2000,
+phy_init,   data, phy,      0x11000,  0x1000,
+nvs_keys,   data, nvs_keys, 0x12000,  0x1000,   encrypted
+coredump,   data, coredump, 0x13000,  0xD000,
+ota_0,      app,  ota_0,    0x20000,  0x3E0000,
+ota_1,      app,  ota_1,    0x400000, 0xC0000,
+vfs,        data, fat,      0x4C0000, 0xB40000,
