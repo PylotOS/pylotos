@@ -507,16 +507,23 @@ def render_head(title: str, description: str, root_prefix: str, extra_head: str 
 
 
 def render_navbar(root_prefix: str, active_nav: str) -> str:
-    """Render the shared top navigation bar."""
+    """Render the shared responsive top navigation bar with mobile hamburger drawer."""
     docs_cls = ' class="active"' if active_nav == "docs" else ""
     flash_cls = ' class="active"' if active_nav == "flash" else ""
     apps_cls = ' class="active"' if active_nav == "apps" else ""
-    return f"""<header class="site-header">
+    return f"""<header class="site-header" id="site-header">
   <div class="nav-inner">
     <a class="brand-link" href="{root_prefix}index.html" aria-label="PylotOS Home">
       <img src="{root_prefix}assets/brand/pylotos-lockup-dark.svg" alt="PylotOS">
     </a>
-    <nav class="nav-links" aria-label="Primary Navigation">
+    <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <line x1="3" y1="6" x2="21" y2="6"></line>
+        <line x1="3" y1="12" x2="21" y2="12"></line>
+        <line x1="3" y1="18" x2="21" y2="18"></line>
+      </svg>
+    </button>
+    <nav class="nav-links" id="primary-nav" aria-label="Primary Navigation">
       <a href="{root_prefix}index.html#features">Architecture</a>
       <a href="{root_prefix}index.html#boards">Boards</a>
       <a href="{root_prefix}flash/index.html"{flash_cls}>Web Flasher</a>
@@ -526,7 +533,21 @@ def render_navbar(root_prefix: str, active_nav: str) -> str:
       <a class="btn btn-secondary btn-sm" href="https://github.com/PylotOS/pylotos" target="_blank" rel="noopener noreferrer">GitHub</a>
     </nav>
   </div>
-</header>"""
+</header>
+<script>
+(() => {{
+  const hdr = document.getElementById('site-header');
+  const btn = document.getElementById('nav-toggle');
+  if (!hdr || !btn) return;
+  const setOpen = (open) => {{
+    hdr.classList.toggle('nav-open', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }};
+  btn.addEventListener('click', () => setOpen(!hdr.classList.contains('nav-open')));
+  hdr.querySelectorAll('.nav-links a').forEach((a) => a.addEventListener('click', () => setOpen(false)));
+  document.addEventListener('keydown', (e) => {{ if (e.key === 'Escape') setOpen(false); }});
+}})();
+</script>"""
 
 
 def render_footer(root_prefix: str) -> str:
@@ -3959,13 +3980,20 @@ def build_doc_page(
     navbar = render_navbar("../", "docs")
     footer = render_footer("../")
 
+    total_guides = sum(len(items) for _, items in sidebar_groups)
     return f"""{head}
 <body>
 {navbar}
 
 <div class="docs-shell">
-  <aside class="docs-sidebar" aria-label="Documentation Navigation">
-    {"".join(sidebar_parts)}
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation Navigation">
+    <button type="button" class="docs-nav-toggle" id="docs-nav-toggle" aria-expanded="false" aria-controls="docs-sidebar-body">
+      <span>&#9776; Guides &amp; Wiki ({total_guides})</span>
+      <span class="docs-nav-chevron" aria-hidden="true">&#9662;</span>
+    </button>
+    <div class="docs-sidebar-body" id="docs-sidebar-body">
+      {"".join(sidebar_parts)}
+    </div>
   </aside>
   <article class="doc-article">
     {body_html}
@@ -3976,6 +4004,14 @@ def build_doc_page(
 
 <script>
 (() => {{
+  const aside = document.getElementById('docs-sidebar');
+  const toggle = document.getElementById('docs-nav-toggle');
+  if (aside && toggle) {{
+    toggle.addEventListener('click', () => {{
+      const open = aside.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }});
+  }}
   const input = document.getElementById('docs-filter');
   if (!input) return;
   const links = document.querySelectorAll('.sidebar-list li');

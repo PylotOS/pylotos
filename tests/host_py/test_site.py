@@ -128,6 +128,20 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert manifest["name"] == "PylotOS"
     assert len(manifest["icons"]) == 2
 
+    # Verify mobile-responsive navbar toggle, collapsible docs sidebar, and CSS breakpoints
+    assert 'id="nav-toggle"' in index_html
+    assert 'id="nav-toggle"' in flash_html
+    assert 'id="nav-toggle"' in apps_html
+    getting_started = (out_dir / "docs" / "Getting-Started.html").read_text(encoding="utf-8")
+    assert 'id="nav-toggle"' in getting_started
+    assert 'id="docs-nav-toggle"' in getting_started
+    assert 'id="docs-sidebar-body"' in getting_started
+    css_text = (out_dir / "style.css").read_text(encoding="utf-8")
+    assert "@media (max-width: 920px)" in css_text
+    assert "@media (max-width: 640px)" in css_text
+    assert ".nav-toggle" in css_text
+    assert ".docs-nav-toggle" in css_text
+
     # Verify every relative href/src in generated HTML pages resolves to a real file
     for html_file in [
         out_dir / "index.html",
