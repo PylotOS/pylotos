@@ -19,6 +19,7 @@ list(APPEND IDF_COMPONENTS
     esp_adc
     nvs_flash
     sdmmc
+    esp_pm
     espcoredump
 )
 

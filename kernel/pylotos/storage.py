@@ -212,3 +212,163 @@ def list_sd_apps(active_app=None, apps_dir=None):
             except OSError:
                 pass
     return found
+
+
+SD_RECOVERY_BIN = "pylotos-recovery.bin"
+SD_RECOVERY_SHA = "pylotos-recovery.sha256"
+SD_RECOVERY_SIG = "pylotos-recovery.sig"
+SD_CONFIG_FILE = "pylotos-config.json"
+
+
+def _file_exists(path):
+    try:
+        os.stat(path)
+        return not _is_dir(path)
+    except OSError:
+        return False
+
+
+def _read_text_opt(path, max_bytes=4096):
+    if not _file_exists(path):
+        return ""
+    try:
+        with open(path, "r") as fp:
+            return fp.read(max_bytes).strip()
+    except Exception:
+        return ""
+
+
+def inspect_sd_recovery(root=None):
+    """Check whether offline recovery artifacts exist on the mounted microSD card."""
+    base = str(root or _mounted_point or SD_MOUNT_POINT).rstrip("/")
+    if not _mounted_point and root is None:
+        return {
+            "mounted": False,
+            "has_recovery_bin": False,
+            "recovery_size": 0,
+            "has_sha256": False,
+            "has_sig": False,
+            "has_config": False,
+        }
+    bin_path = base + "/" + SD_RECOVERY_BIN
+    sha_path = base + "/" + SD_RECOVERY_SHA
+    sig_path = base + "/" + SD_RECOVERY_SIG
+    cfg_path = base + "/" + SD_CONFIG_FILE
+    has_bin = _file_exists(bin_path)
+    return {
+        "mounted": True,
+        "root": base,
+        "has_recovery_bin": has_bin,
+        "recovery_size": _file_size(bin_path) if has_bin else 0,
+        "has_sha256": _file_exists(sha_path),
+        "has_sig": _file_exists(sig_path),
+        "has_config": _file_exists(cfg_path),
+    }
+
+
+def apply_sd_recovery(root=None, flash_recovery=True, restore_config=True):
+    """Apply offline recovery files from microSD (`/sd/pylotos-config.json` and `/sd/pylotos-recovery.bin`).
+
+    - Merges known keys from `/sd/pylotos-config.json` into NVS (`pylotos:cfg`) so
+      Wi-Fi or admin credentials can be restored without internet or USB.
+    - Verifies `/sd/pylotos-recovery.bin` (`0xE9` + `0xABCD5432` app header, SHA-256
+      against optional `pylotos-recovery.sha256`, and optional ECDSA-P256 `.sig`) and
+      streams it into `ota_1` via `sys_ota.flash_recovery_*`.
+    """
+    import binascii
+    import hashlib
+
+    try:
+        import json
+    except ImportError:
+        import ujson as json  # type: ignore
+
+    import sys_ota
+
+    from pylotos.config import DEFAULTS, cfg
+    from pylotos.ota import constant_time_eq, validate_app_header
+
+    info = inspect_sd_recovery(root=root)
+    if not info.get("mounted"):
+        raise OSError("microSD is not mounted")
+    base = info["root"]
+    result = {
+        "config_restored": False,
+        "config_keys": [],
+        "recovery_flashed": False,
+        "recovery_sha256": "",
+        "recovery_size": 0,
+    }
+
+    if restore_config and info["has_config"]:
+        raw_cfg = _read_text_opt(base + "/" + SD_CONFIG_FILE, 8192)
+        if raw_cfg:
+            parsed = json.loads(raw_cfg)
+            if not isinstance(parsed, dict):
+                raise ValueError("pylotos-config.json must contain a JSON object")
+            updated = []
+            for k, v in parsed.items():
+                if k in DEFAULTS and k != "ver" and v is not None:
+                    cfg.set(k, v, save=False)
+                    updated.append(k)
+            if updated:
+                cfg.save()
+                result["config_restored"] = True
+                result["config_keys"] = sorted(updated)
+
+    if flash_recovery and info["has_recovery_bin"]:
+        bin_path = base + "/" + SD_RECOVERY_BIN
+        fsize = _file_size(bin_path)
+        if fsize <= 36:
+            raise ValueError("pylotos-recovery.bin too small")
+
+        # Pass 1: validate ESP-IDF app header & compute streaming SHA-256
+        h = hashlib.sha256()
+        first_hdr = b""
+        with open(bin_path, "rb") as fp:
+            while True:
+                chunk = fp.read(4096)
+                if not chunk:
+                    break
+                if len(first_hdr) < 36:
+                    first_hdr += chunk[: 36 - len(first_hdr)]
+                h.update(chunk)
+        ok_hdr, hdr_msg = validate_app_header(first_hdr)
+        if not ok_hdr:
+            raise ValueError("Invalid pylotos-recovery.bin header: {}".format(hdr_msg))
+        computed_sha = binascii.hexlify(h.digest()).decode("utf-8").lower()
+
+        exp_sha_raw = _read_text_opt(base + "/" + SD_RECOVERY_SHA, 256)
+        if exp_sha_raw:
+            exp_sha = exp_sha_raw.split()[0].strip().lower()
+            if len(exp_sha) != 64 or not constant_time_eq(computed_sha, exp_sha):
+                raise ValueError("pylotos-recovery.bin SHA-256 mismatch with pylotos-recovery.sha256")
+
+        sig_hex = _read_text_opt(base + "/" + SD_RECOVERY_SIG, 256).split()
+        sig_str = sig_hex[0].strip().lower() if sig_hex else ""
+
+        if not hasattr(sys_ota, "flash_recovery_begin"):
+            raise RuntimeError("sys_ota.flash_recovery_* bindings unavailable")
+
+        try:
+            sys_ota.flash_recovery_begin(fsize, computed_sha, sig_str)
+            with open(bin_path, "rb") as fp:
+                while True:
+                    chunk = fp.read(4096)
+                    if not chunk:
+                        break
+                    sys_ota.flash_recovery_write(chunk)
+            got_sha = sys_ota.flash_recovery_finish()
+        except Exception:
+            if hasattr(sys_ota, "flash_recovery_abort"):
+                try:
+                    sys_ota.flash_recovery_abort()
+                except Exception:
+                    pass
+            raise
+
+        result["recovery_flashed"] = True
+        result["recovery_sha256"] = got_sha or computed_sha
+        result["recovery_size"] = fsize
+
+    return result

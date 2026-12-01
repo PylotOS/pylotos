@@ -316,6 +316,18 @@ static esp_err_t h_ui_event(httpd_req_t *req) {
     return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
 }
 
+static esp_err_t h_captive_redirect(httpd_req_t *req) {
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1:8080/");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_type(req, "text/html");
+    return httpd_resp_send(
+        req,
+        "<!doctype html><meta http-equiv=\"refresh\" content=\"0;url=http://192.168.4.1:8080/\">"
+        "<a href=\"http://192.168.4.1:8080/\">PylotOS Setup</a>",
+        HTTPD_RESP_USE_STRLEN);
+}
+
 static void register_routes(httpd_handle_t srv, bool is_http) {
     void *ctx = is_http ? (void *)1 : (void *)0;
     const httpd_uri_t uris[] = {
@@ -329,6 +341,20 @@ static void register_routes(httpd_handle_t srv, bool is_http) {
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); ++i) {
         (void)httpd_register_uri_handler(srv, &uris[i]);
+    }
+    if (is_http) {
+        const httpd_uri_t captive_uris[] = {
+            { .uri = "/generate_204", .method = HTTP_GET, .handler = h_captive_redirect, .user_ctx = NULL },
+            { .uri = "/gen_204", .method = HTTP_GET, .handler = h_captive_redirect, .user_ctx = NULL },
+            { .uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = h_captive_redirect, .user_ctx = NULL },
+            { .uri = "/library/test/success.html", .method = HTTP_GET, .handler = h_captive_redirect, .user_ctx = NULL },
+            { .uri = "/connecttest.txt", .method = HTTP_GET, .handler = h_captive_redirect, .user_ctx = NULL },
+            { .uri = "/ncsi.txt", .method = HTTP_GET, .handler = h_captive_redirect, .user_ctx = NULL },
+            { .uri = "/redirect", .method = HTTP_GET, .handler = h_captive_redirect, .user_ctx = NULL },
+        };
+        for (size_t i = 0; i < sizeof(captive_uris) / sizeof(captive_uris[0]); ++i) {
+            (void)httpd_register_uri_handler(srv, &captive_uris[i]);
+        }
     }
 }
 
@@ -387,7 +413,7 @@ static esp_err_t start_http_locked(void) {
     hcfg.server_port = s_cfg.http_port ? s_cfg.http_port : 80;
     hcfg.ctrl_port = 32768;
     hcfg.stack_size = 6144;
-    hcfg.max_uri_handlers = 10;
+    hcfg.max_uri_handlers = 18;
     hcfg.max_open_sockets = 5;
     hcfg.lru_purge_enable = true;
     hcfg.uri_match_fn = httpd_uri_match_wildcard;

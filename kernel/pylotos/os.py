@@ -19,8 +19,10 @@ from pylotos.apps.app_runner import AppRunnerScreen
 from pylotos.apps.diagnostics import DiagnosticsScreen
 from pylotos.apps.launcher import LauncherScreen
 from pylotos.apps.settings import ControlCenterScreen
+from pylotos.captive_dns import captive_dns
 from pylotos.config import cfg
 from pylotos.git_sync import git_sync
+from pylotos.improv import improv_ble
 from pylotos.lan_ota import LanOtaServer
 from pylotos.mdns import mdns
 from pylotos.ota import ota_mgr
@@ -108,6 +110,86 @@ class PylotOSShell:
         self._post_health_ok = True
         self._boot_confirmed = False
         self._boot_fail_cleared = False
+        self._last_activity_ms = _ticks_ms()
+        self._power_stage = "active"  # "active" | "dim" | "sleep"
+        self._wifi_ps_active = False
+
+    def note_activity(self, now_ms=None):
+        """Record user/remote interaction and immediately wake dimmed or sleeping display/radio."""
+        self._last_activity_ms = _ticks_ms() if now_ms is None else int(now_ms)
+        if self._power_stage == "active":
+            return False
+        prev = self._power_stage
+        self._power_stage = "active"
+        if prev == "sleep" and hasattr(hal, "display_sleep"):
+            try:
+                hal.display_sleep(False)
+            except Exception:
+                pass
+        if hasattr(hal, "display_backlight"):
+            try:
+                hal.display_backlight(int(cfg.get("brightness", 80) or 80))
+            except Exception:
+                pass
+        if self._wifi_ps_active:
+            self._wifi_ps_active = False
+            try:
+                wifi.set_power_save(False)
+            except Exception:
+                pass
+            if hasattr(hal, "pm_configure"):
+                try:
+                    hal.pm_configure(0, 40, False)
+                except Exception:
+                    pass
+        self._dirty = True
+        return True
+
+    def update_idle_power(self, now_ms=None):
+        """Enforce `cfg.get('sleep_sec', 120)`: 50% dim, 100% display sleep + battery Wi-Fi PS."""
+        sleep_sec = int(cfg.get("sleep_sec", 120) or 0)
+        if sleep_sec <= 0 or ota_mgr.busy or ota_mgr.stage == "rebooting":
+            return self._power_stage
+        now = _ticks_ms() if now_ms is None else int(now_ms)
+        idle_ms = _ticks_diff(now, self._last_activity_ms)
+        full_ms = sleep_sec * 1000
+        dim_ms = full_ms // 2
+        if idle_ms >= full_ms and self._power_stage != "sleep":
+            self._power_stage = "sleep"
+            if self.cv.present and hasattr(hal, "display_sleep"):
+                try:
+                    hal.display_sleep(True)
+                except Exception:
+                    pass
+            elif self.cv.present and hasattr(hal, "display_backlight"):
+                try:
+                    hal.display_backlight(0)
+                except Exception:
+                    pass
+            # On battery (not charging), enable Wi-Fi modem-sleep & DFS auto light sleep
+            pwr = hal.power_status() if hasattr(hal, "power_status") else {}
+            on_battery = (
+                bool(pwr.get("present"))
+                and int(pwr.get("battery_mv", 0) or 0) > 2500
+                and not bool(pwr.get("charging"))
+            )
+            if on_battery:
+                if wifi.set_power_save(True):
+                    self._wifi_ps_active = True
+                if hasattr(hal, "pm_configure"):
+                    try:
+                        hal.pm_configure(0, 40, True)
+                    except Exception:
+                        pass
+        elif idle_ms >= dim_ms and self._power_stage == "active":
+            self._power_stage = "dim"
+            if self.cv.present and hasattr(hal, "display_backlight"):
+                br = int(cfg.get("brightness", 80) or 80)
+                try:
+                    hal.display_backlight(max(5, br // 5))
+                except Exception:
+                    pass
+        return self._power_stage
 
     def start_app(self, name_or_path, rollback_guard_ms=0):
         """Start an installed `/apps` application on the active display."""
@@ -434,11 +516,34 @@ class PylotOSShell:
 
         # First-boot Rescue AP starts ONLY if both primary and backup SSIDs are empty
         wifi.start_rescue_ap_if_unconfigured()
+        if wifi.is_ap_active():
+            captive_dns.start()
+            improv_ble.start()
+
+        # Boot-button held + microSD card: check offline `/sd/pylotos-config.json` & `/sd/pylotos-recovery.bin`
+        boot_held = bool(hal.boot_btn_pressed()) if hasattr(hal, "boot_btn_pressed") else False
+        if boot_held and hasattr(hal, "has_cap") and hal.has_cap("sdcard"):
+            try:
+                from pylotos import storage
+
+                storage.mount_sd()
+                sd_rec = storage.inspect_sd_recovery()
+                if sd_rec.get("has_config") or sd_rec.get("has_recovery_bin"):
+                    res = storage.apply_sd_recovery()
+                    from pylotos import app_store
+
+                    app_store.log_buf.append(
+                        "[SD-RECOVERY] cfg={} rec={}".format(
+                            res.get("config_restored"), res.get("recovery_flashed")
+                        ),
+                        "info",
+                    )
+            except Exception:
+                pass
 
         # Auto-start configured boot_app unless Boot/BtnA is held or Safe Mode triggered
         if cfg.get("boot_mode", "launcher") == "app" and cfg.get("boot_app", ""):
-            held = bool(hal.boot_btn_pressed()) if hasattr(hal, "boot_btn_pressed") else False
-            if not held and not self.safe_mode:
+            if not boot_held and not self.safe_mode:
                 try:
                     await self.start_app_async(cfg.get("boot_app"), rollback_guard_ms=5000)
                 except Exception as exc:
@@ -464,7 +569,11 @@ class PylotOSShell:
                         evt = hal.input_poll()
                         if evt is None:
                             break
+                        woke = self.note_activity()
                         if ota_active:
+                            continue
+                        if woke and self._modal is None:
+                            # First key/touch from deep display sleep only wakes the screen
                             continue
                         if self._modal is not None:
                             # On headless boards, any single-button press acts as explicit physical approval
@@ -482,6 +591,10 @@ class PylotOSShell:
                         self._dirty = True
                         if self.app_running and self._modal is None:
                             break
+
+                # 1b. Poll Captive Portal UDP :53 responder when Rescue AP is active
+                if captive_dns.is_running:
+                    captive_dns.poll_once(4)
 
                 # 2. Periodic status bar, modal timeout, LAN/Admin/Web/SSH/mDNS lifecycle & live refresh
                 now = _ticks_ms()
@@ -509,12 +622,23 @@ class PylotOSShell:
                 if getattr(scr, "needs_live_refresh", False):
                     if _ticks_diff(now, last_live_ms) >= 200:
                         last_live_ms = now
-                        if not suppress_ui:
+                        if not suppress_ui and self._power_stage != "sleep":
                             self._dirty = True
                 elif _ticks_diff(now, last_status_ms) >= 1000:
                     last_status_ms = now
+                    self.update_idle_power(now)
                     wifi.poll()
                     net_up = wifi.has_network()
+                    if wifi.is_ap_active():
+                        if not captive_dns.is_running:
+                            captive_dns.start()
+                        if not improv_ble.is_running:
+                            improv_ble.start()
+                    else:
+                        if captive_dns.is_running:
+                            captive_dns.stop()
+                        if wifi.is_connected() and improv_ble.is_running:
+                            improv_ble.stop()
                     try:
                         mdns.sync()
                     except Exception:
@@ -565,7 +689,7 @@ class PylotOSShell:
                             await git_sync.sync_async(force=False, shell=self)
                         except Exception:
                             pass
-                    if not suppress_ui:
+                    if not suppress_ui and self._power_stage != "sleep":
                         self._dirty = True
 
                 # 3. Service Core 0 :8080/:8443 Admin RPC requests & :22 SSHv2 TUI session
@@ -585,6 +709,7 @@ class PylotOSShell:
                 if (
                     self.cv.present
                     and self._dirty
+                    and self._power_stage != "sleep"
                     and not ota_active
                     and (modal_active or not self.app_running)
                 ):
@@ -620,6 +745,8 @@ class PylotOSShell:
                 else:
                     await asyncio.sleep(0.025)
         finally:
+            captive_dns.stop()
+            improv_ble.stop()
             mdns.stop()
             self.web_svc.stop_all()
             await self.lan_ota.stop()

@@ -540,12 +540,12 @@ def test_c_modules_pyi_stub_parity() -> None:
     submod_sdk = REPO_ROOT / "libs" / "pylotos-sdk" / "src"
 
     # Prefer synced sibling repo when present (pre-submodule-bump), else verify submodule
-    if sibling_sdk.is_dir() and "coredump_info" in (sibling_sdk / "hal.pyi").read_text(encoding="utf-8"):
+    if sibling_sdk.is_dir() and "pm_configure" in (sibling_sdk / "hal.pyi").read_text(encoding="utf-8"):
         stub_dir = sibling_sdk
         strict_full = True
     else:
         stub_dir = submod_sdk
-        strict_full = "coredump_info" in (submod_sdk / "hal.pyi").read_text(encoding="utf-8")
+        strict_full = "pm_configure" in (submod_sdk / "hal.pyi").read_text(encoding="utf-8")
 
     pairs = [
         (REPO_ROOT / "cmodules" / "hal" / "mod_hal.c", stub_dir / "hal.pyi"),

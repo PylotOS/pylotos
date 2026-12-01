@@ -14,6 +14,7 @@ target_include_directories(usermod_pylotos_hal INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/../../drivers/include
     $ENV{IDF_PATH}/components/esp_lcd/include
+    $ENV{IDF_PATH}/components/esp_pm/include
     $ENV{IDF_PATH}/components/espcoredump/include
     ${_PYLOT_CD_PORT_INC}
 )
@@ -21,6 +22,7 @@ target_include_directories(usermod_pylotos_hal INTERFACE
 if(ESP_PLATFORM)
     target_link_libraries(usermod_pylotos_hal INTERFACE
         $<LINK_ONLY:idf::esp_lcd>
+        $<LINK_ONLY:idf::esp_pm>
         $<LINK_ONLY:idf::espcoredump>
     )
 endif()
