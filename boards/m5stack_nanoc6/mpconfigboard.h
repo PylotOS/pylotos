@@ -14,7 +14,6 @@
 #define PYLOTOS_BOARD_ID "m5stack_nanoc6"
 
 /* Disabled on 4 MiB Dual-OTA C6 so Wi-Fi 6 + HTTPS OTA + 256 KiB VFS fit cleanly */
-#define MICROPY_PY_BLUETOOTH (0)
 
 #define MICROPY_HW_I2C0_SDA (2)
 #define MICROPY_HW_I2C0_SCL (1)

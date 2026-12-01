@@ -15,7 +15,6 @@
 
 #define MICROPY_HW_ESP_USB_SERIAL_JTAG (1)
 #define MICROPY_HW_ENABLE_UART_REPL    (1)
-#define MICROPY_PY_BLUETOOTH           (0)
 
 #define MICROPY_HW_I2C0_SDA (2)
 #define MICROPY_HW_I2C0_SCL (3)

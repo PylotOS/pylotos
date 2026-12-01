@@ -62,7 +62,9 @@ PylotOS USB TTY Commands:
   i2c [0|1|grove|info|recover]  Scan/inspect/recover shared I2C buses
   imu [json]                 Read onboard 6-axis IMU (BMI270 / MPU6886 / QMI8658)
   time [status|json|sync]    Show local/UTC clock & BM8563 RTC or sync via NTP
-  sd [status|json|mount|umount|ls [path]]  Mount/browse microSD (`/sd`) & `/sd/apps`
+  sd [status|json|mount|umount|ls|recover]  Mount/browse microSD (`/sd`) & offline recovery
+  pm [status|json|dfs <max> <min> [sleep]|display <on|off>|sleep <ms>]  Power & DFS control
+  improv [status|ble on|ble off]  Improv Wi-Fi Serial/BLE provisioning status & control
   screenshot                 Capture current LCD frame over USB (RLE-565)
   stream [on | off | status] Toggle live real-time USB display mirroring
   key <up|down|left|right|enter|esc|home>  Send remote navigation key to UI
@@ -899,17 +901,117 @@ def execute_command(line, shell=None):
                 for it in items
             ]
             return ("\n".join(out_lines), None)
-        return ("Usage: sd [status | json | mount | umount | ls [path]]", None)
+        if sub == "recover":
+            try:
+                if not storage.is_sd_mounted():
+                    storage.mount_sd()
+                info = storage.inspect_sd_recovery()
+                if not info.get("has_config") and not info.get("has_recovery_bin"):
+                    return (
+                        "No /sd/pylotos-config.json or /sd/pylotos-recovery.bin found on microSD.",
+                        None,
+                    )
+                res = storage.apply_sd_recovery()
+                parts_out = []
+                if res.get("config_restored"):
+                    parts_out.append("Config restored ({})".format(", ".join(res["config_keys"])))
+                if res.get("recovery_flashed"):
+                    parts_out.append(
+                        "Recovery ota_1 flashed ({} B, sha256={}...)".format(
+                            res["recovery_size"], res["recovery_sha256"][:16]
+                        )
+                    )
+                return ("SD Recovery OK: " + "; ".join(parts_out), None)
+            except Exception as exc:
+                return ("SD recovery failed: {}".format(exc), None)
+        return ("Usage: sd [status | json | mount | umount | ls [path] | recover]", None)
+
+    if cmd == "pm":
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub in ("status", "json"):
+            locks = hal.pm_locks() if hasattr(hal, "pm_locks") else {"enabled": False}
+            locks["sleep_sec"] = int(cfg.get("sleep_sec", 120) or 0)
+            if shell is not None:
+                locks["power_stage"] = getattr(shell, "_power_stage", "active")
+            if sub == "json":
+                return (json.dumps(locks), None)
+            return (
+                "PM: {} | DFS {}-{} MHz | auto_light_sleep={} | display_sleeping={} | sleep_sec={}".format(
+                    "ON" if locks.get("enabled") else "OFF",
+                    locks.get("min_mhz", 0),
+                    locks.get("max_mhz", 0),
+                    "yes" if locks.get("light_sleep") else "no",
+                    "yes" if locks.get("display_sleeping") else "no",
+                    locks.get("sleep_sec", 0),
+                ),
+                None,
+            )
+        if sub == "dfs":
+            if len(parts) < 4:
+                return ("Usage: pm dfs <max_mhz> <min_mhz> [sleep|nosleep]", None)
+            if not hasattr(hal, "pm_configure"):
+                return ("hal.pm_configure() unavailable in this firmware.", None)
+            try:
+                mx = int(parts[2])
+                mn = int(parts[3])
+                ls = len(parts) > 4 and parts[4].lower() in ("1", "true", "yes", "sleep", "on")
+                res = hal.pm_configure(mx, mn, ls)
+                return (
+                    "DFS configured: {}-{} MHz, auto_light_sleep={}".format(
+                        res.get("min_mhz"), res.get("max_mhz"), res.get("light_sleep")
+                    ),
+                    None,
+                )
+            except Exception as exc:
+                return ("PM DFS error: {}".format(exc), None)
+        if sub == "display":
+            if len(parts) < 3 or parts[2].lower() not in ("on", "off", "wake", "sleep"):
+                return ("Usage: pm display <on|off>", None)
+            do_sleep = parts[2].lower() in ("off", "sleep")
+            if hasattr(hal, "display_sleep"):
+                hal.display_sleep(do_sleep)
+                return ("Display {}.".format("sleeping" if do_sleep else "awake"), None)
+            return ("hal.display_sleep() unavailable.", None)
+        if sub == "sleep":
+            ms = int(parts[2]) if len(parts) > 2 else 1000
+            if not hasattr(hal, "light_sleep"):
+                return ("hal.light_sleep() unavailable.", None)
+            cause = hal.light_sleep(ms)
+            return ("Woke from {} ms light sleep (cause={}).".format(ms, cause), None)
+        return ("Usage: pm [status | json | dfs <max> <min> [sleep] | display <on|off> | sleep <ms>]", None)
+
+    if cmd == "improv":
+        from pylotos.captive_dns import captive_dns
+        from pylotos.improv import improv_ble, improv_handler
+
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "ble" and len(parts) > 2:
+            arg = parts[2].lower()
+            if arg in ("on", "start"):
+                ok = improv_ble.start()
+                return ("Improv BLE started." if ok else "Improv BLE unavailable on this board.", None)
+            if arg in ("off", "stop"):
+                improv_ble.stop()
+                return ("Improv BLE stopped.", None)
+        return (
+            "Improv: state={} | ble={} | captive_dns={}".format(
+                improv_handler.current_state(),
+                "running" if improv_ble.is_running else "idle",
+                "running" if captive_dns.is_running else "idle",
+            ),
+            None,
+        )
 
     return ("Unknown command '{}'. Type 'help' or 'repl'.".format(cmd), None)
 
 
 class USBTTYService:
-    """Non-blocking line editor + windowed ANSI AdminTUI over `sys.stdin` / `sys.stdout`."""
+    """Non-blocking line editor, Improv Serial v1 handler, and ANSI AdminTUI over USB Serial."""
 
     def __init__(self, shell=None):
         self.shell = shell
         self._buf = ""
+        self._improv_buf = bytearray()
         self._tui = None
         self._poller = None
         if select is not None and hasattr(select, "poll"):
@@ -922,6 +1024,28 @@ class USBTTYService:
 
     def print_prompt(self):
         sys.stdout.write("pylot> ")
+
+    def _write_improv_bytes(self, data):
+        buf_out = getattr(sys.stdout, "buffer", None)
+        if buf_out is not None:
+            buf_out.write(data)
+            if hasattr(buf_out, "flush"):
+                buf_out.flush()
+        elif isinstance(data, (bytes, bytearray)):
+            sys.stdout.write("".join(chr(b) for b in data))
+        else:
+            sys.stdout.write(str(data))
+
+    def feed_improv_bytes(self, raw, write_fn=None):
+        """Feed raw Improv Serial v1 bytes and emit replies via `write_fn`."""
+        from pylotos.improv import improv_handler
+
+        self._improv_buf.extend(raw)
+        rem = improv_handler.process_serial_bytes(
+            bytes(self._improv_buf), write_fn or self._write_improv_bytes
+        )
+        self._improv_buf = bytearray(rem)
+        return len(self._improv_buf)
 
     def open_tui(self, write_fn=None):
         """Enter full-screen windowed ANSI Control Center TUI on USB Serial."""
@@ -970,6 +1094,14 @@ class USBTTYService:
                 continue
 
             code = ord(ch)
+            # Detect Improv Serial v1 binary packet (`IMPROV\x01...`) without colliding with Ctrl+A
+            if self._improv_buf or (self._buf == "IMPROV" and code == 0x01):
+                if not self._improv_buf:
+                    self._improv_buf.extend(b"IMPROV")
+                    self._buf = ""
+                self.feed_improv_bytes(bytes([code & 0xFF]))
+                continue
+
             # Ctrl+A (0x01): mpremote / Thonny entering Raw REPL! Yield immediately!
             if code == 0x01:
                 return "raw_repl"

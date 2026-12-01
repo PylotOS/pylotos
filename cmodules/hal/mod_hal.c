@@ -24,6 +24,7 @@
 #include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "esp_sleep.h"
 #include "esp_system.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -39,6 +40,10 @@
 #if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && __has_include("esp_core_dump.h")
 #include "esp_core_dump.h"
 #define PYLOTOS_HAS_COREDUMP 1
+#endif
+#if CONFIG_PM_ENABLE && __has_include("esp_pm.h")
+#include "esp_pm.h"
+#define PYLOTOS_HAS_PM 1
 #endif
 #endif
 
@@ -339,17 +344,50 @@ static mp_obj_t hal_py_display_info(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_display_info_obj, hal_py_display_info);
 
+static uint8_t s_last_backlight_pct = 80;
+static bool s_display_sleeping = false;
+
 static mp_obj_t hal_py_display_backlight(mp_obj_t pct_obj) {
     const hal_board_desc_t *desc = hal_board_get_desc();
     int pct = mp_obj_get_int(pct_obj);
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
+    if (pct > 0) {
+        s_last_backlight_pct = (uint8_t)pct;
+    }
     if (desc->pmic != NULL && desc->pmic->set_backlight != NULL) {
         (void)desc->pmic->set_backlight((uint8_t)pct);
     }
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_display_backlight_obj, hal_py_display_backlight);
+
+static mp_obj_t hal_py_display_sleep(mp_obj_t enable_obj) {
+    const hal_board_desc_t *desc = hal_board_get_desc();
+    bool enable = mp_obj_is_true(enable_obj);
+    if (desc->display == NULL) {
+        return mp_const_false;
+    }
+    if (enable) {
+        if (desc->pmic != NULL && desc->pmic->set_backlight != NULL) {
+            (void)desc->pmic->set_backlight(0);
+        }
+        if (desc->display->sleep != NULL) {
+            (void)desc->display->sleep(true);
+        }
+        s_display_sleeping = true;
+    } else {
+        if (desc->display->sleep != NULL) {
+            (void)desc->display->sleep(false);
+        }
+        if (desc->pmic != NULL && desc->pmic->set_backlight != NULL) {
+            (void)desc->pmic->set_backlight(s_last_backlight_pct);
+        }
+        s_display_sleeping = false;
+    }
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_display_sleep_obj, hal_py_display_sleep);
 
 static mp_obj_t hal_py_display_fill(mp_obj_t col_obj) {
     const hal_board_desc_t *desc = hal_board_get_desc();
@@ -1198,6 +1236,115 @@ static mp_obj_t hal_py_coredump_erase(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_coredump_erase_obj, hal_py_coredump_erase);
 
+/* --- Power Management (`esp_pm` DFS + Tickless Idle + Light/Deep Sleep) --- */
+
+static int hal_pm_default_max_mhz(void) {
+#if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C6
+    return 160;
+#else
+    return 240;
+#endif
+}
+
+static mp_obj_t hal_py_pm_configure(size_t n_args, const mp_obj_t *args) {
+    /* args: ([max_mhz[, min_mhz[, light_sleep]]]) -> dict */
+    mp_obj_t d = mp_obj_new_dict(4);
+#if defined(PYLOTOS_HAS_PM)
+    esp_pm_config_t pm_cfg;
+    memset(&pm_cfg, 0, sizeof(pm_cfg));
+    if (n_args >= 1) {
+        int max_mhz = (args[0] != mp_const_none) ? mp_obj_get_int(args[0]) : 0;
+        int min_mhz = (n_args >= 2 && args[1] != mp_const_none) ? mp_obj_get_int(args[1]) : 0;
+        bool ls = (n_args >= 3) ? mp_obj_is_true(args[2]) : false;
+        if (max_mhz <= 0) {
+            max_mhz = hal_pm_default_max_mhz();
+        }
+        if (min_mhz <= 0) {
+            min_mhz = 40;
+        }
+        if (min_mhz > max_mhz) {
+            min_mhz = max_mhz;
+        }
+        pm_cfg.max_freq_mhz = max_mhz;
+        pm_cfg.min_freq_mhz = min_mhz;
+        pm_cfg.light_sleep_enable = ls;
+        esp_err_t err = esp_pm_configure(&pm_cfg);
+        if (err != ESP_OK) {
+            mp_raise_OSError(err);
+        }
+    }
+    if (esp_pm_get_configuration(&pm_cfg) != ESP_OK) {
+        pm_cfg.max_freq_mhz = hal_pm_default_max_mhz();
+        pm_cfg.min_freq_mhz = hal_pm_default_max_mhz();
+        pm_cfg.light_sleep_enable = false;
+    }
+    hal_cd_dict_put(d, "enabled", mp_const_true);
+    hal_cd_dict_put(d, "max_mhz", mp_obj_new_int(pm_cfg.max_freq_mhz));
+    hal_cd_dict_put(d, "min_mhz", mp_obj_new_int(pm_cfg.min_freq_mhz));
+    hal_cd_dict_put(d, "light_sleep", mp_obj_new_bool(pm_cfg.light_sleep_enable));
+#else
+    (void)n_args;
+    (void)args;
+    int def_mhz = hal_pm_default_max_mhz();
+    hal_cd_dict_put(d, "enabled", mp_const_false);
+    hal_cd_dict_put(d, "max_mhz", mp_obj_new_int(def_mhz));
+    hal_cd_dict_put(d, "min_mhz", mp_obj_new_int(def_mhz));
+    hal_cd_dict_put(d, "light_sleep", mp_const_false);
+#endif
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_pm_configure_obj, 0, 3, hal_py_pm_configure);
+
+static mp_obj_t hal_py_pm_locks(size_t n_args, const mp_obj_t *args) {
+    /* args: ([dump=False]) -> dict */
+    bool dump = (n_args >= 1) ? mp_obj_is_true(args[0]) : false;
+    mp_obj_t d = mp_obj_new_dict(6);
+#if defined(PYLOTOS_HAS_PM)
+    esp_pm_config_t pm_cfg;
+    memset(&pm_cfg, 0, sizeof(pm_cfg));
+    bool configured = (esp_pm_get_configuration(&pm_cfg) == ESP_OK);
+    if (dump) {
+        (void)esp_pm_dump_locks(stdout);
+    }
+    hal_cd_dict_put(d, "enabled", mp_const_true);
+    hal_cd_dict_put(d, "configured", mp_obj_new_bool(configured));
+    hal_cd_dict_put(d, "max_mhz", mp_obj_new_int(configured ? pm_cfg.max_freq_mhz : hal_pm_default_max_mhz()));
+    hal_cd_dict_put(d, "min_mhz", mp_obj_new_int(configured ? pm_cfg.min_freq_mhz : hal_pm_default_max_mhz()));
+    hal_cd_dict_put(d, "light_sleep", mp_obj_new_bool(configured && pm_cfg.light_sleep_enable));
+#else
+    (void)dump;
+    hal_cd_dict_put(d, "enabled", mp_const_false);
+    hal_cd_dict_put(d, "configured", mp_const_false);
+    hal_cd_dict_put(d, "max_mhz", mp_obj_new_int(hal_pm_default_max_mhz()));
+    hal_cd_dict_put(d, "min_mhz", mp_obj_new_int(hal_pm_default_max_mhz()));
+    hal_cd_dict_put(d, "light_sleep", mp_const_false);
+#endif
+    hal_cd_dict_put(d, "display_sleeping", mp_obj_new_bool(s_display_sleeping));
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_pm_locks_obj, 0, 1, hal_py_pm_locks);
+
+static mp_obj_t hal_py_light_sleep(mp_obj_t ms_obj) {
+    mp_int_t ms = mp_obj_get_int(ms_obj);
+    if (ms < 1) {
+        mp_raise_ValueError(MP_ERROR_TEXT("ms must be >= 1"));
+    }
+    (void)esp_sleep_enable_timer_wakeup((uint64_t)ms * 1000ULL);
+    (void)esp_light_sleep_start();
+    return mp_obj_new_int((mp_int_t)esp_sleep_get_wakeup_cause());
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_light_sleep_obj, hal_py_light_sleep);
+
+static mp_obj_t hal_py_deep_sleep(size_t n_args, const mp_obj_t *args) {
+    mp_int_t ms = (n_args >= 1 && args[0] != mp_const_none) ? mp_obj_get_int(args[0]) : 0;
+    if (ms > 0) {
+        (void)esp_sleep_enable_timer_wakeup((uint64_t)ms * 1000ULL);
+    }
+    esp_deep_sleep_start();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_deep_sleep_obj, 0, 1, hal_py_deep_sleep);
+
 static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),          MP_ROM_QSTR(MP_QSTR_hal) },
     { MP_ROM_QSTR(MP_QSTR_board_info),        MP_ROM_PTR(&hal_py_board_info_obj) },
@@ -1208,6 +1355,7 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_buf_hash),          MP_ROM_PTR(&hal_py_buf_hash_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_info),      MP_ROM_PTR(&hal_py_display_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_backlight), MP_ROM_PTR(&hal_py_display_backlight_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_sleep),     MP_ROM_PTR(&hal_py_display_sleep_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_fill),      MP_ROM_PTR(&hal_py_display_fill_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_blit),      MP_ROM_PTR(&hal_py_display_blit_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_stream),    MP_ROM_PTR(&hal_py_display_stream_obj) },
@@ -1221,6 +1369,10 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_vibrate),           MP_ROM_PTR(&hal_py_power_vibrate_obj) },
     { MP_ROM_QSTR(MP_QSTR_power_vibrate),     MP_ROM_PTR(&hal_py_power_vibrate_obj) },
     { MP_ROM_QSTR(MP_QSTR_power_set_charge_ma), MP_ROM_PTR(&hal_py_power_set_charge_ma_obj) },
+    { MP_ROM_QSTR(MP_QSTR_pm_configure),      MP_ROM_PTR(&hal_py_pm_configure_obj) },
+    { MP_ROM_QSTR(MP_QSTR_pm_locks),          MP_ROM_PTR(&hal_py_pm_locks_obj) },
+    { MP_ROM_QSTR(MP_QSTR_light_sleep),       MP_ROM_PTR(&hal_py_light_sleep_obj) },
+    { MP_ROM_QSTR(MP_QSTR_deep_sleep),        MP_ROM_PTR(&hal_py_deep_sleep_obj) },
     { MP_ROM_QSTR(MP_QSTR_i2c_init),          MP_ROM_PTR(&hal_py_i2c_init_obj) },
     { MP_ROM_QSTR(MP_QSTR_i2c_recover),       MP_ROM_PTR(&hal_py_i2c_recover_obj) },
     { MP_ROM_QSTR(MP_QSTR_i2c_scan),          MP_ROM_PTR(&hal_py_i2c_scan_obj) },

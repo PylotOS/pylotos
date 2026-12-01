@@ -700,6 +700,202 @@ static mp_obj_t sys_ota_update_recovery(mp_obj_t url_obj, mp_obj_t sha_obj) {
 static MP_DEFINE_CONST_FUN_OBJ_2(sys_ota_update_recovery_obj, sys_ota_update_recovery);
 
 /* =========================================================================
+ * Offline Streaming Recovery Flash into `ota_1` (e.g. from `/sd/pylotos-recovery.bin`)
+ * ========================================================================= */
+
+typedef struct {
+    bool active;
+    bool began;
+    const esp_partition_t *ota1;
+    esp_ota_handle_t handle;
+    mbedtls_sha256_context sha;
+    size_t expected_size;
+    size_t written;
+    char expected_sha[PYLOT_SHA256_HEX_LEN + 1];
+    char expected_sig[PYLOT_SIG_HEX_LEN + 1];
+    uint8_t hdr[PYLOT_HDR_CHECK_LEN];
+    size_t hdr_len;
+} rec_stream_ctx_t;
+
+static rec_stream_ctx_t s_rec_stream = { 0 };
+
+static void rec_stream_reset(bool abort_ota) {
+    if (s_rec_stream.active) {
+        if (abort_ota && s_rec_stream.began) {
+            PYLOT_GIL_EXIT();
+            (void)esp_ota_abort(s_rec_stream.handle);
+            PYLOT_GIL_ENTER();
+        }
+        mbedtls_sha256_free(&s_rec_stream.sha);
+    }
+    memset(&s_rec_stream, 0, sizeof(s_rec_stream));
+}
+
+/**
+ * @brief Python binding: `sys_ota.flash_recovery_begin(image_size, sha256, sig="") -> dict`
+ */
+static mp_obj_t sys_ota_flash_recovery_begin(size_t n_args, const mp_obj_t *args) {
+    if (s_rec_stream.active) {
+        rec_stream_reset(true);
+    }
+    mp_int_t image_size = mp_obj_get_int(args[0]);
+    const char *sha_in = mp_obj_str_get_str(args[1]);
+    const char *sig_in =
+        (n_args >= 3 && args[2] != mp_const_none) ? mp_obj_str_get_str(args[2]) : "";
+
+    char norm_sha[PYLOT_SHA256_HEX_LEN + 1];
+    if (!pylot_ota_normalize_sha256_hex(sha_in, norm_sha)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("sha256 must be a 64-char hex string"));
+    }
+    if (!verify_ota_ecdsa_sig(norm_sha, sig_in)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Invalid or missing ECDSA-P256 signature"));
+    }
+
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_t *ota1 = find_ota_slot(ESP_PARTITION_SUBTYPE_APP_OTA_1);
+    if (ota1 == NULL || running == NULL || running == ota1) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Cannot overwrite active ota_1 recovery partition"));
+    }
+    if (image_size <= PYLOT_HDR_CHECK_LEN || (size_t)image_size > ota1->size) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Recovery image size out of bounds for ota_1"));
+    }
+
+    memset(&s_rec_stream, 0, sizeof(s_rec_stream));
+    s_rec_stream.active = true;
+    s_rec_stream.ota1 = ota1;
+    s_rec_stream.expected_size = (size_t)image_size;
+    memcpy(s_rec_stream.expected_sha, norm_sha, sizeof(norm_sha));
+    if (sig_in != NULL && sig_in[0] != '\0') {
+        (void)pylot_ota_normalize_sig_hex(sig_in, s_rec_stream.expected_sig);
+    }
+    mbedtls_sha256_init(&s_rec_stream.sha);
+    mbedtls_sha256_starts(&s_rec_stream.sha, 0);
+
+    mp_obj_t d = mp_obj_new_dict(2);
+    mp_obj_dict_store(d, mp_obj_new_str("slot", 4), mp_obj_new_str("ota_1", 5));
+    mp_obj_dict_store(d, mp_obj_new_str("max_size", 8), mp_obj_new_int_from_uint(ota1->size));
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_flash_recovery_begin_obj, 2, 3,
+                                           sys_ota_flash_recovery_begin);
+
+/**
+ * @brief Python binding: `sys_ota.flash_recovery_write(chunk) -> int`
+ */
+static mp_obj_t sys_ota_flash_recovery_write(mp_obj_t chunk_obj) {
+    if (!s_rec_stream.active) {
+        mp_raise_ValueError(MP_ERROR_TEXT("No active recovery flash session"));
+    }
+    mp_buffer_info_t bi;
+    mp_get_buffer_raise(chunk_obj, &bi, MP_BUFFER_READ);
+    const uint8_t *data = (const uint8_t *)bi.buf;
+    size_t len = bi.len;
+    if (len == 0) {
+        return mp_obj_new_int_from_uint(s_rec_stream.written);
+    }
+
+    if (s_rec_stream.hdr_len < PYLOT_HDR_CHECK_LEN) {
+        size_t take = PYLOT_HDR_CHECK_LEN - s_rec_stream.hdr_len;
+        if (take > len) {
+            take = len;
+        }
+        memcpy(s_rec_stream.hdr + s_rec_stream.hdr_len, data, take);
+        s_rec_stream.hdr_len += take;
+        if (s_rec_stream.hdr_len < PYLOT_HDR_CHECK_LEN) {
+            return mp_obj_new_int_from_uint(s_rec_stream.written);
+        }
+        if (!pylot_ota_validate_app_header(s_rec_stream.hdr, s_rec_stream.hdr_len)) {
+            rec_stream_reset(false);
+            mp_raise_ValueError(MP_ERROR_TEXT("Invalid ESP-IDF app header (expected 0xE9 + 0xABCD5432)"));
+        }
+        PYLOT_GIL_EXIT();
+        esp_err_t berr = esp_ota_begin(s_rec_stream.ota1, OTA_WITH_SEQUENTIAL_WRITES, &s_rec_stream.handle);
+        PYLOT_GIL_ENTER();
+        if (berr != ESP_OK) {
+            rec_stream_reset(false);
+            mp_raise_OSError(berr);
+        }
+        s_rec_stream.began = true;
+        mbedtls_sha256_update(&s_rec_stream.sha, s_rec_stream.hdr, s_rec_stream.hdr_len);
+        PYLOT_GIL_EXIT();
+        esp_err_t w0 = esp_ota_write(s_rec_stream.handle, s_rec_stream.hdr, s_rec_stream.hdr_len);
+        PYLOT_GIL_ENTER();
+        if (w0 != ESP_OK) {
+            rec_stream_reset(true);
+            mp_raise_OSError(w0);
+        }
+        s_rec_stream.written += s_rec_stream.hdr_len;
+        data += take;
+        len -= take;
+        if (len == 0) {
+            return mp_obj_new_int_from_uint(s_rec_stream.written);
+        }
+    }
+
+    if (s_rec_stream.written + len > s_rec_stream.expected_size ||
+        s_rec_stream.written + len > s_rec_stream.ota1->size) {
+        rec_stream_reset(true);
+        mp_raise_ValueError(MP_ERROR_TEXT("Recovery stream exceeds expected_size"));
+    }
+
+    mbedtls_sha256_update(&s_rec_stream.sha, data, len);
+    PYLOT_GIL_EXIT();
+    esp_err_t werr = esp_ota_write(s_rec_stream.handle, data, len);
+    PYLOT_GIL_ENTER();
+    if (werr != ESP_OK) {
+        rec_stream_reset(true);
+        mp_raise_OSError(werr);
+    }
+    s_rec_stream.written += len;
+    return mp_obj_new_int_from_uint(s_rec_stream.written);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(sys_ota_flash_recovery_write_obj, sys_ota_flash_recovery_write);
+
+/**
+ * @brief Python binding: `sys_ota.flash_recovery_finish() -> str`
+ */
+static mp_obj_t sys_ota_flash_recovery_finish(void) {
+    if (!s_rec_stream.active || !s_rec_stream.began) {
+        rec_stream_reset(true);
+        mp_raise_ValueError(MP_ERROR_TEXT("No active recovery flash stream to finish"));
+    }
+    if (s_rec_stream.written != s_rec_stream.expected_size) {
+        rec_stream_reset(true);
+        mp_raise_ValueError(MP_ERROR_TEXT("Recovery stream truncated before expected_size"));
+    }
+
+    uint8_t digest[32];
+    char got_sha[PYLOT_SHA256_HEX_LEN + 1];
+    mbedtls_sha256_finish(&s_rec_stream.sha, digest);
+    pylot_ota_digest_to_hex(digest, got_sha);
+
+    if (!pylot_ota_const_time_eq(got_sha, s_rec_stream.expected_sha)) {
+        rec_stream_reset(true);
+        mp_raise_ValueError(MP_ERROR_TEXT("Recovery SHA-256 verification failed"));
+    }
+
+    esp_ota_handle_t h = s_rec_stream.handle;
+    rec_stream_reset(false);
+    PYLOT_GIL_EXIT();
+    esp_err_t eerr = esp_ota_end(h);
+    PYLOT_GIL_ENTER();
+    if (eerr != ESP_OK) {
+        mp_raise_OSError(eerr);
+    }
+    return mp_obj_new_str(got_sha, PYLOT_SHA256_HEX_LEN);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(sys_ota_flash_recovery_finish_obj, sys_ota_flash_recovery_finish);
+
+/**
+ * @brief Python binding: `sys_ota.flash_recovery_abort() -> None`
+ */
+static mp_obj_t sys_ota_flash_recovery_abort(void) {
+    rec_stream_reset(true);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(sys_ota_flash_recovery_abort_obj, sys_ota_flash_recovery_abort);
+
+/* =========================================================================
  * Verified-TLS HTTPS GET (`sys_ota.http_get`)
  * ========================================================================= */
 
@@ -881,10 +1077,14 @@ static const mp_rom_map_elem_t sys_ota_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_rollback),       MP_ROM_PTR(&sys_ota_rollback_obj) },
     { MP_ROM_QSTR(MP_QSTR_boot_fail_inc),  MP_ROM_PTR(&sys_ota_boot_fail_inc_obj) },
     { MP_ROM_QSTR(MP_QSTR_boot_fail_clear), MP_ROM_PTR(&sys_ota_boot_fail_clear_obj) },
-    { MP_ROM_QSTR(MP_QSTR_stage_pull),     MP_ROM_PTR(&sys_ota_stage_pull_obj) },
-    { MP_ROM_QSTR(MP_QSTR_stage_push),     MP_ROM_PTR(&sys_ota_stage_push_obj) },
-    { MP_ROM_QSTR(MP_QSTR_update_recovery), MP_ROM_PTR(&sys_ota_update_recovery_obj) },
-    { MP_ROM_QSTR(MP_QSTR_http_get),       MP_ROM_PTR(&sys_ota_http_get_obj) },
+    { MP_ROM_QSTR(MP_QSTR_stage_pull),            MP_ROM_PTR(&sys_ota_stage_pull_obj) },
+    { MP_ROM_QSTR(MP_QSTR_stage_push),            MP_ROM_PTR(&sys_ota_stage_push_obj) },
+    { MP_ROM_QSTR(MP_QSTR_update_recovery),       MP_ROM_PTR(&sys_ota_update_recovery_obj) },
+    { MP_ROM_QSTR(MP_QSTR_flash_recovery_begin),  MP_ROM_PTR(&sys_ota_flash_recovery_begin_obj) },
+    { MP_ROM_QSTR(MP_QSTR_flash_recovery_write),  MP_ROM_PTR(&sys_ota_flash_recovery_write_obj) },
+    { MP_ROM_QSTR(MP_QSTR_flash_recovery_finish), MP_ROM_PTR(&sys_ota_flash_recovery_finish_obj) },
+    { MP_ROM_QSTR(MP_QSTR_flash_recovery_abort),  MP_ROM_PTR(&sys_ota_flash_recovery_abort_obj) },
+    { MP_ROM_QSTR(MP_QSTR_http_get),              MP_ROM_PTR(&sys_ota_http_get_obj) },
 };
 static MP_DEFINE_CONST_DICT(sys_ota_module_globals, sys_ota_module_globals_table);
 

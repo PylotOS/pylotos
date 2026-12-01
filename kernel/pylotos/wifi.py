@@ -474,5 +474,20 @@ class WifiManager:
         results.sort(key=lambda x: x["rssi"], reverse=True)
         return results[:20]
 
+    def set_power_save(self, enable):
+        """Toggle Wi-Fi STA modem-sleep (`PM_POWERSAVE` vs `PM_NONE`) for battery idle savings."""
+        if self._wlan is None or not self.is_connected():
+            return False
+        try:
+            mode = (
+                getattr(self._wlan, "PM_POWERSAVE", 1)
+                if enable
+                else getattr(self._wlan, "PM_NONE", 0)
+            )
+            self._wlan.config(pm=mode)
+            return True
+        except Exception:
+            return False
+
 
 wifi = WifiManager()
