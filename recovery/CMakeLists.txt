@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 
+# Only compile the exact dependency closure of `main` (skips spiffs, fatfs, wifi_provisioning, etc.)
+set(COMPONENTS main esptool_py)
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 # Pin project version when passed by tools/build.py (-DPYLOTOS_VERSION=...)
