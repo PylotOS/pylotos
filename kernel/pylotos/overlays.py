@@ -64,6 +64,51 @@ BUILTIN_OVERLAYS = {
         "port": "grove_a",
         "params": {"uart": 1, "baud": 9600},
     },
+    "m5stack_lan_w5500": {
+        "id": "m5stack_lan_w5500",
+        "name": "M5Stack LAN Base/Module (W5500 SPI Ethernet)",
+        "boards": [],
+        "subsystem": "eth",
+        "driver": "w5500",
+        "port": "mbus",
+        "params": {"spi_host": 1, "cs": 5, "irq": 35, "rst": 33, "dhcp": True},
+    },
+    "esp32_rmii_lan8720": {
+        "id": "esp32_rmii_lan8720",
+        "name": "Classic ESP32 Internal EMAC + LAN8720 RMII PHY",
+        "boards": ["generic_esp32", "m5stack_core_basic", "m5stack_core2", "m5stack_fire"],
+        "subsystem": "eth",
+        "driver": "lan8720",
+        "port": "rmii",
+        "params": {"mdc": 23, "mdio": 18, "phy_addr": 1, "rst": -1, "dhcp": True},
+    },
+    "grove_can_twai": {
+        "id": "grove_can_twai",
+        "name": "M5Stack CAN Unit (Native TWAI Transceiver)",
+        "boards": [],
+        "subsystem": "can",
+        "driver": "twai",
+        "port": "grove_b",
+        "params": {"tx": 26, "rx": 36, "bitrate": 500000, "listen_only": False},
+    },
+    "ext_mcp2515_can": {
+        "id": "ext_mcp2515_can",
+        "name": "External SPI MCP2515 / MCP2518FD CAN Controller",
+        "boards": [],
+        "subsystem": "can",
+        "driver": "mcp2515",
+        "port": "spi_ext",
+        "params": {"spi_host": 1, "cs": 10, "irq": 11, "bitrate": 500000},
+    },
+    "grove_rs485_unit": {
+        "id": "grove_rs485_unit",
+        "name": "M5Stack RS485 Unit (Hardware DE/RE Half-Duplex)",
+        "boards": [],
+        "subsystem": "rs485",
+        "driver": "uart_rs485",
+        "port": "grove_c",
+        "params": {"uart": 1, "tx": 17, "rx": 16, "de": 21, "baudrate": 9600, "parity": 0, "stop_bits": 1},
+    },
 }
 
 
@@ -100,7 +145,7 @@ def validate_overlay(doc, board_id=None):
     if not isinstance(doc, dict):
         raise ValueError("overlay must be a JSON object")
     sub = str(doc.get("subsystem", ""))
-    if sub not in ("rf", "nfc", "ir", "gnss"):
+    if sub not in ("rf", "nfc", "ir", "gnss", "eth", "can", "rs485"):
         raise ValueError("unsupported overlay subsystem: " + sub)
     if not doc.get("driver"):
         raise ValueError("overlay missing driver")
@@ -164,6 +209,43 @@ def apply_overlay(overlay_id, base_dir=None, persist=False):
             int(p.get("tx_gpio", -1)),
             int(p.get("baud", 9600)),
         )
+    elif sub == "eth":
+        hal.net.attach_eth(
+            drv,
+            port=port,
+            spi_host=int(p.get("spi_host", 1)),
+            cs=int(p.get("cs", -1)),
+            irq=int(p.get("irq", -1)),
+            rst=int(p.get("rst", -1)),
+            mdc=int(p.get("mdc", 23)),
+            mdio=int(p.get("mdio", 18)),
+            phy_addr=int(p.get("phy_addr", 1)),
+            dhcp=bool(p.get("dhcp", True)),
+        )
+    elif sub == "can":
+        hal.can.attach(
+            drv,
+            port=port,
+            tx=int(p.get("tx", -1)),
+            rx=int(p.get("rx", -1)),
+            bitrate=int(p.get("bitrate", 500000)),
+            listen_only=bool(p.get("listen_only", False)),
+            spi_host=int(p.get("spi_host", -1)),
+            cs=int(p.get("cs", -1)),
+            irq=int(p.get("irq", -1)),
+        )
+    elif sub == "rs485":
+        hal.rs485.attach(
+            port=port,
+            uart=int(p.get("uart", 1)),
+            tx=int(p.get("tx", -1)),
+            rx=int(p.get("rx", -1)),
+            de=int(p.get("de", -1)),
+            baudrate=int(p.get("baudrate", 9600)),
+            parity=int(p.get("parity", 0)),
+            stop_bits=int(p.get("stop_bits", 1)),
+            turnaround=int(p.get("turnaround", 0)),
+        )
 
     if persist:
         enabled = list(cfg.get("overlays", []) or [])
@@ -181,6 +263,8 @@ def remove_overlay(overlay_id):
     cfg.save()
     if hasattr(hal, "wireless_reset_app_handles"):
         hal.wireless_reset_app_handles()
+    if hasattr(hal, "wired_reset_app_handles"):
+        hal.wired_reset_app_handles()
     return True
 
 

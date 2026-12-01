@@ -99,6 +99,9 @@ if(DEFINED PYLOTOS_USB_MODE AND PYLOTOS_USB_MODE STREQUAL "cdc_msc_hid")
 elseif(DEFINED PYLOTOS_USB_MODE AND PYLOTOS_USB_MODE STREQUAL "host")
     list(APPEND SDKCONFIG_DEFAULTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.usb_host)
     list(APPEND MICROPY_DEF_BOARD PYLOTOS_USB_MODE_HOST=1)
+elseif(DEFINED PYLOTOS_USB_MODE AND PYLOTOS_USB_MODE STREQUAL "ncm")
+    list(APPEND SDKCONFIG_DEFAULTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.usb_ncm)
+    list(APPEND MICROPY_DEF_BOARD PYLOTOS_USB_MODE_NCM=1)
 endif()
 
 if(DEFINED PYLOTOS_WIRELESS_PROFILE AND NOT "${PYLOTOS_WIRELESS_PROFILE}" STREQUAL "")
@@ -124,13 +127,28 @@ if(PYLOTOS_ENABLE_CAN)
     list(APPEND MICROPY_DEF_BOARD PYLOTOS_ENABLE_CAN=1)
 endif()
 
+if(PYLOTOS_ENABLE_RS485)
+    list(APPEND MICROPY_DEF_BOARD PYLOTOS_ENABLE_RS485=1)
+elseif(NOT (IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c3"))
+    # Enabled by default on 8-16 MiB Xtensa targets; opt-in on 4 MiB RISC-V targets
+    list(APPEND MICROPY_DEF_BOARD PYLOTOS_ENABLE_RS485=1)
+endif()
+
 if(PYLOTOS_ENABLE_EDGE_AI)
     list(APPEND SDKCONFIG_DEFAULTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.edge_ai)
     list(APPEND MICROPY_DEF_BOARD PYLOTOS_ENABLE_EDGE_AI=1)
 endif()
 
 if(PYLOTOS_ENABLE_W5500)
+    list(APPEND IDF_COMPONENTS esp_eth)
     list(APPEND SDKCONFIG_DEFAULTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.w5500)
+    list(APPEND MICROPY_DEF_BOARD PYLOTOS_ENABLE_W5500=1)
+endif()
+
+if(PYLOTOS_ENABLE_RMII)
+    list(APPEND IDF_COMPONENTS esp_eth)
+    list(APPEND SDKCONFIG_DEFAULTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.rmii_eth)
+    list(APPEND MICROPY_DEF_BOARD PYLOTOS_ENABLE_RMII=1)
 endif()
 
 if(PYLOTOS_ENABLE_WIREGUARD)
@@ -147,6 +165,7 @@ list(APPEND MICROPY_INC_CORE
     $ENV{IDF_PATH}/components/esp_lcd/include
     $ENV{IDF_PATH}/components/esp_coex/include
     $ENV{IDF_PATH}/components/esp_wifi/include
+    $ENV{IDF_PATH}/components/esp_eth/include
     $ENV{IDF_PATH}/components/esp_driver_rmt/include
     $ENV{IDF_PATH}/components/esp_driver_i2s/include
     $ENV{IDF_PATH}/components/esp_driver_uart/include
@@ -172,4 +191,7 @@ list(APPEND MICROPY_SOURCE_BOARD
     ${PYLOTOS_ROOT}/drivers/wireless/hal_nfc_mfrc522.c
     ${PYLOTOS_ROOT}/drivers/wireless/hal_gnss.c
     ${PYLOTOS_ROOT}/drivers/wireless/hal_802154.c
+    ${PYLOTOS_ROOT}/drivers/wired/hal_net_wired.c
+    ${PYLOTOS_ROOT}/drivers/wired/hal_can_bus.c
+    ${PYLOTOS_ROOT}/drivers/wired/hal_rs485.c
 )

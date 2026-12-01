@@ -79,6 +79,7 @@ PylotOS USB TTY Commands:
   web [status|on|off|https|acme|selfsigned]  Manage C WebServer (:80/:443) & Let's Encrypt
   admin | setup | mc         Launch full-screen windowed Control Center TUI
   ip [status|dhcp|static <ip> <mask> <gw> [dns]]  Configure DHCP or Static IPv4
+  wired [status|net|can|rs485|reset]  Inspect Ethernet/USB-NCM routing, CAN & RS-485
   ssh [status|on|off|port <n>|user <u>|pubkey <key|clear>]  Manage Core 0 SSHv2 (:22)
   ota [status|check|update|rollback]  Inspect or trigger OS Dual-OTA firmware updates
   beep [freq_hz]             Play a short diagnostic tone
@@ -1129,6 +1130,34 @@ def execute_command(line, shell=None):
     if cmd == "audio":
         info = hal.audio_info() if hasattr(hal, "audio_info") else {"open": False}
         return (json.dumps(info), None)
+
+    if cmd == "wired":
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "reset":
+            n = hal.wired_reset_app_handles() if hasattr(hal, "wired_reset_app_handles") else 0
+            return ("Released {} app-owned wired handles (OS net preserved).".format(n), None)
+        if sub == "net":
+            ifaces = hal.net.interfaces() if (hasattr(hal, "net") and hasattr(hal.net, "interfaces")) else {}
+            route = hal.net.active_route() if (hasattr(hal, "net") and hasattr(hal.net, "active_route")) else "none"
+            return (json.dumps({"active_route": route, "interfaces": ifaces}), None)
+        if sub == "can":
+            st = hal.can.stats() if (hasattr(hal, "can") and hasattr(hal.can, "stats")) else {"active": False}
+            return (json.dumps(st), None)
+        if sub == "rs485":
+            st = hal.rs485.stats() if (hasattr(hal, "rs485") and hasattr(hal.rs485, "stats")) else {"active": False}
+            return (json.dumps(st), None)
+        desc = hal.describe()
+        out = {
+            "wired": desc.get("wired", {}),
+            "active_route": (
+                hal.net.active_route() if (hasattr(hal, "net") and hasattr(hal.net, "active_route")) else "none"
+            ),
+            "can": hal.can.stats() if (hasattr(hal, "can") and hasattr(hal.can, "stats")) else {"active": False},
+            "rs485": (
+                hal.rs485.stats() if (hasattr(hal, "rs485") and hasattr(hal.rs485, "stats")) else {"active": False}
+            ),
+        }
+        return (json.dumps(out), None)
 
     return ("Unknown command '{}'. Type 'help' or 'repl'.".format(cmd), None)
 

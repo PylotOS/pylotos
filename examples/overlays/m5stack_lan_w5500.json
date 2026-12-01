@@ -1,0 +1,15 @@
+{
+  "id": "m5stack_lan_w5500",
+  "name": "M5Stack LAN Base / PoE Module (W5500 SPI Ethernet)",
+  "boards": [],
+  "subsystem": "eth",
+  "driver": "w5500",
+  "port": "mbus",
+  "params": {
+    "spi_host": 1,
+    "cs": 5,
+    "irq": 35,
+    "rst": 33,
+    "dhcp": true
+  }
+}

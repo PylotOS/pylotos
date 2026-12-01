@@ -208,11 +208,28 @@ static mp_obj_t net_status(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(net_status_obj, net_status);
 
+extern const mp_obj_fun_builtin_var_t hal_net_attach_eth_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_net_detach_eth_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_net_attach_usb_ncm_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_net_set_priority_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_net_set_bridge_ifaces_obj;
+extern const mp_obj_fun_builtin_var_t hal_net_set_static_ip_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_net_interfaces_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_net_active_route_obj;
+
 static const mp_rom_map_elem_t hal_net_globals[] = {
-    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_net) },
-    { MP_ROM_QSTR(MP_QSTR_coex),     MP_ROM_PTR(&net_coex_obj) },
-    { MP_ROM_QSTR(MP_QSTR_twt),      MP_ROM_PTR(&net_twt_obj) },
-    { MP_ROM_QSTR(MP_QSTR_status),   MP_ROM_PTR(&net_status_obj) },
+    { MP_ROM_QSTR(MP_QSTR___name__),          MP_ROM_QSTR(MP_QSTR_net) },
+    { MP_ROM_QSTR(MP_QSTR_coex),              MP_ROM_PTR(&net_coex_obj) },
+    { MP_ROM_QSTR(MP_QSTR_twt),               MP_ROM_PTR(&net_twt_obj) },
+    { MP_ROM_QSTR(MP_QSTR_status),            MP_ROM_PTR(&net_status_obj) },
+    { MP_ROM_QSTR(MP_QSTR_attach_eth),        MP_ROM_PTR(&hal_net_attach_eth_obj) },
+    { MP_ROM_QSTR(MP_QSTR_detach_eth),        MP_ROM_PTR(&hal_net_detach_eth_obj) },
+    { MP_ROM_QSTR(MP_QSTR_attach_usb_ncm),    MP_ROM_PTR(&hal_net_attach_usb_ncm_obj) },
+    { MP_ROM_QSTR(MP_QSTR_set_priority),      MP_ROM_PTR(&hal_net_set_priority_obj) },
+    { MP_ROM_QSTR(MP_QSTR_set_bridge_ifaces), MP_ROM_PTR(&hal_net_set_bridge_ifaces_obj) },
+    { MP_ROM_QSTR(MP_QSTR_set_static_ip),     MP_ROM_PTR(&hal_net_set_static_ip_obj) },
+    { MP_ROM_QSTR(MP_QSTR_interfaces),        MP_ROM_PTR(&hal_net_interfaces_obj) },
+    { MP_ROM_QSTR(MP_QSTR_active_route),      MP_ROM_PTR(&hal_net_active_route_obj) },
 };
 static MP_DEFINE_CONST_DICT(hal_net_dict, hal_net_globals);
 const mp_obj_module_t hal_submod_net = {
@@ -903,8 +920,11 @@ const mp_obj_module_t hal_submod_ieee802154 = {
  * Top-level Phase 4 helpers exposed on `hal`: Soft-Reset, Audio, ULP, USB, CAN
  * -------------------------------------------------------------------------- */
 
+extern size_t hal_wired_reset_app_handles(void);
+
 static mp_obj_t hal_py_wireless_reset_app_handles(void) {
-    return mp_obj_new_int_from_uint((mp_uint_t)hal_wireless_reset_app_handles());
+    size_t n = hal_wireless_reset_app_handles() + hal_wired_reset_app_handles();
+    return mp_obj_new_int_from_uint((mp_uint_t)n);
 }
 MP_DEFINE_CONST_FUN_OBJ_0(hal_py_wireless_reset_app_handles_obj, hal_py_wireless_reset_app_handles);
 

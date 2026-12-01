@@ -1,0 +1,18 @@
+{
+  "id": "grove_rs485_modbus",
+  "name": "M5Stack RS-485 Unit (Hardware DE/RE Modbus RTU / DMX512)",
+  "boards": [],
+  "subsystem": "rs485",
+  "driver": "uart_rs485",
+  "port": "grove_c",
+  "params": {
+    "uart": 1,
+    "tx": 17,
+    "rx": 16,
+    "de": 21,
+    "baudrate": 9600,
+    "parity": 0,
+    "stop_bits": 1,
+    "turnaround": 200
+  }
+}

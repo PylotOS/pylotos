@@ -15,9 +15,10 @@
 - [LAN AI MCP Bridge (15 Tools)](Tutorial-LAN-AI-MCP-Bridge)
 - [Power (`esp_pm`), ULP & Onboarding](Tutorial-Power-Management-ULP-and-Onboarding)
 
-#### OS Runtime, Wireless & Ecosystem
+#### OS Runtime, Wireless, Wired & Ecosystem
 - [OS EventBus, Services & App Store](Tutorial-Events-Services-and-App-Store)
 - [Wireless C HAL (`4W-1..3`) Overview](Tutorial-Wireless-HAL-Audio-and-Ecosystem)
+- [Wired Network & Fieldbus C HAL (`4E-1..3`)](Tutorial-Wired-C-HAL-Ethernet-CAN-RS485)
 - [Hardware Overlays & GPIO Pin Guard](Tutorial-Hardware-Overlays-and-Pin-Guard)
 - [Smart Home MQTT-HA, Modbus & CAN](Tutorial-Smart-Home-MQTT-and-Industrial-Buses)
 - [DMA Audio, USB OTG & Edge AI](Tutorial-Audio-USB-OTG-and-Edge-AI)

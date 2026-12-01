@@ -32,5 +32,13 @@
       ],
       "pins": []
     }
+  },
+  "wired": {
+    "twai_native": true,
+    "twai_controllers": 1,
+    "rs485_uart_hw": true,
+    "rmii_emac": false,
+    "usb_ncm": false,
+    "spi_eth_ready": true
   }
 }

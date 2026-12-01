@@ -3,6 +3,7 @@ add_library(usermod_pylotos_hal INTERFACE)
 target_sources(usermod_pylotos_hal INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/mod_hal.c
     ${CMAKE_CURRENT_LIST_DIR}/mod_hal_wireless.c
+    ${CMAKE_CURRENT_LIST_DIR}/mod_hal_wired.c
 )
 
 if(IDF_TARGET STREQUAL "esp32c3" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c2" OR IDF_TARGET STREQUAL "esp32h2" OR IDF_TARGET STREQUAL "esp32p4")
@@ -19,6 +20,7 @@ target_include_directories(usermod_pylotos_hal INTERFACE
     $ENV{IDF_PATH}/components/espcoredump/include
     $ENV{IDF_PATH}/components/esp_coex/include
     $ENV{IDF_PATH}/components/esp_wifi/include
+    $ENV{IDF_PATH}/components/esp_eth/include
     $ENV{IDF_PATH}/components/esp_driver_rmt/include
     $ENV{IDF_PATH}/components/esp_driver_i2s/include
     $ENV{IDF_PATH}/components/esp_driver_uart/include
@@ -38,6 +40,9 @@ if(ESP_PLATFORM)
     )
     if(PYLOTOS_ENABLE_CAN)
         target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_driver_twai>)
+    endif()
+    if(PYLOTOS_ENABLE_W5500 OR PYLOTOS_ENABLE_RMII)
+        target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_eth>)
     endif()
     if(PYLOTOS_ENABLE_ULP)
         target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::ulp>)

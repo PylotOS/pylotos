@@ -89,7 +89,11 @@ extern const mp_obj_fun_builtin_var_t hal_py_can_init_obj;
 extern const mp_obj_fun_builtin_fixed_t hal_py_can_deinit_obj;
 extern const mp_obj_fun_builtin_var_t hal_py_can_send_obj;
 extern const mp_obj_fun_builtin_var_t hal_py_can_recv_into_obj;
+extern const mp_obj_module_t hal_submod_can;
+extern const mp_obj_module_t hal_submod_rs485;
+extern const mp_obj_fun_builtin_fixed_t hal_py_wired_reset_app_handles_obj;
 extern mp_obj_t hal_build_wireless_dict(void);
+extern mp_obj_t hal_build_wired_dict(void);
 extern mp_obj_t hal_build_exp_ports_list(void);
 extern mp_obj_t hal_build_usb_dict(void);
 
@@ -348,6 +352,7 @@ static mp_obj_t hal_py_describe(void) {
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_memory), hal_build_mem_dict());
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_buses), hal_build_bus_dict(desc));
     mp_obj_dict_store(root, mp_obj_new_str("wireless", 8), hal_build_wireless_dict());
+    mp_obj_dict_store(root, mp_obj_new_str("wired", 5), hal_build_wired_dict());
     mp_obj_dict_store(root, mp_obj_new_str("expansion_ports", 15), hal_build_exp_ports_list());
     mp_obj_dict_store(root, mp_obj_new_str("usb", 3), hal_build_usb_dict());
 
@@ -1461,7 +1466,11 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_ulp_stop),          MP_ROM_PTR(&hal_py_ulp_stop_obj) },
     { MP_ROM_QSTR(MP_QSTR_ulp_write_shared),  MP_ROM_PTR(&hal_py_ulp_write_shared_obj) },
     { MP_ROM_QSTR(MP_QSTR_ulp_read_shared),   MP_ROM_PTR(&hal_py_ulp_read_shared_obj) },
-    /* Phase 4 USB OTG & Industrial CAN/TWAI */
+    /* Phase 4 Wired Network & Fieldbus C HAL submodules */
+    { MP_ROM_QSTR(MP_QSTR_can),               MP_ROM_PTR(&hal_submod_can) },
+    { MP_ROM_QSTR(MP_QSTR_rs485),             MP_ROM_PTR(&hal_submod_rs485) },
+    { MP_ROM_QSTR(MP_QSTR_wired_reset_app_handles), MP_ROM_PTR(&hal_py_wired_reset_app_handles_obj) },
+    /* Phase 4 USB OTG & Industrial CAN/TWAI (compat) */
     { MP_ROM_QSTR(MP_QSTR_usb_info),          MP_ROM_PTR(&hal_py_usb_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_can_init),          MP_ROM_PTR(&hal_py_can_init_obj) },
     { MP_ROM_QSTR(MP_QSTR_can_deinit),        MP_ROM_PTR(&hal_py_can_deinit_obj) },

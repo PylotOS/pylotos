@@ -1,0 +1,5 @@
+# Opt-in Phase 4E-2 ESP32-S3 USB-Ethernet (TinyUSB CDC-NCM) Profile
+# Activated via `tools/build.py --usb-mode ncm` (ESP32-S3 only).
+
+CONFIG_TINYUSB_NET_MODE_NCM=y
+CONFIG_ESP_NETIF_TCPIP_LWIP=y

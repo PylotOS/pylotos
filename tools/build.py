@@ -225,8 +225,10 @@ def build_board(
     enable_ulp: bool = False,
     enable_modem: bool = False,
     enable_can: bool = False,
+    enable_rs485: bool = False,
     enable_edge_ai: bool = False,
     enable_w5500: bool = False,
+    enable_rmii: bool = False,
     enable_wireguard: bool = False,
 ) -> Path:
     """Compile and package `asym-v1` OTA + merged FULL firmware binaries for a single board."""
@@ -239,8 +241,13 @@ def build_board(
             f"--enable-lvgl requires >= 4 MiB PSRAM; board {board!r} has "
             f"{psram_mb} MiB PSRAM (use dirty-band Canvas instead)"
         )
-    if usb_mode in ("cdc_msc_hid", "host") and chip != "esp32s3":
+    if usb_mode in ("cdc_msc_hid", "host", "ncm") and chip != "esp32s3":
         raise ValueError(f"--usb-mode {usb_mode!r} requires ESP32-S3 USB OTG; board {board!r} is {chip!r}")
+    if enable_rmii and chip != "esp32":
+        raise ValueError(
+            f"--enable-rmii requires classic ESP32 native EMAC; board {board!r} is {chip!r} "
+            "(use --enable-w5500 for SPI Ethernet on S3/C3/C6)"
+        )
     if wireless_profile in ("802154", "thread", "zigbee") and chip != "esp32c6":
         raise ValueError(
             f"--wireless-profile {wireless_profile!r} requires ESP32-C6 IEEE 802.15.4 radio; "
@@ -308,10 +315,14 @@ def build_board(
         idf_cmd.append("-DPYLOTOS_ENABLE_MODEM=ON")
     if enable_can:
         idf_cmd.append("-DPYLOTOS_ENABLE_CAN=ON")
+    if enable_rs485:
+        idf_cmd.append("-DPYLOTOS_ENABLE_RS485=ON")
     if enable_edge_ai:
         idf_cmd.append("-DPYLOTOS_ENABLE_EDGE_AI=ON")
     if enable_w5500:
         idf_cmd.append("-DPYLOTOS_ENABLE_W5500=ON")
+    if enable_rmii:
+        idf_cmd.append("-DPYLOTOS_ENABLE_RMII=ON")
     if enable_wireguard:
         idf_cmd.append("-DPYLOTOS_ENABLE_WIREGUARD=ON")
     idf_cmd.append("build")
@@ -445,8 +456,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--usb-mode",
         default="jtag",
-        choices=["jtag", "cdc_msc_hid", "host"],
-        help="ESP32-S3 USB OTG mode (default: jtag; cdc_msc_hid or host require esp32s3)",
+        choices=["jtag", "cdc_msc_hid", "host", "ncm"],
+        help="ESP32-S3 USB OTG mode (default: jtag; cdc_msc_hid, host, or ncm require esp32s3)",
     )
     parser.add_argument(
         "--wireless-profile",
@@ -470,6 +481,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Enable Industrial CAN 2.0A/B (TWAI) C HAL driver",
     )
     parser.add_argument(
+        "--enable-rs485",
+        action="store_true",
+        help="Enable hardware DE/RE half-duplex RS-485 UART driver (opt-in on 4 MiB C3/C6)",
+    )
+    parser.add_argument(
         "--enable-edge-ai",
         action="store_true",
         help="Enable ESP32-S3 Edge AI / INT8 SIMD profile (ulab/ESP-NN/DL/SR; >= 8 MiB flash)",
@@ -478,6 +494,11 @@ def main(argv: list[str] | None = None) -> int:
         "--enable-w5500",
         action="store_true",
         help="Enable W5500 SPI Ethernet driver",
+    )
+    parser.add_argument(
+        "--enable-rmii",
+        action="store_true",
+        help="Enable Classic ESP32 native RMII EMAC Ethernet profile (LAN8720 / IP101)",
     )
     parser.add_argument(
         "--enable-wireguard",
@@ -525,8 +546,10 @@ def main(argv: list[str] | None = None) -> int:
             enable_ulp=args.enable_ulp,
             enable_modem=args.enable_modem,
             enable_can=args.enable_can,
+            enable_rs485=args.enable_rs485,
             enable_edge_ai=args.enable_edge_ai,
             enable_w5500=args.enable_w5500,
+            enable_rmii=args.enable_rmii,
             enable_wireguard=args.enable_wireguard,
         )
     return 0

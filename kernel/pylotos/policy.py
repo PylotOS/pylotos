@@ -87,10 +87,26 @@ class PolicyEngine:
 
     def __init__(self):
         self.session_allow_all = False
+        self.bridge_ifaces = None
 
     def reset_session(self):
         """Clear any temporary session-wide approval."""
         self.session_allow_all = False
+
+    def set_bridge_ifaces(self, ifaces):
+        """Restrict LAN Bridge / OTA endpoints to specific interfaces (e.g. `['eth_spi', 'usb_ncm']`)."""
+        if ifaces is None:
+            self.bridge_ifaces = None
+        else:
+            self.bridge_ifaces = tuple(str(x).strip().lower() for x in ifaces if str(x).strip())
+
+    def is_interface_allowed(self, iface, allowed_ifaces=None):
+        """Return True if `iface` is permitted by active Bridge/OTA interface policy."""
+        rules = self.bridge_ifaces if allowed_ifaces is None else allowed_ifaces
+        if not rules:
+            return True
+        name = str(iface or "").strip().lower()
+        return name in rules
 
     def is_hard_denied(self, action, target=None, source="lan"):
         """Return True if the action attempts remote access to protected secrets."""
@@ -101,10 +117,13 @@ class PolicyEngine:
             return True
         return False
 
-    def evaluate(self, action, target=None, source="lan"):
-        """Evaluate `(action, target, source)` and return `(decision, reason)`."""
+    def evaluate(self, action, target=None, source="lan", iface=None):
+        """Evaluate `(action, target, source, iface)` and return `(decision, reason)`."""
         act = str(action or "").strip().lower()
         src = str(source or "lan").strip().lower()
+
+        if src != "local" and iface is not None and not self.is_interface_allowed(iface):
+            return (DENY, "interface not permitted by bridge_ifaces policy")
 
         if self.is_hard_denied(act, target, src):
             return (DENY, "protected credential cannot be read remotely")
@@ -128,6 +147,11 @@ class PolicyEngine:
 policy = PolicyEngine()
 
 
-def evaluate(action, target=None, source="lan"):
+def evaluate(action, target=None, source="lan", iface=None):
     """Evaluate an action against the default system policy engine."""
-    return policy.evaluate(action, target=target, source=source)
+    return policy.evaluate(action, target=target, source=source, iface=iface)
+
+
+def is_interface_allowed(iface, allowed_ifaces=None):
+    """Check whether a network interface is allowed for Bridge/OTA access."""
+    return policy.is_interface_allowed(iface, allowed_ifaces=allowed_ifaces)
