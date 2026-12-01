@@ -29,6 +29,8 @@ list(APPEND SDKCONFIG_DEFAULTS
 )
 
 if(IDF_TARGET STREQUAL "esp32c6")
+    # Drop unused Berkeley DB btree (~45 KiB) so 4 MiB C6 + NimBLE BLE has ample ota_0 headroom
+    set(MICROPY_PY_BTREE OFF)
     list(APPEND SDKCONFIG_DEFAULTS
         ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.c6_4mb_nimble
     )
