@@ -15,18 +15,25 @@ import time
 import hal
 
 from pylotos.admin import AdminController
-from pylotos.apps.app_runner import AppRunnerScreen
+from pylotos.apps.app_runner import AppRunnerScreen, consume_boot_once_app
 from pylotos.apps.diagnostics import DiagnosticsScreen
 from pylotos.apps.launcher import LauncherScreen
 from pylotos.apps.settings import ControlCenterScreen
 from pylotos.captive_dns import captive_dns
 from pylotos.config import cfg
+from pylotos.events import (
+    TOPIC_INPUT_HOTKEY,
+    TOPIC_POWER_BATTERY,
+    TOPIC_WIFI_CHANGED,
+    events,
+)
 from pylotos.git_sync import git_sync
 from pylotos.improv import improv_ble
 from pylotos.lan_ota import LanOtaServer
 from pylotos.mdns import mdns
 from pylotos.ota import ota_mgr
 from pylotos.post import run_boot_post
+from pylotos.services import services
 from pylotos.tty import USBTTYService, execute_command
 from pylotos.tui import AdminTUI
 from pylotos.ui import theme
@@ -541,17 +548,36 @@ class PylotOSShell:
             except Exception:
                 pass
 
-        # Auto-start configured boot_app unless Boot/BtnA is held or Safe Mode triggered
-        if cfg.get("boot_mode", "launcher") == "app" and cfg.get("boot_app", ""):
-            if not boot_held and not self.safe_mode:
-                try:
-                    await self.start_app_async(cfg.get("boot_app"), rollback_guard_ms=5000)
-                except Exception as exc:
-                    from pylotos import app_store
+        # Apply saved UI theme (`dark` | `light` | `high_contrast`)
+        try:
+            theme.theme_manager.set_theme(cfg.get("theme", "dark"))
+        except Exception:
+            pass
 
-                    app_store.log_buf.append(
-                        "[AUTOSTART] skipped {}: {}".format(cfg.get("boot_app"), exc), "warn"
-                    )
+        # One-shot clean-heap soft-reset app launch takes priority over normal boot_app
+        boot_once = consume_boot_once_app()
+        target_boot_app = boot_once or (
+            cfg.get("boot_app", "") if cfg.get("boot_mode", "launcher") == "app" else ""
+        )
+        if target_boot_app and not boot_held and not self.safe_mode:
+            try:
+                await self.start_app_async(target_boot_app, rollback_guard_ms=5000)
+            except Exception as exc:
+                from pylotos import app_store
+
+                app_store.log_buf.append(
+                    "[AUTOSTART] skipped {}: {}".format(target_boot_app, exc), "warn"
+                )
+
+        # Start declarative background services (`on_boot: true`) unless Safe Mode triggered
+        if not boot_held and not self.safe_mode:
+            try:
+                await services.start_boot_services()
+            except Exception:
+                pass
+
+        last_wifi_sig = None
+        last_batt_sig = None
 
         try:
             while self.running:
@@ -584,8 +610,10 @@ class PylotOSShell:
                                 if self.app_running:
                                     self.cv.invalidate()
                                     break
-                        elif evt[0] == theme.EVT_KEY_DOWN and evt[1] == theme.KEY_HOME:
-                            self.open_screen("launcher")
+                        elif evt[0] == theme.EVT_KEY_DOWN and evt[1] in (theme.KEY_HOME, theme.KEY_MENU):
+                            events.publish(TOPIC_INPUT_HOTKEY, {"key": evt[1]})
+                            if evt[1] == theme.KEY_HOME:
+                                self.open_screen("launcher")
                         else:
                             self._screens[self.active_name].handle_event(evt, self.cv)
                         self._dirty = True
@@ -629,6 +657,21 @@ class PylotOSShell:
                     self.update_idle_power(now)
                     wifi.poll()
                     net_up = wifi.has_network()
+                    wf_st = wifi.status()
+                    wf_sig = (bool(wf_st.get("connected")), bool(wf_st.get("ap_active")), wf_st.get("ip", ""))
+                    if wf_sig != last_wifi_sig:
+                        last_wifi_sig = wf_sig
+                        events.publish(TOPIC_WIFI_CHANGED, wf_st)
+                    if hasattr(hal, "power_status"):
+                        try:
+                            pwr = hal.power_status()
+                            if pwr.get("present"):
+                                b_sig = (pwr.get("battery_pct"), bool(pwr.get("charging")))
+                                if b_sig != last_batt_sig:
+                                    last_batt_sig = b_sig
+                                    events.publish(TOPIC_POWER_BATTERY, pwr)
+                        except Exception:
+                            pass
                     if wifi.is_ap_active():
                         if not captive_dns.is_running:
                             captive_dns.start()

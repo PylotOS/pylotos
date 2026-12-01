@@ -292,7 +292,7 @@ class OtaManager:
 
     def __init__(self):
         self.busy = False
-        self.stage = "idle"
+        self._stage = "idle"
         self.progress_pct = 0
         self.written_bytes = 0
         self.total_bytes = 0
@@ -302,6 +302,26 @@ class OtaManager:
         self.last_error = ""
         self._last_draw_bytes = 0
         self._last_draw_pct = -1
+
+    @property
+    def stage(self):
+        return self._stage
+
+    @stage.setter
+    def stage(self, value):
+        val = str(value or "idle")
+        changed = val != getattr(self, "_stage", None)
+        self._stage = val
+        if changed:
+            try:
+                from pylotos.events import TOPIC_OTA_STATE, events
+
+                events.publish(
+                    TOPIC_OTA_STATE,
+                    {"stage": val, "progress_pct": self.progress_pct, "version": self.target_version},
+                )
+            except Exception:
+                pass
 
     def info(self):
         """Return device identity, active/next OTA slot, and auth mode telemetry."""

@@ -1002,6 +1002,80 @@ def execute_command(line, shell=None):
             None,
         )
 
+    if cmd == "theme":
+        from pylotos.ui.theme import theme_manager
+
+        if len(parts) == 1:
+            return ("Theme: {} (available: {})".format(theme_manager.name, ", ".join(theme_manager.list_themes())), None)
+        target = parts[1].lower()
+        try:
+            chosen = theme_manager.set_theme(target)
+            cfg.set("theme", chosen, save=True)
+            if shell is not None and hasattr(shell, "cv"):
+                shell.cv.invalidate()
+                shell.mark_dirty()
+            return ("Theme set to '{}'.".format(chosen), None)
+        except ValueError as exc:
+            return (str(exc), None)
+
+    if cmd == "events":
+        from pylotos.events import events
+
+        sub = parts[1].lower() if len(parts) > 1 else "stats"
+        if sub == "topics":
+            return ("Topics: " + (", ".join(events.topics()) or "(none)"), None)
+        return (json.dumps(events.stats()), None)
+
+    if cmd == "svc":
+        from pylotos.services import services
+
+        sub = parts[1].lower() if len(parts) > 1 else "list"
+        if sub == "json":
+            return (json.dumps(services.status()), None)
+        if sub in ("list", "status"):
+            items = services.list_services()
+            if not items:
+                return ("No background services discovered under /apps/*/manifest.json.", None)
+            lines = ["Services ({}):".format(len(items))]
+            for it in items:
+                lines.append(
+                    "  {} [{}] boot={} ver={}".format(
+                        it["name"], it["state"], "on" if it["on_boot"] else "off", it["version"]
+                    )
+                )
+            return ("\n".join(lines), None)
+        if sub in ("start", "stop") and len(parts) >= 3:
+            target = parts[2]
+            try:
+                if hasattr(asyncio, "create_task"):
+                    coro = services.start(target) if sub == "start" else services.stop(target)
+                    asyncio.create_task(coro)
+                return ("Service {} scheduled for '{}'.".format(sub, target), None)
+            except Exception as exc:
+                return ("Service {} failed: {}".format(sub, exc), None)
+        return ("Usage: svc [list | status | json | start <name> | stop <name>]", None)
+
+    if cmd == "store":
+        sub = parts[1].lower() if len(parts) > 1 else "quota"
+        if sub == "quota":
+            used = app_store.apps_usage_bytes()
+            qkb = int(cfg.get("apps_quota_kb", 0) or 0)
+            return (
+                "App Store: used={} B | quota={} | catalog={}".format(
+                    used, "{} KiB".format(qkb) if qkb > 0 else "unlimited", cfg.get("store_catalog_url", "")
+                ),
+                None,
+            )
+        if sub == "softboot" and len(parts) >= 3:
+            from pylotos.apps.app_runner import schedule_soft_reset_app
+
+            try:
+                app_name = schedule_soft_reset_app(parts[2])
+                return ("Scheduled clean-heap soft reset into '{}'.".format(app_name), "reboot")
+            except Exception as exc:
+                return ("Softboot failed: {}".format(exc), None)
+        return ("Usage: store [quota | softboot <app>]", None)
+
     return ("Unknown command '{}'. Type 'help' or 'repl'.".format(cmd), None)
 
 

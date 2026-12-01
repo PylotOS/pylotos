@@ -14,8 +14,39 @@ import hal
 
 from pylotos import app_config, app_store, storage
 from pylotos.config import cfg
+from pylotos.events import TOPIC_APP_STARTED, TOPIC_APP_STOPPED, events
 from pylotos.ui import theme
 from pylotos.ui.widgets import MenuList, draw_footer, draw_status_bar
+
+_BOOT_ONCE_NVS_KEY = "boot_once_app"
+
+
+def schedule_soft_reset_app(app_name):
+    """Persist a one-shot app name in NVS for MicroHydra-style clean-heap reboot launch."""
+    clean = app_store.normalize_app_name(app_name)
+    if hasattr(hal, "nvs_set_str"):
+        hal.nvs_set_str("pylotos", _BOOT_ONCE_NVS_KEY, clean)
+    return clean
+
+
+def consume_boot_once_app():
+    """Read and immediately erase any pending one-shot soft-reset app name from NVS."""
+    if not hasattr(hal, "nvs_get_str"):
+        return ""
+    try:
+        val = hal.nvs_get_str("pylotos", _BOOT_ONCE_NVS_KEY) or ""
+    except Exception:
+        return ""
+    if val:
+        try:
+            if hasattr(hal, "nvs_erase"):
+                hal.nvs_erase("pylotos", _BOOT_ONCE_NVS_KEY)
+            elif hasattr(hal, "nvs_set_str"):
+                hal.nvs_set_str("pylotos", _BOOT_ONCE_NVS_KEY, "")
+        except Exception:
+            pass
+    return str(val).strip()
+
 
 _ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 _ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
@@ -103,6 +134,10 @@ class AppRunnerScreen:
         self.heap_delta_kb = 0
         self._app_task = None
         self._app_ns = None
+        self._child_tasks = []
+        self._added_sys_paths = []
+        self._modules_snapshot = None
+        self._unloaded_modules = 0
         self.menu = MenuList("Apps (/apps)", [], footer_hint="Enter:Run  Esc:Back")
         self.refresh()
 
@@ -152,12 +187,60 @@ class AppRunnerScreen:
         self.shell.render_now()
         gc.collect()
 
+    def _prepare_isolation(self, path):
+        """Snapshot loaded modules and inject `/apps/<pkg>` onto `sys.path` if package app."""
+        self._modules_snapshot = set(sys.modules.keys())
+        self._added_sys_paths = []
+        self._child_tasks = []
+        self._unloaded_modules = 0
+        norm = str(path or "").replace("\\", "/")
+        if "/" in norm:
+            parent = norm.rsplit("/", 1)[0]
+            root = app_store.get_root().replace("\\", "/").rstrip("/")
+            if parent and parent != root and parent not in sys.path:
+                sys.path.insert(0, parent)
+                self._added_sys_paths.append(parent)
+
+    def _cancel_child_tasks(self):
+        """Cancel all `asyncio` tasks spawned by the active app via `spawn_task()`."""
+        for task in list(self._child_tasks):
+            if hasattr(task, "cancel"):
+                try:
+                    task.cancel()
+                except Exception:
+                    pass
+        self._child_tasks = []
+
+    def _teardown_isolation(self):
+        """Restore `sys.path` and unload non-frozen user modules imported during app execution."""
+        self._cancel_child_tasks()
+        for p in self._added_sys_paths:
+            if p in sys.path:
+                try:
+                    sys.path.remove(p)
+                except ValueError:
+                    pass
+        self._added_sys_paths = []
+        if self._modules_snapshot is not None:
+            unloaded = 0
+            for mname in list(sys.modules.keys()):
+                if mname not in self._modules_snapshot and not mname.startswith("pylotos"):
+                    sys.modules.pop(mname, None)
+                    unloaded += 1
+            self._unloaded_modules = unloaded
+            self._modules_snapshot = None
+
     def _build_namespace(self, app_name, path, cv):
         def _app_print(*args, **kwargs):
             sep = kwargs.get("sep", " ")
             msg = sep.join(str(a) for a in args)
             app_store.log_buf.append(msg, "stdout")
             print(*args, **kwargs)
+
+        def _spawn_task(coro):
+            t = _create_task(coro)
+            self._child_tasks.append(t)
+            return t
 
         cfg_data = app_config.load(app_name=app_name)
         return {
@@ -166,6 +249,8 @@ class AppRunnerScreen:
             "cv": cv,
             "shell": self.shell,
             "print": _app_print,
+            "events": events,
+            "spawn_task": _spawn_task,
             "APP_CONFIG": cfg_data,
             "app_config": app_config.AppConfigHandle(app_name),
             "should_stop": lambda: bool(getattr(self.shell, "app_stop_requested", False)),
@@ -204,9 +289,19 @@ class AppRunnerScreen:
         self.active_app = None
         self.shell.app_running = False
         self.shell.app_stop_requested = False
+        self._teardown_isolation()
         gc.collect()
         self.heap_after_kb = _current_heap_kb()
         self.heap_delta_kb = self.heap_after_kb - self.heap_before_kb
+        events.publish(
+            TOPIC_APP_STOPPED,
+            {
+                "app": app_name,
+                "exit": self.last_exit,
+                "heap_delta_kb": self.heap_delta_kb,
+                "unloaded_modules": self._unloaded_modules,
+            },
+        )
         self._cleanup_after_app()
 
     def _derive_app_name(self, path):
@@ -257,6 +352,8 @@ class AppRunnerScreen:
         self.shell.app_stop_requested = False
         app_config.set_active_app(app_name)
         app_store.log_buf.append("[START] " + app_name, "info")
+        self._prepare_isolation(path)
+        events.publish(TOPIC_APP_STARTED, {"app": app_name, "path": path})
 
         try:
             with open(path, "r") as fp:
@@ -300,6 +397,8 @@ class AppRunnerScreen:
         app_store.log_buf.append("[START] " + app_name, "info")
         if hasattr(self.shell, "_remote_keys"):
             self.shell._remote_keys.clear()
+        self._prepare_isolation(path)
+        events.publish(TOPIC_APP_STARTED, {"app": app_name, "path": path})
 
         cancelled_exc = getattr(asyncio, "CancelledError", BaseException)
         try:
@@ -331,6 +430,7 @@ class AppRunnerScreen:
         if not self.shell.app_running and self._app_task is None:
             return False
         self.shell.app_stop_requested = True
+        self._cancel_child_tasks()
         task = self._app_task
         if task is not None:
             if hasattr(task, "cancel"):

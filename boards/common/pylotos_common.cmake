@@ -48,6 +48,15 @@ if(PYLOTOS_DEBUG_SANITIZERS)
     )
 endif()
 
+if(PYLOTOS_ENABLE_LVGL)
+    list(APPEND SDKCONFIG_DEFAULTS
+        ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.lvgl
+    )
+    list(APPEND MICROPY_DEF_BOARD
+        PYLOTOS_ENABLE_LVGL=1
+    )
+endif()
+
 # Expose PylotOS version macro and drivers/include to board and C module sources
 list(APPEND MICROPY_DEF_BOARD
     PYLOTOS_VERSION="${PYLOTOS_VERSION}"
