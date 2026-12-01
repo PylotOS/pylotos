@@ -2,6 +2,7 @@ add_library(usermod_pylotos_hal INTERFACE)
 
 target_sources(usermod_pylotos_hal INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/mod_hal.c
+    ${CMAKE_CURRENT_LIST_DIR}/mod_hal_wireless.c
 )
 
 if(IDF_TARGET STREQUAL "esp32c3" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c2" OR IDF_TARGET STREQUAL "esp32h2" OR IDF_TARGET STREQUAL "esp32p4")
@@ -16,6 +17,12 @@ target_include_directories(usermod_pylotos_hal INTERFACE
     $ENV{IDF_PATH}/components/esp_lcd/include
     $ENV{IDF_PATH}/components/esp_pm/include
     $ENV{IDF_PATH}/components/espcoredump/include
+    $ENV{IDF_PATH}/components/esp_coex/include
+    $ENV{IDF_PATH}/components/esp_wifi/include
+    $ENV{IDF_PATH}/components/esp_driver_rmt/include
+    $ENV{IDF_PATH}/components/esp_driver_i2s/include
+    $ENV{IDF_PATH}/components/esp_driver_uart/include
+    $ENV{IDF_PATH}/components/esp_driver_twai/include
     ${_PYLOT_CD_PORT_INC}
 )
 
@@ -24,7 +31,20 @@ if(ESP_PLATFORM)
         $<LINK_ONLY:idf::esp_lcd>
         $<LINK_ONLY:idf::esp_pm>
         $<LINK_ONLY:idf::espcoredump>
+        $<LINK_ONLY:idf::esp_coex>
+        $<LINK_ONLY:idf::esp_driver_rmt>
+        $<LINK_ONLY:idf::esp_driver_i2s>
+        $<LINK_ONLY:idf::esp_driver_uart>
     )
+    if(PYLOTOS_ENABLE_CAN)
+        target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_driver_twai>)
+    endif()
+    if(PYLOTOS_ENABLE_ULP)
+        target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::ulp>)
+    endif()
+    if(PYLOTOS_WIRELESS_PROFILE STREQUAL "802154" OR PYLOTOS_WIRELESS_PROFILE STREQUAL "thread" OR PYLOTOS_WIRELESS_PROFILE STREQUAL "zigbee")
+        target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::ieee802154>)
+    endif()
 endif()
 
 target_link_libraries(usermod INTERFACE usermod_pylotos_hal)

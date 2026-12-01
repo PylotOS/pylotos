@@ -41,8 +41,14 @@ typedef enum {
     HAL_CAP_RTC      = (1u << 6),  /**< Dedicated hardware real-time clock IC */
     HAL_CAP_AUDIO    = (1u << 7),  /**< Speaker amplifier and/or microphone */
     HAL_CAP_PSRAM    = (1u << 8),  /**< External SPI PSRAM available */
-    HAL_CAP_WIFI     = (1u << 9),  /**< Wi-Fi radio */
-    HAL_CAP_BLE      = (1u << 10), /**< Bluetooth Low Energy radio */
+    HAL_CAP_WIFI       = (1u << 9),  /**< Wi-Fi radio */
+    HAL_CAP_BLE        = (1u << 10), /**< Bluetooth Low Energy radio */
+    HAL_CAP_LORA       = (1u << 11), /**< Sub-GHz / LoRa radio (e.g., SX1262) */
+    HAL_CAP_NFC        = (1u << 12), /**< 13.56 MHz NFC/RFID reader (e.g., WS1850S) */
+    HAL_CAP_IR         = (1u << 13), /**< Hardware RMT infrared TX/RX */
+    HAL_CAP_IEEE802154 = (1u << 14), /**< Native IEEE 802.15.4 (ESP32-C6 Thread/Zigbee) */
+    HAL_CAP_USB_OTG    = (1u << 15), /**< Native USB OTG Device/Host (ESP32-S3) */
+    HAL_CAP_CAN        = (1u << 16), /**< TWAI / CAN 2.0 transceiver interface */
 } hal_cap_flags_t;
 
 /**
