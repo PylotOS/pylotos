@@ -123,6 +123,9 @@ def test_static_site_build_and_internal_links(tmp_path: Path) -> None:
     assert "apps-sel-outdated-commit" in apps_html
     assert "dev-git-panel" in apps_html
     assert "dev-git-save-btn" in apps_html
+    assert "sdk:smart_thermostat.py" in apps_html
+    assert "sdk-import-banner" in apps_html
+    assert "sdk-import-deploy-btn" in apps_html
 
     manifest = json.loads((out_dir / "site.webmanifest").read_text(encoding="utf-8"))
     assert manifest["name"] == "PylotOS"

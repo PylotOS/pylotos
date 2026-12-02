@@ -371,6 +371,9 @@ class AppRunnerScreen:
             ns = self._build_namespace(app_name, path, cv)
             self._app_ns = ns
             exec(src, ns)
+            app_obj = ns.get("app") or ns.get("APP")
+            if app_obj is not None and hasattr(app_obj, "run_async") and getattr(app_obj, "shell", None) is None:
+                app_obj.shell = self.shell
             if callable(ns.get("run")):
                 res = ns["run"](cv)
                 if _is_coro(res):
@@ -380,6 +383,13 @@ class AppRunnerScreen:
                         pass
             elif callable(ns.get("main")):
                 res = ns["main"]()
+                if _is_coro(res):
+                    try:
+                        asyncio.run(res)
+                    except RuntimeError:
+                        pass
+            elif app_obj is not None and callable(getattr(app_obj, "run_async", None)):
+                res = app_obj.run_async(cv)
                 if _is_coro(res):
                     try:
                         asyncio.run(res)
@@ -417,12 +427,19 @@ class AppRunnerScreen:
             ns = self._build_namespace(app_name, path, cv)
             self._app_ns = ns
             exec(src, ns)
+            app_obj = ns.get("app") or ns.get("APP")
+            if app_obj is not None and hasattr(app_obj, "run_async") and getattr(app_obj, "shell", None) is None:
+                app_obj.shell = self.shell
             if callable(ns.get("run")):
                 res = ns["run"](cv)
                 if _is_coro(res):
                     await res
             elif callable(ns.get("main")):
                 res = ns["main"]()
+                if _is_coro(res):
+                    await res
+            elif app_obj is not None and callable(getattr(app_obj, "run_async", None)):
+                res = app_obj.run_async(cv)
                 if _is_coro(res):
                     await res
             self.last_exit = "stopped" if self.shell.app_stop_requested else "ok"

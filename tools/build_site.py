@@ -3632,11 +3632,33 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
           <input id="studio-app-name" type="text" placeholder="fleet_demo">
         </label>
         <label class="prov-field">
-          <span>Starter Template</span>
+          <span>Starter Template / SDK Example</span>
           <div class="ota-input-row">
             <select id="studio-template" class="lcd-scale-select" style="flex:1;">
-              <option value="fleet_telemetry_demo">Fleet Config + Telemetry Demo</option>
-              <option value="hello_pylot">Hello PylotOS Starter</option>
+              <optgroup label="Starter Templates">
+                <option value="fleet_telemetry_demo">Fleet Config + Telemetry Demo</option>
+                <option value="hello_pylot">Hello PylotOS Starter</option>
+              </optgroup>
+              <optgroup label="Official SDK Examples (18)">
+                <option value="sdk:smart_thermostat.py">Smart Thermostat</option>
+                <option value="sdk:hmi_themes_and_alerts.py">HMI Themes, Fonts &amp; Alerts</option>
+                <option value="sdk:pubsub_service_monitor.py">OS EventBus &amp; Services</option>
+                <option value="sdk:background_env_service.py">Background Service Daemon</option>
+                <option value="sdk:app_config_and_policy_demo.py">App Config, Policy &amp; Quota</option>
+                <option value="sdk:ota_and_coredump_diagnostics.py">Asym-OTA &amp; CoreDump Diag</option>
+                <option value="sdk:power_sleep_and_ulp_monitor.py">esp_pm Sleep &amp; ULP Monitor</option>
+                <option value="sdk:lora_mesh_messenger.py">LoRa SX1262 Zero-Copy Mesh</option>
+                <option value="sdk:subghz_cc1101_and_overlays.py">Sub-GHz CC1101 &amp; Overlays</option>
+                <option value="sdk:espnow_swarm_radar.py">ESP-NOW P2P Swarm Radar</option>
+                <option value="sdk:c6_wifi6_twt_and_802154.py">C6 Wi-Fi 6 iTWT &amp; 802.15.4</option>
+                <option value="sdk:nfc_badge_scanner.py">NFC / RFID &amp; NDEF Scanner</option>
+                <option value="sdk:ir_universal_remote.py">RMT IR Remote &amp; GNSS</option>
+                <option value="sdk:audio_synth_and_industrial.py">Core 0 DMA Audio, ULP &amp; CAN</option>
+                <option value="sdk:mqtt_home_assistant_dashboard.py">MQTT + Home Assistant</option>
+                <option value="sdk:modbus_plc_and_can_gateway.py">Modbus RTU/TCP &amp; CAN PLC</option>
+                <option value="sdk:ethernet_failover_and_usb_ncm.py">Ethernet Failover &amp; USB-NCM</option>
+                <option value="sdk:rs485_modbus_and_dmx512.py">RS-485 DE/RE, DMX512 &amp; CAN OBD-II</option>
+              </optgroup>
             </select>
             <button type="button" class="btn btn-secondary btn-sm" id="studio-load-tpl">Load</button>
           </div>
@@ -3646,6 +3668,12 @@ def write_app_manager_page(output_dir: Path, boards: list[BoardRecord]) -> None:
           <button type="button" class="btn btn-secondary btn-sm" id="studio-import-btn">Open / Bundle</button>
           <button type="button" class="btn btn-secondary btn-sm" id="studio-export-btn">Export</button>
         </div>
+      </div>
+
+      <div id="sdk-import-banner" class="watcher-banner" style="display:none;background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.45);color:#e0f2fe;">
+        <span class="watcher-dot" style="background:#38BDF8;box-shadow:0 0 8px #38BDF8;"></span>
+        <span id="sdk-import-text" style="flex:1;">Loaded official SDK example.</span>
+        <button type="button" class="btn btn-primary btn-sm" id="sdk-import-deploy-btn">&#9889; Deploy &amp; Run Now</button>
       </div>
 
       <div class="studio-tabs" role="tablist">

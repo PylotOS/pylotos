@@ -151,6 +151,9 @@
       } else if (m && m.source === "local_folder") {
         pill.textContent = "Folder: " + (m.folder || "local");
         pill.className = "apps-badge run";
+      } else if (m && m.source === "sdk_example") {
+        pill.textContent = "SDK Example: " + (m.file || studioState.app_name);
+        pill.className = "apps-badge run";
       } else {
         pill.textContent = "Studio Draft";
         pill.className = "apps-badge";
@@ -1892,16 +1895,109 @@
       });
     });
 
+    async function fetchTextWithFallback(urls) {
+      let lastErr = new Error("Failed to fetch example");
+      for (const u of urls) {
+        try {
+          const resp = await fetch(u, { mode: "cors", cache: "no-store" });
+          if (resp.ok) return await resp.text();
+          lastErr = new Error("HTTP " + resp.status + " fetching " + u);
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr;
+    }
+
+    function setSdkImportBanner(msg, showDeploy) {
+      const ban = $("sdk-import-banner");
+      const txt = $("sdk-import-text");
+      const btn = $("sdk-import-deploy-btn");
+      if (!ban || !txt) return;
+      if (!msg) {
+        ban.style.display = "none";
+        return;
+      }
+      txt.textContent = msg;
+      if (btn) btn.style.display = showDeploy ? "" : "none";
+      ban.style.display = "flex";
+    }
+
+    async function loadSdkExample(fname, opts) {
+      const o = opts || {};
+      const clean = String(fname || "").trim().replace(/^.*\//, "");
+      if (!/^[A-Za-z0-9_-]+\.py$/.test(clean)) {
+        setSdkImportBanner("Invalid SDK example filename: " + clean, false);
+        return false;
+      }
+      const appName = clean.replace(/\.py$/i, "");
+      setSdkImportBanner("Loading official SDK example '" + clean + "' ...", false);
+      try {
+        const urls = o.overrideUrl
+          ? [o.overrideUrl]
+          : [
+              "https://raw.githubusercontent.com/PylotOS/pylotos-sdk/main/examples/" + encodeURIComponent(clean),
+              "https://sdk.pylotos.org/examples/" + encodeURIComponent(clean),
+            ];
+        const code = await fetchTextWithFallback(urls);
+        studioState.app_name = appName;
+        studioState.files = [{ path: clean, content: code }];
+        studioState.base_config_text = "{}";
+        studioState.run_after_deploy = o.autorun !== false;
+        studioState.rollback_guard = true;
+        studioState.source_meta = { source: "sdk_example", file: clean };
+        activeFileIdx = 0;
+        syncStudioInputsFromState();
+        setStudioTab("code");
+        updateSourceBadge();
+        scheduleDraftSave();
+        const sel = $("studio-template");
+        if (sel && sel.querySelector('option[value="sdk:' + clean + '"]')) {
+          sel.value = "sdk:" + clean;
+        }
+        setSdkImportBanner("Loaded official SDK example '" + appName + "' — click Deploy & Run Now!", true);
+        return true;
+      } catch (err) {
+        setSdkImportBanner("Failed to load '" + clean + "': " + (err && err.message ? err.message : String(err)), false);
+        return false;
+      }
+    }
+
+    if ($("sdk-import-deploy-btn")) {
+      $("sdk-import-deploy-btn").addEventListener("click", () => {
+        if (fleetMap.size === 0) {
+          setSdkImportBanner("No LAN board detected yet — click Scan Subnet or enter your board IP above, then Deploy.", true);
+          return;
+        }
+        const selected = Array.from(fleetMap.values()).filter((d) => d._selected && !d._busy);
+        if (selected.length === 0) {
+          const first = fleetMap.values().next().value;
+          if (first) {
+            first._selected = true;
+            renderFleetTable();
+          }
+        }
+        runBulkDeploy();
+      });
+    }
+
     if ($("studio-load-tpl")) {
       $("studio-load-tpl").addEventListener("click", () => {
         const key = ($("studio-template") && $("studio-template").value) || "fleet_telemetry_demo";
+        if (key.startsWith("sdk:")) {
+          loadSdkExample(key.slice(4), { autorun: true });
+          return;
+        }
         const tpl = Apps.STARTER_TEMPLATES[key];
         if (!tpl) return;
         studioState.app_name = tpl.app_name;
         studioState.files = tpl.files.map((f) => Object.assign({}, f));
         studioState.base_config_text = JSON.stringify(tpl.base_config || {}, null, 2);
+        studioState.source_meta = null;
         activeFileIdx = 0;
         syncStudioInputsFromState();
+        updateSourceBadge();
+        setSdkImportBanner("", false);
         scheduleDraftSave();
       });
     }
@@ -2369,7 +2465,23 @@
     renderFleetTable();
     updateWatcherBanner();
 
-    const queryDev = new URLSearchParams(global.location.search).get("device") || "";
+    const urlParams = new URLSearchParams(global.location.search);
+    const queryDev = urlParams.get("device") || "";
+    const querySdkExample = urlParams.get("sdk_example") || "";
+    const queryImportUrl = urlParams.get("import_url") || "";
+    const queryAutorun = urlParams.get("autorun") !== "0";
+    if (querySdkExample) {
+      loadSdkExample(querySdkExample, { autorun: queryAutorun });
+    } else if (
+      queryImportUrl &&
+      /^https:\/\/(raw\.githubusercontent\.com\/PylotOS\/|sdk\.pylotos\.org\/examples\/)[A-Za-z0-9_./-]+\.py$/i.test(
+        queryImportUrl
+      )
+    ) {
+      const hintName = urlParams.get("app") || queryImportUrl.split("/").pop() || "imported_app.py";
+      const fileName = hintName.endsWith(".py") ? hintName : hintName + ".py";
+      loadSdkExample(fileName, { autorun: queryAutorun, overrideUrl: queryImportUrl });
+    }
     const autoHosts = Array.from(
       new Set([
         ...(queryDev ? [queryDev] : []),
