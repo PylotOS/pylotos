@@ -29,6 +29,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
@@ -49,8 +50,10 @@
 static const char *TAG = "pylotos_ssh";
 static const char *SSH_SERVER_ID = "SSH-2.0-PylotOS_1.0";
 
-#define SSH_MAX_PKT_BYTES 4096
-#define SSH_TASK_STACK    9216
+#define SSH_MAX_PKT_BYTES       4096
+#define SSH_TASK_STACK          9216
+#define SSH_MIN_DMA_FREE_BYTES  28672u
+#define SSH_MIN_DMA_BLOCK_BYTES 18432u
 
 typedef struct {
     uint8_t buf[PYLOT_SSH_RING_BYTES];
@@ -982,6 +985,14 @@ esp_err_t sys_ssh_start(const sys_ssh_cfg_t *cfg) {
     xSemaphoreGive(s_ssh_lock);
 
     if (s_ssh_task == NULL) {
+        size_t dma_free = heap_caps_get_free_size(MALLOC_CAP_DMA);
+        size_t dma_blk = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
+        if (dma_free < SSH_MIN_DMA_FREE_BYTES || dma_blk < SSH_MIN_DMA_BLOCK_BYTES) {
+            ESP_LOGW(TAG,
+                     "Skipping SSHv2 on :%u: low DMA RAM (free=%u, block=%u) - preserving Wi-Fi headroom",
+                     (unsigned)s_cfg.port, (unsigned)dma_free, (unsigned)dma_blk);
+            return ESP_ERR_NO_MEM;
+        }
         s_ssh_stop_req = false;
         s_ssh_close_sess_req = false;
         BaseType_t ok = xTaskCreatePinnedToCore(

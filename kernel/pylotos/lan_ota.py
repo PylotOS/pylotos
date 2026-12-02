@@ -1461,7 +1461,7 @@ class LanOtaServer:
                 payload["admin_http_port"] = int(cfg.get("admin_http_port", 8080) or 8080)
                 payload["admin_https"] = bool(cfg.get("admin_https", False))
                 payload["admin_https_port"] = int(cfg.get("admin_https_port", 8443) or 8443)
-                payload["ssh_enabled"] = bool(cfg.get("ssh_enabled", True))
+                payload["ssh_enabled"] = bool(cfg.get("ssh_enabled", False))
                 payload["ssh_port"] = int(cfg.get("ssh_port", 22) or 22)
                 payload["ip_mode"] = cfg.get("ip_mode", "dhcp")
                 payload["nonce"] = self._issue_nonce()

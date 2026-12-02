@@ -47,17 +47,32 @@ class WebService:
             return mod
         return _sys_web_static
 
+    def _has_dma_headroom(self, min_dma_bytes):
+        """Return False when live DMA RAM is below `min_dma_bytes` on 0-PSRAM boards."""
+        try:
+            desc = hal.describe() if hasattr(hal, "describe") else {}
+            mem = desc.get("memory") or {}
+            dma_free = mem.get("dma_free_bytes")
+            if dma_free is not None and int(dma_free) > 0:
+                return int(dma_free) >= int(min_dma_bytes)
+        except Exception:
+            pass
+        return True
+
     def start(self):
         """Start Core 0 native C App HTTP/HTTPS WebServer (`:80`/`:443`) and configure ACME v2."""
         if not cfg.get("web_ui", True):
             return False
         mod = self._c_mod()
+        want_https = bool(cfg.get("web_https", False) or cfg.get("acme_enabled", False))
+        if want_https and not self._has_dma_headroom(36864):
+            want_https = False
         web_cfg = {
             "http_enabled": True,
             "http_port": int(cfg.get("web_http_port", 80) or 80),
-            "https_enabled": bool(cfg.get("web_https", False) or cfg.get("acme_enabled", False)),
+            "https_enabled": want_https,
             "https_port": int(cfg.get("web_https_port", 443) or 443),
-            "redirect_https": bool(cfg.get("web_redirect_https", False)),
+            "redirect_https": bool(cfg.get("web_redirect_https", False)) and want_https,
             "allow_self_signed": bool(cfg.get("web_self_signed", True)),
             "auth_token": "",
         }
@@ -87,12 +102,15 @@ class WebService:
         if not enabled:
             self.stop_admin()
             return False
+        want_https = bool(cfg.get("admin_https", False))
+        if want_https and not self._has_dma_headroom(36864):
+            want_https = False
         acfg = {
             "http_enabled": True,
             "http_port": int(cfg.get("admin_http_port", 8080) or 8080),
-            "https_enabled": bool(cfg.get("admin_https", False)),
+            "https_enabled": want_https,
             "https_port": int(cfg.get("admin_https_port", 8443) or 8443),
-            "redirect_https": bool(cfg.get("admin_redirect_https", False)),
+            "redirect_https": bool(cfg.get("admin_redirect_https", False)) and want_https,
             "allow_self_signed": bool(cfg.get("web_self_signed", True)),
         }
         if mod is not None and hasattr(mod, "admin_start"):
@@ -113,10 +131,13 @@ class WebService:
 
     def sync_ssh(self):
         """Start, reconfigure, or stop the Core 0 native C `:22` SSHv2 server."""
-        enabled = bool(cfg.get("ssh_enabled", True))
+        enabled = bool(cfg.get("ssh_enabled", False))
         mod = self._c_mod()
         if not enabled:
             self.stop_ssh()
+            return False
+        if not self._has_dma_headroom(28672):
+            self.ssh_running = False
             return False
         scfg = {
             "enabled": True,
@@ -531,7 +552,7 @@ class WebService:
             mod.ssh_status()
             if (mod is not None and hasattr(mod, "ssh_status"))
             else {
-                "enabled": bool(cfg.get("ssh_enabled", True)),
+                "enabled": bool(cfg.get("ssh_enabled", False)),
                 "running": self.ssh_running,
                 "port": int(cfg.get("ssh_port", 22) or 22),
                 "connected": False,
@@ -564,7 +585,7 @@ class WebService:
                 "admin_https": bool(cfg.get("admin_https", False)),
                 "admin_https_port": int(cfg.get("admin_https_port", 8443) or 8443),
                 "admin_redirect_https": bool(cfg.get("admin_redirect_https", False)),
-                "ssh_enabled": bool(cfg.get("ssh_enabled", True)),
+                "ssh_enabled": bool(cfg.get("ssh_enabled", False)),
                 "ssh_port": int(cfg.get("ssh_port", 22) or 22),
                 "ssh_user": cfg.get("ssh_user", "admin"),
                 "acme_enabled": bool(cfg.get("acme_enabled", False)),

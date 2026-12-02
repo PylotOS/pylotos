@@ -157,7 +157,7 @@ def test_mdns_hostname_sanitization_and_lifecycle(monkeypatch) -> None:
     assert mdns.sync() is False
     assert mhal.mdns_calls == []
 
-    # Online -> registers _pylotos, _http, _pylotos-admin, _ssh
+    # Online -> registers _pylotos, _http, _pylotos-admin (SSH is opt-in by default)
     monkeypatch.setattr(wifi, "is_connected", lambda: True)
     assert mdns.sync() is True
     assert len(mhal.mdns_calls) == 1
@@ -168,7 +168,7 @@ def test_mdns_hostname_sanitization_and_lifecycle(monkeypatch) -> None:
     assert svc_types["_pylotos._tcp"] == 8266
     assert svc_types["_http._tcp"] == 80
     assert svc_types["_pylotos-admin._tcp"] == 8080
-    assert svc_types["_ssh._tcp"] == 22
+    assert "_ssh._tcp" not in svc_types
 
     # Second sync with unchanged config is a zero-cost no-op
     assert mdns.sync() is True
@@ -176,7 +176,9 @@ def test_mdns_hostname_sanitization_and_lifecycle(monkeypatch) -> None:
 
     # AdminController hostname + port patch triggers immediate mDNS re-sync
     ctrl = AdminController()
-    ctrl.apply_patch({"hostname": "Lab_Node.local", "ssh_port": 2222, "web_https": True})
+    ctrl.apply_patch(
+        {"hostname": "Lab_Node.local", "ssh_enabled": True, "ssh_port": 2222, "web_https": True}
+    )
     assert len(mhal.mdns_calls) == 2
     hn2, _, svcs2 = mhal.mdns_calls[1]
     assert hn2 == "lab-node"

@@ -80,7 +80,7 @@ DEFAULTS = {
     "admin_redirect_https": False,
     "admin_pass": "",
     "ui_pin_lock": False,
-    "ssh_enabled": True,
+    "ssh_enabled": False,
     "ssh_port": 22,
     "ssh_user": "admin",
     "ssh_pubkey": "",

@@ -444,6 +444,59 @@ def test_lan_ota_read_headers_times_out_cleanly(monkeypatch) -> None:
     assert res == (None, None, "", {})
 
 
+def test_web_service_dma_headroom_guard_and_c_guards(monkeypatch) -> None:
+    """Low DMA RAM skips HTTPS & SSH while keeping HTTP :80/:8080 alive; C guards exist."""
+    _install_phase2b_mocks(monkeypatch)
+    cfg_mod = importlib.import_module("pylotos.config")
+    ws_mod = importlib.import_module("pylotos.web_service")
+    hal_mod = sys.modules["hal"]
+
+    assert cfg_mod.DEFAULTS["ssh_enabled"] is False
+
+    # Simulate 0-PSRAM board with tight DMA RAM (18 KiB free)
+    hal_mod.describe = lambda: {
+        "board_id": "m5stack_cardputer_adv",
+        "memory": {"heap_free_bytes": 24576, "dma_free_bytes": 18432, "psram_bytes": 0},
+    }
+    calls: dict[str, list[dict]] = {"web": [], "admin": [], "ssh": []}
+    sys_web_mod = types.ModuleType("sys_web")
+    sys_web_mod.start = lambda c: (calls["web"].append(dict(c)) or True)
+    sys_web_mod.admin_start = lambda c: (calls["admin"].append(dict(c)) or True)
+    sys_web_mod.ssh_start = lambda c: (calls["ssh"].append(dict(c)) or True)
+    sys_web_mod.stop = lambda: None
+    sys_web_mod.admin_stop = lambda: None
+    sys_web_mod.ssh_stop = lambda: None
+    monkeypatch.setitem(sys.modules, "sys_web", sys_web_mod)
+
+    cfg_mod.cfg.update(
+        {"web_ui": True, "web_https": True, "admin_enabled": True, "admin_https": True, "ssh_enabled": True},
+        save=False,
+    )
+    ws = ws_mod.WebService()
+    assert ws.start() is True
+    assert calls["web"][-1]["https_enabled"] is False
+    assert ws.sync_admin() is True
+    assert calls["admin"][-1]["https_enabled"] is False
+    assert ws.sync_ssh() is False
+    assert calls["ssh"] == []
+
+    # With ample DMA RAM (64 KiB free), HTTPS & SSH are permitted
+    hal_mod.describe = lambda: {
+        "board_id": "m5stack_cores3",
+        "memory": {"heap_free_bytes": 96000, "dma_free_bytes": 65536, "psram_bytes": 8388608},
+    }
+    assert ws.sync_admin() is True
+    assert calls["admin"][-1]["https_enabled"] is True
+    assert ws.sync_ssh() is True
+    assert len(calls["ssh"]) == 1
+
+    # Verify C-level DMA headroom guards in web_server.c and sshd.c
+    web_c = (REPO_ROOT / "cmodules" / "sys_web" / "web_server.c").read_text(encoding="utf-8")
+    ssh_c = (REPO_ROOT / "cmodules" / "sys_web" / "sshd.c").read_text(encoding="utf-8")
+    assert "has_dma_headroom_for_https" in web_c and "PYLOT_HTTP_STACK_SIZE" in web_c
+    assert "SSH_MIN_DMA_FREE_BYTES" in ssh_c and "MALLOC_CAP_DMA" in ssh_c
+
+
 # ---------------------------------------------------------------------------
 # 2. Captive Portal UDP :53 DNS + Core 0 HTTP Probe Redirects
 # ---------------------------------------------------------------------------
