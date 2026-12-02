@@ -30,6 +30,7 @@
 #ifdef CONFIG_ESP_HTTPS_SERVER_ENABLE
 #include "esp_https_server.h"
 #endif
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -45,6 +46,33 @@
 #include "mbedtls/x509_crt.h"
 
 static const char *TAG = "pylotos_web";
+
+/* Keep at least ~20-32 KiB of DMA-capable internal DRAM free for Wi-Fi/lwIP RX/TX
+ * buffers on 0-PSRAM boards (e.g. Cardputer ADV, ESP32-C3/C6) so TLS servers never
+ * starve Wi-Fi packets or trigger OOM loops. */
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+#define PYLOT_HTTP_STACK_SIZE       6144
+#define PYLOT_HTTP_MAX_SOCKETS      5
+#define PYLOT_ADMIN_HTTP_MAX_SOCK   4
+#else
+#define PYLOT_HTTP_STACK_SIZE       4608
+#define PYLOT_HTTP_MAX_SOCKETS      3
+#define PYLOT_ADMIN_HTTP_MAX_SOCK   3
+#endif
+#define PYLOT_HTTPS_MIN_DMA_BYTES   36864u
+#define PYLOT_HTTPS_MIN_BLOCK_BYTES 24576u
+
+static bool has_dma_headroom_for_https(uint16_t port) {
+    size_t dma_free = heap_caps_get_free_size(MALLOC_CAP_DMA);
+    size_t dma_blk = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
+    if (dma_free < PYLOT_HTTPS_MIN_DMA_BYTES || dma_blk < PYLOT_HTTPS_MIN_BLOCK_BYTES) {
+        ESP_LOGW(TAG,
+                 "Skipping HTTPS on :%u: low DMA RAM (free=%u, block=%u) - preserving Wi-Fi headroom",
+                 (unsigned)port, (unsigned)dma_free, (unsigned)dma_blk);
+        return false;
+    }
+    return true;
+}
 
 static SemaphoreHandle_t s_lock = NULL;
 static QueueHandle_t s_evt_queue = NULL;
@@ -370,6 +398,10 @@ static esp_err_t start_https_locked(void) {
         s_cert_pem_len == 0 || s_key_pem_len == 0) {
         return ESP_OK;
     }
+    uint16_t port = s_cfg.https_port ? s_cfg.https_port : 443;
+    if (!has_dma_headroom_for_https(port)) {
+        return ESP_ERR_NO_MEM;
+    }
     httpd_ssl_config_t ssl_cfg = HTTPD_SSL_CONFIG_DEFAULT();
     ssl_cfg.httpd.core_id = PYLOT_NET_CORE_ID;
     ssl_cfg.httpd.ctrl_port = 32769;
@@ -378,7 +410,7 @@ static esp_err_t start_https_locked(void) {
     ssl_cfg.httpd.max_open_sockets = 3;
     ssl_cfg.httpd.lru_purge_enable = true;
     ssl_cfg.httpd.uri_match_fn = httpd_uri_match_wildcard;
-    ssl_cfg.port_secure = s_cfg.https_port ? s_cfg.https_port : 443;
+    ssl_cfg.port_secure = port;
     ssl_cfg.servercert = (const uint8_t *)s_cert_pem;
     ssl_cfg.servercert_len = s_cert_pem_len;
     ssl_cfg.prvtkey_pem = (const uint8_t *)s_key_pem;
@@ -412,9 +444,9 @@ static esp_err_t start_http_locked(void) {
     hcfg.core_id = PYLOT_NET_CORE_ID;
     hcfg.server_port = s_cfg.http_port ? s_cfg.http_port : 80;
     hcfg.ctrl_port = 32768;
-    hcfg.stack_size = 6144;
+    hcfg.stack_size = PYLOT_HTTP_STACK_SIZE;
     hcfg.max_uri_handlers = 18;
-    hcfg.max_open_sockets = 5;
+    hcfg.max_open_sockets = PYLOT_HTTP_MAX_SOCKETS;
     hcfg.lru_purge_enable = true;
     hcfg.uri_match_fn = httpd_uri_match_wildcard;
 
@@ -682,18 +714,24 @@ esp_err_t sys_web_server_start(const sys_web_cfg_t *cfg) {
     if (cfg != NULL) {
         s_cfg = *cfg;
     }
-    if (s_cfg.https_enabled && s_cert_pem == NULL) {
+    uint16_t https_port = s_cfg.https_port ? s_cfg.https_port : 443;
+    bool can_https = s_cfg.https_enabled && has_dma_headroom_for_https(https_port);
+    if (can_https && s_cert_pem == NULL) {
         (void)sys_web_load_cert_from_nvs();
     }
-    if (s_cfg.https_enabled && s_cert_pem == NULL && s_cfg.allow_self_signed) {
+    if (can_https && s_cert_pem == NULL && s_cfg.allow_self_signed) {
         xSemaphoreGiveRecursive(s_lock);
         (void)sys_web_generate_self_signed("pylotos.local");
         xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
     }
     esp_err_t err_http = start_http_locked();
-    esp_err_t err_https = start_https_locked();
+    esp_err_t err_https = can_https ? start_https_locked() : ESP_OK;
+    bool http_ok = (s_http_srv != NULL);
     xSemaphoreGiveRecursive(s_lock);
-    return (err_http != ESP_OK) ? err_http : err_https;
+    if (err_http != ESP_OK) {
+        return err_http;
+    }
+    return http_ok ? ESP_OK : err_https;
 }
 
 esp_err_t sys_web_server_stop(void) {
@@ -1010,6 +1048,10 @@ static esp_err_t start_admin_https_locked(void) {
         s_cert_pem_len == 0 || s_key_pem_len == 0) {
         return ESP_OK;
     }
+    uint16_t port = s_admin_cfg.https_port ? s_admin_cfg.https_port : 8443;
+    if (!has_dma_headroom_for_https(port)) {
+        return ESP_ERR_NO_MEM;
+    }
     httpd_ssl_config_t ssl_cfg = HTTPD_SSL_CONFIG_DEFAULT();
     ssl_cfg.httpd.core_id = PYLOT_NET_CORE_ID;
     ssl_cfg.httpd.ctrl_port = 32771;
@@ -1018,7 +1060,7 @@ static esp_err_t start_admin_https_locked(void) {
     ssl_cfg.httpd.max_open_sockets = 3;
     ssl_cfg.httpd.lru_purge_enable = true;
     ssl_cfg.httpd.uri_match_fn = httpd_uri_match_wildcard;
-    ssl_cfg.port_secure = s_admin_cfg.https_port ? s_admin_cfg.https_port : 8443;
+    ssl_cfg.port_secure = port;
     ssl_cfg.servercert = (const uint8_t *)s_cert_pem;
     ssl_cfg.servercert_len = s_cert_pem_len;
     ssl_cfg.prvtkey_pem = (const uint8_t *)s_key_pem;
@@ -1052,9 +1094,9 @@ static esp_err_t start_admin_http_locked(void) {
     hcfg.core_id = PYLOT_NET_CORE_ID;
     hcfg.server_port = s_admin_cfg.http_port ? s_admin_cfg.http_port : 8080;
     hcfg.ctrl_port = 32770;
-    hcfg.stack_size = 6144;
+    hcfg.stack_size = PYLOT_HTTP_STACK_SIZE;
     hcfg.max_uri_handlers = 12;
-    hcfg.max_open_sockets = 4;
+    hcfg.max_open_sockets = PYLOT_ADMIN_HTTP_MAX_SOCK;
     hcfg.lru_purge_enable = true;
     hcfg.uri_match_fn = httpd_uri_match_wildcard;
 
@@ -1077,18 +1119,24 @@ esp_err_t sys_admin_server_start(const sys_admin_cfg_t *cfg) {
     if (cfg != NULL) {
         s_admin_cfg = *cfg;
     }
-    if (s_admin_cfg.https_enabled && s_cert_pem == NULL) {
+    uint16_t https_port = s_admin_cfg.https_port ? s_admin_cfg.https_port : 8443;
+    bool can_https = s_admin_cfg.https_enabled && has_dma_headroom_for_https(https_port);
+    if (can_https && s_cert_pem == NULL) {
         (void)sys_web_load_cert_from_nvs();
     }
-    if (s_admin_cfg.https_enabled && s_cert_pem == NULL && s_admin_cfg.allow_self_signed) {
+    if (can_https && s_cert_pem == NULL && s_admin_cfg.allow_self_signed) {
         xSemaphoreGiveRecursive(s_lock);
         (void)sys_web_generate_self_signed("pylotos.local");
         xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
     }
     esp_err_t err_http = start_admin_http_locked();
-    esp_err_t err_https = start_admin_https_locked();
+    esp_err_t err_https = can_https ? start_admin_https_locked() : ESP_OK;
+    bool http_ok = (s_admin_http_srv != NULL);
     xSemaphoreGiveRecursive(s_lock);
-    return (err_http != ESP_OK) ? err_http : err_https;
+    if (err_http != ESP_OK) {
+        return err_http;
+    }
+    return http_ok ? ESP_OK : err_https;
 }
 
 esp_err_t sys_admin_server_stop(void) {

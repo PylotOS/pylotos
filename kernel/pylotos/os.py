@@ -121,6 +121,9 @@ class PylotOSShell:
         self._power_stage = "active"  # "active" | "dim" | "sleep"
         self._wifi_ps_active = False
         self._dfs_idle_active = False
+        self._web_retry_after_ms = 0
+        self._admin_retry_after_ms = 0
+        self._ssh_retry_after_ms = 0
 
     def _has_active_net_servers(self):
         """Return True when any LAN/Web/Admin/SSH server is running and expects low latency."""
@@ -734,12 +737,16 @@ class PylotOSShell:
 
                     want_web = bool(cfg.get("web_ui", True)) and net_up
                     if want_web and not self.web_svc.running:
-                        try:
-                            self.web_svc.start()
-                        except Exception:
-                            pass
-                    elif not want_web and self.web_svc.running:
-                        self.web_svc.stop()
+                        if self._web_retry_after_ms == 0 or _ticks_diff(now, self._web_retry_after_ms) >= 0:
+                            try:
+                                ok_web = self.web_svc.start()
+                                self._web_retry_after_ms = 0 if ok_web else _ticks_add(now, 60000)
+                            except Exception:
+                                self._web_retry_after_ms = _ticks_add(now, 60000)
+                    elif not want_web:
+                        self._web_retry_after_ms = 0
+                        if self.web_svc.running:
+                            self.web_svc.stop()
                     elif want_web and self.active_ui_app is None and not self.app_running:
                         try:
                             self.web_svc.publish_system_snapshot()
@@ -748,21 +755,29 @@ class PylotOSShell:
 
                     want_admin = bool(cfg.get("admin_enabled", True)) and net_up
                     if want_admin and not self.web_svc.admin_running:
-                        try:
-                            self.web_svc.sync_admin()
-                        except Exception:
-                            pass
-                    elif not want_admin and self.web_svc.admin_running:
-                        self.web_svc.stop_admin()
+                        if self._admin_retry_after_ms == 0 or _ticks_diff(now, self._admin_retry_after_ms) >= 0:
+                            try:
+                                ok_adm = self.web_svc.sync_admin()
+                                self._admin_retry_after_ms = 0 if ok_adm else _ticks_add(now, 60000)
+                            except Exception:
+                                self._admin_retry_after_ms = _ticks_add(now, 60000)
+                    elif not want_admin:
+                        self._admin_retry_after_ms = 0
+                        if self.web_svc.admin_running:
+                            self.web_svc.stop_admin()
 
-                    want_ssh = bool(cfg.get("ssh_enabled", True)) and net_up
+                    want_ssh = bool(cfg.get("ssh_enabled", False)) and net_up
                     if want_ssh and not self.web_svc.ssh_running:
-                        try:
-                            self.web_svc.sync_ssh()
-                        except Exception:
-                            pass
-                    elif not want_ssh and self.web_svc.ssh_running:
-                        self.web_svc.stop_ssh()
+                        if self._ssh_retry_after_ms == 0 or _ticks_diff(now, self._ssh_retry_after_ms) >= 0:
+                            try:
+                                ok_ssh = self.web_svc.sync_ssh()
+                                self._ssh_retry_after_ms = 0 if ok_ssh else _ticks_add(now, 60000)
+                            except Exception:
+                                self._ssh_retry_after_ms = _ticks_add(now, 60000)
+                    elif not want_ssh:
+                        self._ssh_retry_after_ms = 0
+                        if self.web_svc.ssh_running:
+                            self.web_svc.stop_ssh()
 
                     if not ota_active and wifi.is_connected() and git_sync.should_poll(now, True):
                         try:

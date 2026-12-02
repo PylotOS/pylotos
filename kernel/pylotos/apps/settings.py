@@ -83,7 +83,7 @@ class ControlCenterScreen:
         tags = []
         if cfg.get("admin_enabled", True):
             tags.append(":{}".format(cfg.get("admin_http_port", 8080)))
-        if cfg.get("ssh_enabled", True):
+        if cfg.get("ssh_enabled", False):
             tags.append("SSH")
         if cfg.get("acme_enabled", False) or cfg.get("web_https", False):
             tags.append("TLS")
@@ -310,7 +310,7 @@ class ControlCenterScreen:
                     Switch("App Web UI :80", value=lambda: bool(cfg.get("web_ui", True)), on_change=lambda v: self._apply_kv("web_ui", v)),
                     Switch("App HTTPS :443", value=lambda: bool(cfg.get("web_https", False)), on_change=lambda v: self._apply_kv("web_https", v)),
                     Switch("REST API :8266", value=lambda: bool(cfg.get("lan_ota", True)), on_change=lambda v: self._apply_kv("lan_ota", v)),
-                    Switch("SSHv2 Server :22", value=lambda: bool(cfg.get("ssh_enabled", True)), on_change=lambda v: self._apply_kv("ssh_enabled", v)),
+                    Switch("SSHv2 Server :22", value=lambda: bool(cfg.get("ssh_enabled", False)), on_change=lambda v: self._apply_kv("ssh_enabled", v)),
                     Switch("Let's Encrypt", value=lambda: bool(cfg.get("acme_enabled", False)), on_change=lambda v: self._apply_kv("acme_enabled", v)),
                     TextField("ACME Domain", value=lambda: cfg.get("acme_domain", ""), on_change=lambda v: self._apply_kv("acme_domain", v)),
                     Select("Challenge", value=lambda: cfg.get("acme_challenge", "dns-01"), options=("dns-01", "http-01"), on_change=lambda v: self._apply_kv("acme_challenge", v)),

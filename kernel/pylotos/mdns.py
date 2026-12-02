@@ -95,7 +95,7 @@ def build_services():
         adm_https = int(cfg.get("admin_https_port", 8443) or 8443)
         svcs.append(("_https", "_tcp", adm_https, (("role", "admin"), ("board", board_id))))
 
-    if cfg.get("ssh_enabled", True):
+    if cfg.get("ssh_enabled", False):
         ssh_port = int(cfg.get("ssh_port", 22) or 22)
         svcs.append(
             (

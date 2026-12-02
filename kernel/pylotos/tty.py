@@ -754,7 +754,7 @@ def execute_command(line, shell=None):
         wsvc = getattr(shell, "web_svc", None) if shell is not None else None
         sub = parts[1].lower() if len(parts) > 1 else "status"
         if sub == "status":
-            st = wsvc.status().get("ssh", {}) if wsvc is not None else {"enabled": bool(cfg.get("ssh_enabled", True))}
+            st = wsvc.status().get("ssh", {}) if wsvc is not None else {"enabled": bool(cfg.get("ssh_enabled", False))}
             return (json.dumps(st), None)
         if sub in ("on", "enable"):
             ctrl.apply_patch({"ssh_enabled": True})
