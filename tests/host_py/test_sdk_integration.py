@@ -104,3 +104,29 @@ def test_pylotos_ui_app_live_sync_with_shell_and_8266_api() -> None:
             await shell.lan_ota.stop()
 
     asyncio.run(_scenario())
+
+
+def test_app_runner_binds_shell_and_runs_smart_thermostat_state_cleanly(tmp_path: Path) -> None:
+    """Verify AppRunner auto-binds `app.shell` and runs `smart_thermostat.py` with MicroPython-safe `State`."""
+    _install_ota_mocks(ota_key="")
+    os_mod = importlib.import_module("pylotos.os")
+    runner_mod = importlib.import_module("pylotos.apps.app_runner")
+
+    shell = os_mod.PylotOSShell()
+    runner = runner_mod.AppRunnerScreen(shell)
+    thermo_src = (REPO_ROOT / "libs" / "pylotos-sdk" / "examples" / "smart_thermostat.py").read_text(encoding="utf-8")
+    script_path = tmp_path / "smart_thermostat.py"
+    script_path.write_text(thermo_src, encoding="utf-8")
+
+    async def _run_once():
+        task = asyncio.create_task(runner._exec_script_async(str(script_path), shell.cv))
+        await asyncio.sleep(0.08)
+        assert runner.last_error == "", f"smart_thermostat crashed: {runner.last_error}"
+        assert shell.active_ui_app is not None
+        assert shell.active_ui_app.shell is shell
+        assert shell.active_ui_app.state.temp != 0
+        shell.app_stop_requested = True
+        await task
+        assert runner.last_exit == "stopped"
+
+    asyncio.run(_run_once())
