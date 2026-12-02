@@ -28,6 +28,7 @@ DEFAULTS = {
     "wifi2_ssid": "",
     "wifi2_pass": "",
     "wifi_auto": True,
+    "wifi_power_save": False,
     "tz": "UTC0",
     "brightness": 80,
     "sound": True,

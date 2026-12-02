@@ -120,6 +120,39 @@ class PylotOSShell:
         self._last_activity_ms = _ticks_ms()
         self._power_stage = "active"  # "active" | "dim" | "sleep"
         self._wifi_ps_active = False
+        self._dfs_idle_active = False
+
+    def _has_active_net_servers(self):
+        """Return True when any LAN/Web/Admin/SSH server is running and expects low latency."""
+        if getattr(self.lan_ota, "is_running", False):
+            return True
+        ws = self.web_svc
+        return bool(
+            getattr(ws, "running", False)
+            or getattr(ws, "admin_running", False)
+            or getattr(ws, "ssh_running", False)
+        )
+
+    def wake_radio(self, now_ms=None):
+        """Disable Wi-Fi modem-sleep and automatic light sleep on incoming LAN traffic."""
+        if now_ms is not None:
+            self._last_activity_ms = int(now_ms)
+        if not self._wifi_ps_active and not self._dfs_idle_active:
+            return False
+        if self._wifi_ps_active:
+            self._wifi_ps_active = False
+            try:
+                wifi.set_power_save(False)
+            except Exception:
+                pass
+        if self._dfs_idle_active:
+            self._dfs_idle_active = False
+        if hasattr(hal, "pm_configure"):
+            try:
+                hal.pm_configure(0, 80, False)
+            except Exception:
+                pass
+        return True
 
     def note_activity(self, now_ms=None):
         """Record user/remote interaction and immediately wake dimmed or sleeping display/radio."""
@@ -138,22 +171,12 @@ class PylotOSShell:
                 hal.display_backlight(int(cfg.get("brightness", 80) or 80))
             except Exception:
                 pass
-        if self._wifi_ps_active:
-            self._wifi_ps_active = False
-            try:
-                wifi.set_power_save(False)
-            except Exception:
-                pass
-            if hasattr(hal, "pm_configure"):
-                try:
-                    hal.pm_configure(0, 40, False)
-                except Exception:
-                    pass
+        self.wake_radio()
         self._dirty = True
         return True
 
     def update_idle_power(self, now_ms=None):
-        """Enforce `cfg.get('sleep_sec', 120)`: 50% dim, 100% display sleep + battery Wi-Fi PS."""
+        """Enforce `cfg.get('sleep_sec', 120)`: 50% dim, 100% display sleep + safe battery PM."""
         sleep_sec = int(cfg.get("sleep_sec", 120) or 0)
         if sleep_sec <= 0 or ota_mgr.busy or ota_mgr.stage == "rebooting":
             return self._power_stage
@@ -173,7 +196,10 @@ class PylotOSShell:
                     hal.display_backlight(0)
                 except Exception:
                     pass
-            # On battery (not charging), enable Wi-Fi modem-sleep & DFS auto light sleep
+            # On battery (not charging), apply safe DFS; only enable Wi-Fi modem-sleep
+            # and tickless auto light sleep when no LAN servers are listening or when
+            # explicitly opted in via `cfg['wifi_power_save']`, so OTA/Admin/SSH stay
+            # reachable without ARP/beacon drops.
             pwr = hal.power_status() if hasattr(hal, "power_status") else {}
             on_battery = (
                 bool(pwr.get("present"))
@@ -181,11 +207,22 @@ class PylotOSShell:
                 and not bool(pwr.get("charging"))
             )
             if on_battery:
-                if wifi.set_power_save(True):
-                    self._wifi_ps_active = True
-                if hasattr(hal, "pm_configure"):
+                allow_radio_sleep = bool(cfg.get("wifi_power_save", False)) or (
+                    not self._has_active_net_servers()
+                )
+                if allow_radio_sleep:
+                    if wifi.set_power_save(True):
+                        self._wifi_ps_active = True
+                    if hasattr(hal, "pm_configure"):
+                        try:
+                            hal.pm_configure(0, 80, True)
+                            self._dfs_idle_active = True
+                        except Exception:
+                            pass
+                elif hasattr(hal, "pm_configure"):
                     try:
-                        hal.pm_configure(0, 40, True)
+                        hal.pm_configure(0, 80, False)
+                        self._dfs_idle_active = True
                     except Exception:
                         pass
         elif idle_ms >= dim_ms and self._power_stage == "active":

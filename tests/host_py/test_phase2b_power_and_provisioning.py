@@ -313,6 +313,137 @@ def test_shell_sleep_sec_dim_sleep_and_battery_powersave_cycle(monkeypatch) -> N
     assert "250 ms" in out_slp and state["light_sleep_log"] == [250]
 
 
+def test_shell_idle_keeps_wifi_awake_when_lan_servers_active(monkeypatch) -> None:
+    """Display still sleeps after `sleep_sec`, but Wi-Fi & light-sleep stay awake for LAN servers."""
+    state = _install_phase2b_mocks(monkeypatch, on_battery=True)
+    os_mod = importlib.import_module("pylotos.os")
+    wifi_mod = importlib.import_module("pylotos.wifi")
+    cfg_mod = importlib.import_module("pylotos.config")
+
+    ps_calls: list[bool] = []
+    monkeypatch.setattr(wifi_mod.wifi, "set_power_save", lambda en: (ps_calls.append(bool(en)) or True))
+
+    shell = os_mod.PylotOSShell()
+    shell.lan_ota._server = object()  # Simulate active :8266 LAN OTA listener
+    shell.note_activity(now_ms=1000)
+
+    # Default `wifi_power_save=False`: display sleeps, safe DFS (80 MHz, no light sleep), NO Wi-Fi PS
+    assert shell.update_idle_power(now_ms=61000) == "sleep"
+    assert state["display_sleep_log"][-1] is True
+    assert ps_calls == []
+    assert state["pm_cfg_log"][-1]["min_mhz"] == 80
+    assert state["pm_cfg_log"][-1]["light_sleep"] is False
+
+    # Opt-in `wifi_power_save=True` allows radio sleep, and `wake_radio()` wakes it on LAN traffic
+    cfg_mod.cfg.set("wifi_power_save", True, save=False)
+    shell.note_activity(now_ms=62000)
+    assert shell.update_idle_power(now_ms=122000) == "sleep"
+    assert ps_calls[-1] is True
+    assert state["pm_cfg_log"][-1]["light_sleep"] is True
+
+    assert shell.wake_radio(now_ms=123000) is True
+    assert ps_calls[-1] is False
+    assert state["pm_cfg_log"][-1]["light_sleep"] is False
+    assert shell._power_stage == "sleep"  # Display stays asleep until physical input
+
+
+def test_wifi_pm_performance_and_post_boot_auto_reconnect(monkeypatch) -> None:
+    """Verify `set_power_save` uses PM_PERFORMANCE, re-enforces PM_NONE on connect, and auto-recovers."""
+    _install_phase2b_mocks(monkeypatch, on_battery=True)
+    wifi_mod = importlib.import_module("pylotos.wifi")
+    cfg_mod = importlib.import_module("pylotos.config")
+    cfg_mod.cfg.update({"wifi_ssid": "TestNet", "wifi_pass": "secret", "wifi_auto": True}, save=False)
+
+    class _FakeWlan:
+        PM_NONE = 0
+        PM_PERFORMANCE = 1
+        PM_POWERSAVE = 2
+
+        def __init__(self) -> None:
+            self._active = False
+            self._connected = False
+            self.pm_log: list[int] = []
+            self.connect_calls: list[tuple[str, str]] = []
+
+        def active(self, val=None):
+            if val is not None:
+                self._active = bool(val)
+            return self._active
+
+        def isconnected(self):
+            return self._connected
+
+        def status(self, *_args):
+            return 1010 if self._connected else 200
+
+        def ifconfig(self, *_args):
+            return ("10.0.0.42", "255.255.255.0", "10.0.0.1", "10.0.0.1")
+
+        def config(self, *args, **kwargs):
+            if "pm" in kwargs:
+                self.pm_log.append(int(kwargs["pm"]))
+            if args and args[0] == "ssid":
+                return "TestNet"
+            return None
+
+        def connect(self, ssid, pw=""):
+            self.connect_calls.append((ssid, pw))
+
+        def disconnect(self):
+            self._connected = False
+
+    fake_wlan = _FakeWlan()
+    monkeypatch.setattr(wifi_mod, "network", object())
+    mgr = wifi_mod.WifiManager()
+    mgr._wlan = fake_wlan
+    fake_wlan.active(True)
+    monkeypatch.setattr(wifi_mod, "_ticks_ms", lambda: 1000)
+
+    assert mgr.start_auto_connect() is True
+    assert len(fake_wlan.connect_calls) == 1
+
+    # Association completes -> poll() re-enforces PM_NONE
+    fake_wlan._connected = True
+    mgr.poll()
+    assert fake_wlan.pm_log[-1] == _FakeWlan.PM_NONE
+
+    # Power save uses PM_PERFORMANCE (WIFI_PS_MIN_MODEM), NOT PM_POWERSAVE (MAX_MODEM)
+    assert mgr.set_power_save(True) is True
+    assert fake_wlan.pm_log[-1] == _FakeWlan.PM_PERFORMANCE
+    assert mgr.set_power_save(False) is True
+    assert fake_wlan.pm_log[-1] == _FakeWlan.PM_NONE
+
+    # Link drops after boot -> poll() automatically triggers reconnect after cooldown
+    fake_wlan._connected = False
+    monkeypatch.setattr(wifi_mod, "_ticks_ms", lambda: 20000)
+    mgr.poll()
+    assert len(fake_wlan.connect_calls) == 2
+
+    # Explicit user disconnect suppresses automatic reconnect
+    mgr.disconnect()
+    monkeypatch.setattr(wifi_mod, "_ticks_ms", lambda: 40000)
+    mgr.poll()
+    assert len(fake_wlan.connect_calls) == 2
+
+
+def test_lan_ota_read_headers_times_out_cleanly(monkeypatch) -> None:
+    """Half-open stalled clients must time out in `_read_headers` instead of leaking LWIP sockets."""
+    import asyncio
+
+    _install_phase2b_mocks(monkeypatch)
+    lan_ota_mod = importlib.import_module("pylotos.lan_ota")
+    monkeypatch.setattr(lan_ota_mod, "_HEADER_READ_TIMEOUT_S", 0.05)
+
+    class _StalledReader:
+        async def readline(self):
+            await asyncio.sleep(5.0)
+            return b""
+
+    srv = lan_ota_mod.LanOtaServer()
+    res = asyncio.run(srv._read_headers(_StalledReader()))
+    assert res == (None, None, "", {})
+
+
 # ---------------------------------------------------------------------------
 # 2. Captive Portal UDP :53 DNS + Core 0 HTTP Probe Redirects
 # ---------------------------------------------------------------------------

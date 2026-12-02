@@ -3130,7 +3130,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         await Promise.all(initialHosts.map(async (h) => {{
           if (signal.aborted) return;
           try {{
-            const info = await window.PylotOTA.probeDevice(h, 8266, 1100, signal);
+            const info = await window.PylotOTA.probeDevice(h, 8266, 1800, signal);
             upsertDevice(info);
           }} catch (err) {{
             if (err && err.likelyMixedContent) mixedWarning = true;
@@ -3148,8 +3148,8 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         if (!signal.aborted) {{
           await window.PylotOTA.scanSubnet(prefix, {{
             port: 8266,
-            concurrency: 24,
-            timeoutMs: 900,
+            concurrency: 16,
+            timeoutMs: 1800,
             signal,
             onDevice: (info) => upsertDevice(info),
             onProgress: (done, total) => {{
@@ -3483,7 +3483,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     const autoHosts = Array.from(new Set([...autoSaved, ...autoMdns]));
     Promise.all(autoHosts.map(async (h) => {{
       try {{
-        const info = await window.PylotOTA.probeDevice(h, 8266, 900);
+        const info = await window.PylotOTA.probeDevice(h, 8266, 1800);
         upsertDevice(info);
       }} catch (_e) {{}}
     }})).then(() => {{

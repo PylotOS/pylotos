@@ -66,6 +66,10 @@ class WifiManager:
         self._candidates = []
         self._target_ssid = ""
         self._ntp_synced = False
+        self._power_save = False
+        self._was_connected = False
+        self._manual_disconnect = False
+        self._last_reconnect_ms = 0
         self.last_error = ""
         self.last_status_code = 1000
 
@@ -294,12 +298,16 @@ class WifiManager:
         if not cands:
             return False
 
+        self._manual_disconnect = False
         w = self._ensure_wlan()
         if w is None:
             return False
         self._apply_ip_config(w)
         if w.isconnected():
             self._connecting = False
+            self._was_connected = True
+            if not self._power_save:
+                self.set_power_save(False)
             return True
 
         self._candidates = cands
@@ -312,6 +320,7 @@ class WifiManager:
         if not ssid:
             return False
         self.stop_rescue_ap()
+        self._manual_disconnect = False
         if persist_primary:
             cfg.update({"wifi_ssid": ssid, "wifi_pass": password, "wifi_auto": True})
         w = self._ensure_wlan()
@@ -325,6 +334,8 @@ class WifiManager:
     def disconnect(self):
         """Disconnect the STA interface and stop auto-retry."""
         self._connecting = False
+        self._was_connected = False
+        self._manual_disconnect = True
         if self._wlan is not None:
             try:
                 self._wlan.disconnect()
@@ -367,12 +378,33 @@ class WifiManager:
             return False
 
     def poll(self):
-        """Advance non-blocking connection state machine (call from asyncio loop)."""
-        if not self._connecting or self._wlan is None:
+        """Advance non-blocking connection state machine and recover post-boot drops."""
+        if self._wlan is None:
+            return
+        if not self._connecting:
+            if self.is_connected():
+                self._was_connected = True
+                return
+            if (
+                self._was_connected
+                and not self._manual_disconnect
+                and cfg.get("wifi_auto", True)
+                and self.has_saved_ssid()
+            ):
+                now = _ticks_ms()
+                if self._last_reconnect_ms == 0 or _ticks_diff(now, self._last_reconnect_ms) >= 15000:
+                    self._last_reconnect_ms = now
+                    print("[wifi] Link dropped; reconnecting...")
+                    self.start_auto_connect()
             return
         if self.is_connected():
             self._connecting = False
+            self._was_connected = True
+            self._manual_disconnect = False
             self.last_error = ""
+            # Re-enforce PM_NONE after STA association so ESP-IDF does not revert to modem-sleep
+            if not self._power_save:
+                self.set_power_save(False)
             self.stop_rescue_ap()
             st = self.status()
             print("[wifi] Connected to '{}' IP={} ({} dBm)".format(
@@ -475,15 +507,21 @@ class WifiManager:
         return results[:20]
 
     def set_power_save(self, enable):
-        """Toggle Wi-Fi STA modem-sleep (`PM_POWERSAVE` vs `PM_NONE`) for battery idle savings."""
+        """Toggle Wi-Fi STA modem-sleep (`PM_PERFORMANCE` vs `PM_NONE`) without dropping beacons."""
+        self._power_save = bool(enable)
         if self._wlan is None or not self.is_connected():
             return False
         try:
-            mode = (
-                getattr(self._wlan, "PM_POWERSAVE", 1)
-                if enable
-                else getattr(self._wlan, "PM_NONE", 0)
-            )
+            if enable:
+                # Prefer PM_PERFORMANCE (WIFI_PS_MIN_MODEM) over PM_POWERSAVE (WIFI_PS_MAX_MODEM)
+                # so the STA still wakes on every DTIM beacon and stays reachable to LAN ARP/ping.
+                mode = getattr(
+                    self._wlan,
+                    "PM_PERFORMANCE",
+                    getattr(self._wlan, "PM_POWERSAVE", 1),
+                )
+            else:
+                mode = getattr(self._wlan, "PM_NONE", 0)
             self._wlan.config(pm=mode)
             return True
         except Exception:
