@@ -16,6 +16,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "mbedtls/ctr_drbg.h"
+#include "mbedtls/pk.h"
 #include "sdkconfig.h"
 
 #ifdef __cplusplus
@@ -125,7 +127,8 @@ typedef struct {
     char method[8];
     char path[64];
     char token[65];
-    char body[PYLOT_ADMIN_RPC_BODY_MAX];
+    size_t body_len;
+    char body[]; /* NUL-terminated, exact size body_len + 1 */
 } sys_admin_rpc_req_t;
 
 /* --- Web Server & Admin Server (web_server.c) --- */
@@ -133,13 +136,13 @@ esp_err_t sys_web_server_start(const sys_web_cfg_t *cfg);
 esp_err_t sys_web_server_stop(void);
 esp_err_t sys_admin_server_start(const sys_admin_cfg_t *cfg);
 esp_err_t sys_admin_server_stop(void);
-bool sys_admin_poll_rpc(sys_admin_rpc_req_t *out);
+sys_admin_rpc_req_t *sys_admin_take_rpc(void);
 bool sys_admin_reply_rpc(uint32_t req_id, int status_code, const char *json, size_t len);
 void sys_web_server_get_status(sys_web_status_t *out);
 esp_err_t sys_web_publish_ui_state(uint32_t rev, const char *json, size_t len);
 bool sys_web_poll_ui_event(char *out_buf, size_t out_cap);
 
-/* --- TLS Certificate & HTTP-01 Challenge Bridge (web_server.c) --- */
+/* --- TLS Certificate, Shared ECDSA P-256 & HTTP-01 Challenge Bridge (web_server.c) --- */
 void sys_web_set_http01_challenge(const char *token, const char *key_auth);
 void sys_web_clear_http01_challenge(void);
 esp_err_t sys_web_install_cert_pem(const char *cert_pem, size_t cert_len,
@@ -149,6 +152,11 @@ bool sys_web_load_cert_from_nvs(void);
 bool sys_web_inspect_active_cert(int32_t *out_days_left, int64_t *out_not_after,
                                  char *out_subject, size_t subj_cap, bool *out_self_signed);
 esp_err_t sys_web_generate_self_signed(const char *common_name);
+bool sys_web_load_or_create_ec_key(const char *nvs_key, mbedtls_pk_context *pk,
+                                   mbedtls_ctr_drbg_context *drbg);
+bool sys_web_ec_pubkey_uncompressed(mbedtls_pk_context *pk, uint8_t out_q[65]);
+bool sys_web_ec_sign_rs(mbedtls_pk_context *pk, mbedtls_ctr_drbg_context *drbg,
+                        const uint8_t digest[32], uint8_t out_rs[64]);
 
 /* --- ACME v2 Let's Encrypt Auto-Renewal Engine (acme_client.c) --- */
 esp_err_t sys_acme_configure(const sys_acme_cfg_t *cfg);

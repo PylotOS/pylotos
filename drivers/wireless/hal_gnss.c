@@ -12,10 +12,12 @@
 #include "driver/uart.h"
 #endif
 
+#if PYLOTOS_ENABLE_GNSS
 static hal_wdev_t s_gnss_dev;
 static bool s_gnss_open = false;
 static hal_gnss_hw_cfg_t s_gnss_cfg;
 static hal_gnss_parser_t s_parser;
+#endif
 
 esp_err_t hal_gnss_open(const hal_gnss_hw_cfg_t *cfg, const char *port_name, hal_wdev_t **out_dev) {
     (void)port_name;
@@ -82,9 +84,9 @@ esp_err_t hal_gnss_close(void) {
     if (s_gnss_open) {
         (void)uart_driver_delete((uart_port_t)s_gnss_cfg.uart_port);
     }
-#endif
     s_gnss_open = false;
     s_gnss_dev.active = false;
+#endif
     return ESP_OK;
 }
 
@@ -111,5 +113,9 @@ esp_err_t hal_gnss_poll(hal_gnss_fix_t *out_fix) {
 }
 
 hal_wdev_t *hal_gnss_dev(void) {
+#if PYLOTOS_ENABLE_GNSS
     return s_gnss_open ? &s_gnss_dev : NULL;
+#else
+    return NULL;
+#endif
 }

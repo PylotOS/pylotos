@@ -129,6 +129,91 @@ static inline size_t sys_web_build_san_der(const char *domain, uint8_t *out, siz
     return total_len;
 }
 
+static inline const char *sys_web_json_skip_ws_(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+        p++;
+    }
+    return p;
+}
+
+static inline const char *sys_web_json_find_val_(const char *json, const char *key) {
+    if (json == NULL || key == NULL) {
+        return NULL;
+    }
+    size_t klen = strlen(key);
+    const char *p = json;
+    while (*p != '\0') {
+        if (*p != '"') {
+            p++;
+            continue;
+        }
+        p++;
+        const char *ks = p;
+        while (*p != '\0' && *p != '"') {
+            if (*p == '\\' && p[1] != '\0') {
+                p += 2;
+            } else {
+                p++;
+            }
+        }
+        size_t found_len = (size_t)(p - ks);
+        if (*p != '"') {
+            return NULL;
+        }
+        p = sys_web_json_skip_ws_(p + 1);
+        if (*p != ':') {
+            continue;
+        }
+        p = sys_web_json_skip_ws_(p + 1);
+        if (found_len == klen && memcmp(ks, key, klen) == 0) {
+            return p;
+        }
+        /* Skip string value safely so values containing `"key":` cannot spoof keys. */
+        if (*p == '"') {
+            p++;
+            while (*p != '\0' && *p != '"') {
+                if (*p == '\\' && p[1] != '\0') {
+                    p += 2;
+                } else {
+                    p++;
+                }
+            }
+            if (*p == '"') {
+                p++;
+            }
+        }
+    }
+    return NULL;
+}
+
+static inline bool sys_web_json_read_str_(const char *p, char *out, size_t out_cap) {
+    if (p == NULL || *p != '"' || out == NULL || out_cap == 0u) {
+        return false;
+    }
+    p++;
+    size_t o = 0;
+    while (*p != '\0' && *p != '"') {
+        char c = *p++;
+        if (c == '\\' && *p != '\0') {
+            char esc = *p++;
+            if (esc == 'n') {
+                c = '\n';
+            } else if (esc == 'r') {
+                c = '\r';
+            } else if (esc == 't') {
+                c = '\t';
+            } else {
+                c = esc;
+            }
+        }
+        if (o + 1u < out_cap) {
+            out[o++] = c;
+        }
+    }
+    out[o] = '\0';
+    return (*p == '"');
+}
+
 /**
  * @brief Extract a JSON string value for key `"<key>"` from a JSON object buffer.
  *
@@ -137,62 +222,10 @@ static inline size_t sys_web_build_san_der(const char *domain, uint8_t *out, siz
  */
 static inline bool sys_web_json_get_str(const char *json, const char *key,
                                         char *out, size_t out_cap) {
-    if (json == NULL || key == NULL || out == NULL || out_cap == 0u) {
+    if (out == NULL || out_cap == 0u) {
         return false;
     }
-    size_t klen = strlen(key);
-    const char *p = json;
-    while (*p != '\0') {
-        if (*p == '"') {
-            p++;
-            const char *ks = p;
-            while (*p != '\0' && *p != '"') {
-                if (*p == '\\' && p[1] != '\0') {
-                    p += 2;
-                } else {
-                    p++;
-                }
-            }
-            size_t found_len = (size_t)(p - ks);
-            if (*p != '"') {
-                return false;
-            }
-            p++; /* skip closing quote */
-            /* Skip whitespace */
-            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
-                p++;
-            }
-            if (*p == ':' && found_len == klen && memcmp(ks, key, klen) == 0) {
-                p++;
-                while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
-                    p++;
-                }
-                if (*p != '"') {
-                    return false;
-                }
-                p++;
-                size_t o = 0;
-                while (*p != '\0' && *p != '"') {
-                    char c = *p++;
-                    if (c == '\\' && *p != '\0') {
-                        char esc = *p++;
-                        if (esc == 'n') c = '\n';
-                        else if (esc == 'r') c = '\r';
-                        else if (esc == 't') c = '\t';
-                        else c = esc;
-                    }
-                    if (o + 1u < out_cap) {
-                        out[o++] = c;
-                    }
-                }
-                out[o] = '\0';
-                return (*p == '"');
-            }
-        } else {
-            p++;
-        }
-    }
-    return false;
+    return sys_web_json_read_str_(sys_web_json_find_val_(json, key), out, out_cap);
 }
 
 /**
@@ -200,45 +233,14 @@ static inline bool sys_web_json_get_str(const char *json, const char *key,
  */
 static inline bool sys_web_json_get_first_array_str(const char *json, const char *key,
                                                     char *out, size_t out_cap) {
-    if (json == NULL || key == NULL || out == NULL || out_cap == 0u) {
+    if (out == NULL || out_cap == 0u) {
         return false;
     }
-    size_t klen = strlen(key);
-    const char *p = json;
-    while (*p != '\0') {
-        if (*p == '"') {
-            p++;
-            const char *ks = p;
-            while (*p != '\0' && *p != '"') {
-                if (*p == '\\' && p[1] != '\0') p += 2;
-                else p++;
-            }
-            size_t flen = (size_t)(p - ks);
-            if (*p != '"') return false;
-            p++;
-            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-            if (*p == ':' && flen == klen && memcmp(ks, key, klen) == 0) {
-                p++;
-                while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-                if (*p != '[') return false;
-                p++;
-                while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-                if (*p != '"') return false;
-                p++;
-                size_t o = 0;
-                while (*p != '\0' && *p != '"') {
-                    char c = *p++;
-                    if (c == '\\' && *p != '\0') c = *p++;
-                    if (o + 1u < out_cap) out[o++] = c;
-                }
-                out[o] = '\0';
-                return (*p == '"');
-            }
-        } else {
-            p++;
-        }
+    const char *p = sys_web_json_find_val_(json, key);
+    if (p == NULL || *p != '[') {
+        return false;
     }
-    return false;
+    return sys_web_json_read_str_(sys_web_json_skip_ws_(p + 1), out, out_cap);
 }
 
 /**

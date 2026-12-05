@@ -38,12 +38,8 @@ class LauncherScreen:
         kind, act = res
         if kind != "select":
             return
-        if act == "apps":
-            self.shell.open_screen("apps")
-        elif act == "settings":
-            self.shell.open_screen("settings")
-        elif act == "diagnostics":
-            self.shell.open_screen("diagnostics")
+        if act in ("apps", "settings", "diagnostics"):
+            self.shell.open_screen(act)
         elif act == "post":
             self.shell.rerun_post()
         elif act == "repl":

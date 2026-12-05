@@ -3,10 +3,10 @@
  * @brief MicroPython C bindings for PylotOS Wired Network & Industrial Fieldbus C HAL:
  *        - Extended `hal.net` wired IP helpers (`attach_eth`, `detach_eth`, `attach_usb_ncm`,
  *          `set_priority`, `set_bridge_ifaces`, `interfaces`, `active_route`, `set_static_ip`)
- *        - `hal.can` submodule (`open`, `attach`, `detach`, `set_filter`, `send`, `recv_into`,
- *          `recover`, `set_param`, `get_param`, `stats`)
- *        - `hal.rs485` submodule (`open`, `attach`, `detach`, `write`, `read_into`, `tx_break`,
- *          `set_param`, `get_param`, `stats`)
+ *        - `hal.can` submodule (`open`, `attach`, `detach`, `close`, `set_filter`, `send`,
+ *          `recv_into`, `recover`, `stats`)
+ *        - `hal.rs485` submodule (`open`, `attach`, `detach`, `close`, `write`, `read_into`,
+ *          `tx_break`, `stats`)
  *        - `hal.wired_reset_app_handles()` & `hal.describe()["wired"]`
  */
 
@@ -21,23 +21,35 @@
 #include "py/runtime.h"
 #include "sdkconfig.h"
 
-static void wired_check_err(esp_err_t err) {
-    if (err == ESP_OK) return;
-    switch (err) {
-        case ESP_ERR_INVALID_ARG:   mp_raise_ValueError(MP_ERROR_TEXT("invalid wired HAL argument"));
-        case ESP_ERR_TIMEOUT:       mp_raise_OSError(MP_ETIMEDOUT);
-        case HAL_ERR_PIN_CONFLICT:
-        case ESP_ERR_INVALID_STATE: mp_raise_OSError(MP_EBUSY);
-        case ESP_ERR_NOT_FOUND:     mp_raise_OSError(MP_ENODEV);
-        case ESP_ERR_NOT_SUPPORTED: mp_raise_OSError(MP_EOPNOTSUPP);
-        case ESP_ERR_NO_MEM:        mp_raise_OSError(MP_ENOMEM);
-        default:                    mp_raise_OSError(MP_EIO);
-    }
-}
+#if (defined(PYLOTOS_ENABLE_W5500) && PYLOTOS_ENABLE_W5500) || \
+    (defined(PYLOTOS_ENABLE_RMII) && PYLOTOS_ENABLE_RMII)
+#define PYLOTOS_HAS_ETH 1
+#else
+#define PYLOTOS_HAS_ETH 0
+#endif
 
-static void wdict_put(mp_obj_t d, const char *k, mp_obj_t v) {
-    mp_obj_dict_store(d, mp_obj_new_str(k, strlen(k)), v);
-}
+#if (defined(PYLOTOS_ENABLE_CAN) && PYLOTOS_ENABLE_CAN) || \
+    (defined(PYLOTOS_ENABLE_CAN_SPI) && PYLOTOS_ENABLE_CAN_SPI)
+#define PYLOTOS_HAS_CAN 1
+#else
+#define PYLOTOS_HAS_CAN 0
+#endif
+
+#if defined(PYLOTOS_ENABLE_RS485) && PYLOTOS_ENABLE_RS485
+#define PYLOTOS_HAS_RS485 1
+#else
+#define PYLOTOS_HAS_RS485 0
+#endif
+
+extern mp_obj_t hal_str(const char *s);
+extern void hal_dict_put_cstr(mp_obj_t d, const char *k, mp_obj_t v);
+extern void hal_check_err(esp_err_t err);
+extern const mp_obj_fun_builtin_var_t hal_stub_notsup_obj;
+extern const mp_obj_fun_builtin_var_t hal_stub_notsup_kw_obj;
+extern const mp_obj_fun_builtin_var_t hal_stub_eio_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_stub_true_0_obj;
+
+#define wdict_put hal_dict_put_cstr
 
 static uint32_t parse_ipv4_str(const char *s) {
     unsigned a = 0, b = 0, c = 0, d = 0;
@@ -60,6 +72,19 @@ static mp_obj_t format_ipv4(uint32_t ip) {
  * -------------------------------------------------------------------------- */
 
 static mp_obj_t net_attach_eth(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+#if PYLOTOS_HAS_ETH
+    enum {
+        ARG_driver,
+        ARG_port,
+        ARG_spi_host,
+        ARG_cs,
+        ARG_irq,
+        ARG_rst,
+        ARG_mdc,
+        ARG_mdio,
+        ARG_phy_addr,
+        ARG_dhcp,
+    };
     static const mp_arg_t allowed[] = {
         { MP_QSTR_driver,   MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
         { MP_QSTR_port,     MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_obj = mp_const_none} },
@@ -77,32 +102,37 @@ static mp_obj_t net_attach_eth(size_t n_args, const mp_obj_t *pos_args, mp_map_t
 
     hal_eth_hw_cfg_t hw;
     memset(&hw, 0, sizeof(hw));
-    hw.driver_name = mp_obj_str_get_str(vals[0].u_obj);
+    hw.driver_name = mp_obj_str_get_str(vals[ARG_driver].u_obj);
     hw.is_rmii = (strcmp(hw.driver_name, "lan8720") == 0 || strcmp(hw.driver_name, "ip101") == 0 ||
                   strcmp(hw.driver_name, "rtl8201") == 0 || strcmp(hw.driver_name, "dp83848") == 0 ||
                   strcmp(hw.driver_name, "ksz8041") == 0);
-    hw.spi_host = (int8_t)vals[2].u_int;
-    hw.cs_gpio = (int8_t)vals[3].u_int;
-    hw.irq_gpio = (int8_t)vals[4].u_int;
-    hw.rst_gpio = (int8_t)vals[5].u_int;
-    hw.mdc_gpio = (int8_t)vals[6].u_int;
-    hw.mdio_gpio = (int8_t)vals[7].u_int;
-    hw.phy_addr = (int8_t)vals[8].u_int;
-    hw.dhcp = vals[9].u_bool;
-    const char *port = (vals[1].u_obj != mp_const_none) ? mp_obj_str_get_str(vals[1].u_obj) : NULL;
-    wired_check_err(hal_net_attach_eth(&hw, port));
+    hw.spi_host = (int8_t)vals[ARG_spi_host].u_int;
+    hw.cs_gpio = (int8_t)vals[ARG_cs].u_int;
+    hw.irq_gpio = (int8_t)vals[ARG_irq].u_int;
+    hw.rst_gpio = (int8_t)vals[ARG_rst].u_int;
+    hw.mdc_gpio = (int8_t)vals[ARG_mdc].u_int;
+    hw.mdio_gpio = (int8_t)vals[ARG_mdio].u_int;
+    hw.phy_addr = (int8_t)vals[ARG_phy_addr].u_int;
+    hw.dhcp = vals[ARG_dhcp].u_bool;
+    const char *port = (vals[ARG_port].u_obj != mp_const_none)
+        ? mp_obj_str_get_str(vals[ARG_port].u_obj) : NULL;
+    hal_check_err(hal_net_attach_eth(&hw, port));
     return mp_const_true;
+#else
+    (void)n_args; (void)pos_args; (void)kw_args;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_KW(hal_net_attach_eth_obj, 1, net_attach_eth);
 
 static mp_obj_t net_detach_eth(void) {
-    wired_check_err(hal_net_detach_eth());
+    hal_check_err(hal_net_detach_eth());
     return mp_const_true;
 }
 MP_DEFINE_CONST_FUN_OBJ_0(hal_net_detach_eth_obj, net_detach_eth);
 
 static mp_obj_t net_attach_usb_ncm(void) {
-    wired_check_err(hal_net_attach_usb_ncm());
+    hal_check_err(hal_net_attach_usb_ncm());
     return mp_const_true;
 }
 MP_DEFINE_CONST_FUN_OBJ_0(hal_net_attach_usb_ncm_obj, net_attach_usb_ncm);
@@ -110,7 +140,7 @@ MP_DEFINE_CONST_FUN_OBJ_0(hal_net_attach_usb_ncm_obj, net_attach_usb_ncm);
 static mp_obj_t net_set_priority(mp_obj_t iface_obj, mp_obj_t prio_obj) {
     int id = hal_net_iface_from_name(mp_obj_str_get_str(iface_obj));
     if (id < 0) mp_raise_ValueError(MP_ERROR_TEXT("unknown net interface"));
-    wired_check_err(hal_net_set_priority((hal_net_iface_id_t)id, (uint8_t)mp_obj_get_int(prio_obj)));
+    hal_check_err(hal_net_set_priority((hal_net_iface_id_t)id, (uint8_t)mp_obj_get_int(prio_obj)));
     return mp_const_true;
 }
 MP_DEFINE_CONST_FUN_OBJ_2(hal_net_set_priority_obj, net_set_priority);
@@ -124,7 +154,7 @@ static mp_obj_t net_set_bridge_ifaces(mp_obj_t list_obj) {
         int id = hal_net_iface_from_name(mp_obj_str_get_str(items[i]));
         if (id >= 0) mask |= HAL_NET_IF_BIT(id);
     }
-    wired_check_err(hal_net_set_bridge_mask(mask));
+    hal_check_err(hal_net_set_bridge_mask(mask));
     return mp_const_true;
 }
 MP_DEFINE_CONST_FUN_OBJ_1(hal_net_set_bridge_ifaces_obj, net_set_bridge_ifaces);
@@ -136,7 +166,7 @@ static mp_obj_t net_set_static_ip(size_t n_args, const mp_obj_t *args) {
     uint32_t ip = parse_ipv4_str(mp_obj_str_get_str(args[1]));
     uint32_t nm = parse_ipv4_str(mp_obj_str_get_str(args[2]));
     uint32_t gw = parse_ipv4_str(mp_obj_str_get_str(args[3]));
-    wired_check_err(hal_net_set_static_ip((hal_net_iface_id_t)id, ip, nm, gw));
+    hal_check_err(hal_net_set_static_ip((hal_net_iface_id_t)id, ip, nm, gw));
     return mp_const_true;
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_net_set_static_ip_obj, 4, 4, net_set_static_ip);
@@ -153,8 +183,7 @@ static mp_obj_t net_interfaces(void) {
         wdict_put(d, "priority", MP_OBJ_NEW_SMALL_INT(st->priority));
         wdict_put(d, "ip", format_ipv4(st->ipv4));
         wdict_put(d, "bridge_allowed", mp_obj_new_bool(hal_net_bridge_allowed(rt, (hal_net_iface_id_t)i)));
-        const char *nm = hal_net_iface_name((hal_net_iface_id_t)i);
-        wdict_put(out, nm, d);
+        wdict_put(out, hal_net_iface_name((hal_net_iface_id_t)i), d);
     }
     return out;
 }
@@ -163,7 +192,7 @@ MP_DEFINE_CONST_FUN_OBJ_0(hal_net_interfaces_obj, net_interfaces);
 static mp_obj_t net_active_route(void) {
     const hal_net_route_table_t *rt = hal_net_route_table();
     const char *nm = (rt->active_route >= 0) ? hal_net_iface_name((hal_net_iface_id_t)rt->active_route) : "none";
-    return mp_obj_new_str(nm, strlen(nm));
+    return hal_str(nm);
 }
 MP_DEFINE_CONST_FUN_OBJ_0(hal_net_active_route_obj, net_active_route);
 
@@ -171,7 +200,19 @@ MP_DEFINE_CONST_FUN_OBJ_0(hal_net_active_route_obj, net_active_route);
  * 2. `hal.can` Submodule (Native TWAI + SPI MCP2515 / MCP2518FD)
  * -------------------------------------------------------------------------- */
 
+#if PYLOTOS_HAS_CAN
 static mp_obj_t can_open_or_attach(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum {
+        ARG_driver,
+        ARG_tx,
+        ARG_rx,
+        ARG_bitrate,
+        ARG_listen_only,
+        ARG_port,
+        ARG_spi_host,
+        ARG_cs,
+        ARG_irq,
+    };
     static const mp_arg_t allowed[] = {
         { MP_QSTR_driver,      MP_ARG_OBJ,                  {.u_obj = mp_const_none} },
         { MP_QSTR_tx,          MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1} },
@@ -188,30 +229,32 @@ static mp_obj_t can_open_or_attach(size_t n_args, const mp_obj_t *pos_args, mp_m
 
     hal_can_hw_cfg_t hw;
     memset(&hw, 0, sizeof(hw));
-    hw.driver_name = (vals[0].u_obj != mp_const_none) ? mp_obj_str_get_str(vals[0].u_obj) : "twai";
-    hw.tx_gpio = (int8_t)vals[1].u_int;
-    hw.rx_gpio = (int8_t)vals[2].u_int;
-    hw.bitrate_bps = (uint32_t)vals[3].u_int;
-    hw.listen_only = vals[4].u_bool;
-    hw.spi_host = (int8_t)vals[6].u_int;
-    hw.cs_gpio = (int8_t)vals[7].u_int;
-    hw.irq_gpio = (int8_t)vals[8].u_int;
+    hw.driver_name = (vals[ARG_driver].u_obj != mp_const_none)
+        ? mp_obj_str_get_str(vals[ARG_driver].u_obj) : "twai";
+    hw.tx_gpio = (int8_t)vals[ARG_tx].u_int;
+    hw.rx_gpio = (int8_t)vals[ARG_rx].u_int;
+    hw.bitrate_bps = (uint32_t)vals[ARG_bitrate].u_int;
+    hw.listen_only = vals[ARG_listen_only].u_bool;
+    hw.spi_host = (int8_t)vals[ARG_spi_host].u_int;
+    hw.cs_gpio = (int8_t)vals[ARG_cs].u_int;
+    hw.irq_gpio = (int8_t)vals[ARG_irq].u_int;
     hw.auto_recover = true;
-    const char *port = (vals[5].u_obj != mp_const_none) ? mp_obj_str_get_str(vals[5].u_obj) : NULL;
-    wired_check_err(hal_can_bus_open(&hw, port));
+    const char *port = (vals[ARG_port].u_obj != mp_const_none)
+        ? mp_obj_str_get_str(vals[ARG_port].u_obj) : NULL;
+    hal_check_err(hal_can_bus_open(&hw, port));
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(can_open_obj, 0, can_open_or_attach);
 
 static mp_obj_t can_detach(void) {
-    wired_check_err(hal_can_bus_close());
+    hal_check_err(hal_can_bus_close());
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(can_detach_obj, can_detach);
 
 static mp_obj_t can_set_filter(mp_obj_t id_obj, mp_obj_t mask_obj) {
-    wired_check_err(hal_can_bus_set_filter((uint32_t)mp_obj_get_int(id_obj),
-                                           (uint32_t)mp_obj_get_int(mask_obj)));
+    hal_check_err(hal_can_bus_set_filter((uint32_t)mp_obj_get_int(id_obj),
+                                         (uint32_t)mp_obj_get_int(mask_obj)));
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(can_set_filter_obj, can_set_filter);
@@ -230,7 +273,7 @@ static mp_obj_t can_bus_send(size_t n_args, const mp_obj_t *args) {
     m.rtr = (n_args >= 4) ? mp_obj_is_true(args[3]) : false;
     m.fd = (n_args >= 5) ? mp_obj_is_true(args[4]) : (data.len > 8u);
     if (data.len > 0) memcpy(m.data, data.buf, data.len);
-    wired_check_err(hal_can_bus_send(&m, 50));
+    hal_check_err(hal_can_bus_send(&m, 50));
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(can_bus_send_obj, 2, 5, can_bus_send);
@@ -242,7 +285,7 @@ static mp_obj_t can_bus_recv_into(size_t n_args, const mp_obj_t *args) {
     hal_can_msg_t m;
     esp_err_t err = hal_can_bus_recv(&m, to);
     if (err == ESP_ERR_TIMEOUT) return mp_const_none;
-    wired_check_err(err);
+    hal_check_err(err);
     size_t n = (m.dlc < buf.len) ? m.dlc : buf.len;
     if (n > 0) memcpy(buf.buf, m.data, n);
     mp_obj_t tup[3] = {
@@ -255,21 +298,37 @@ static mp_obj_t can_bus_recv_into(size_t n_args, const mp_obj_t *args) {
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(can_bus_recv_into_obj, 1, 2, can_bus_recv_into);
 
 static mp_obj_t can_recover(void) {
-    wired_check_err(hal_can_bus_recover());
+    hal_check_err(hal_can_bus_recover());
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(can_recover_obj, can_recover);
+#else /* !PYLOTOS_HAS_CAN */
+#define can_open_obj          hal_stub_notsup_kw_obj
+#define can_detach_obj        hal_stub_true_0_obj
+#define can_set_filter_obj    hal_stub_notsup_obj
+#define can_bus_send_obj      hal_stub_notsup_obj
+#define can_bus_recv_into_obj hal_stub_notsup_obj
+#define can_recover_obj       hal_stub_notsup_obj
+#endif /* PYLOTOS_HAS_CAN */
 
 static mp_obj_t can_stats(void) {
-    const hal_can_ring_t *r = hal_can_bus_ring();
     mp_obj_t d = mp_obj_new_dict(6);
-    const char *drv = hal_can_bus_driver();
+#if PYLOTOS_HAS_CAN
+    const hal_can_ring_t *r = hal_can_bus_ring();
     wdict_put(d, "active", mp_obj_new_bool(hal_can_bus_active()));
-    wdict_put(d, "driver", mp_obj_new_str(drv, strlen(drv)));
+    wdict_put(d, "driver", hal_str(hal_can_bus_driver()));
     wdict_put(d, "tx_count", mp_obj_new_int_from_uint(hal_can_bus_tx_count()));
     wdict_put(d, "rx_total", mp_obj_new_int_from_uint(r->rx_total));
     wdict_put(d, "rx_dropped", mp_obj_new_int_from_uint(r->rx_dropped));
     wdict_put(d, "bus_off", mp_obj_new_int_from_uint(hal_can_bus_off_count()));
+#else
+    wdict_put(d, "active", mp_const_false);
+    wdict_put(d, "driver", hal_str("none"));
+    wdict_put(d, "tx_count", MP_OBJ_NEW_SMALL_INT(0));
+    wdict_put(d, "rx_total", MP_OBJ_NEW_SMALL_INT(0));
+    wdict_put(d, "rx_dropped", MP_OBJ_NEW_SMALL_INT(0));
+    wdict_put(d, "bus_off", MP_OBJ_NEW_SMALL_INT(0));
+#endif
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(can_stats_obj, can_stats);
@@ -296,7 +355,19 @@ const mp_obj_module_t hal_submod_can = {
  * 3. `hal.rs485` Submodule (Hardware DE/RE Half-Duplex UART & DMX512)
  * -------------------------------------------------------------------------- */
 
+#if PYLOTOS_HAS_RS485
 static mp_obj_t rs485_open_or_attach(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum {
+        ARG_uart,
+        ARG_tx,
+        ARG_rx,
+        ARG_de,
+        ARG_baudrate,
+        ARG_parity,
+        ARG_stop_bits,
+        ARG_turnaround,
+        ARG_port,
+    };
     static const mp_arg_t allowed[] = {
         { MP_QSTR_uart,       MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 1} },
         { MP_QSTR_tx,         MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1} },
@@ -313,22 +384,23 @@ static mp_obj_t rs485_open_or_attach(size_t n_args, const mp_obj_t *pos_args, mp
 
     hal_rs485_hw_cfg_t hw;
     memset(&hw, 0, sizeof(hw));
-    hw.uart_port = (int8_t)vals[0].u_int;
-    hw.tx_gpio = (int8_t)vals[1].u_int;
-    hw.rx_gpio = (int8_t)vals[2].u_int;
-    hw.de_gpio = (int8_t)vals[3].u_int;
-    hw.baudrate = (uint32_t)vals[4].u_int;
-    hw.parity = (uint8_t)vals[5].u_int;
-    hw.stop_bits = (uint8_t)vals[6].u_int;
-    hw.turnaround_us = (uint16_t)vals[7].u_int;
-    const char *port = (vals[8].u_obj != mp_const_none) ? mp_obj_str_get_str(vals[8].u_obj) : NULL;
-    wired_check_err(hal_rs485_open(&hw, port));
+    hw.uart_port = (int8_t)vals[ARG_uart].u_int;
+    hw.tx_gpio = (int8_t)vals[ARG_tx].u_int;
+    hw.rx_gpio = (int8_t)vals[ARG_rx].u_int;
+    hw.de_gpio = (int8_t)vals[ARG_de].u_int;
+    hw.baudrate = (uint32_t)vals[ARG_baudrate].u_int;
+    hw.parity = (uint8_t)vals[ARG_parity].u_int;
+    hw.stop_bits = (uint8_t)vals[ARG_stop_bits].u_int;
+    hw.turnaround_us = (uint16_t)vals[ARG_turnaround].u_int;
+    const char *port = (vals[ARG_port].u_obj != mp_const_none)
+        ? mp_obj_str_get_str(vals[ARG_port].u_obj) : NULL;
+    hal_check_err(hal_rs485_open(&hw, port));
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(rs485_open_obj, 0, rs485_open_or_attach);
 
 static mp_obj_t rs485_close(void) {
-    wired_check_err(hal_rs485_close());
+    hal_check_err(hal_rs485_close());
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(rs485_close_obj, rs485_close);
@@ -356,20 +428,36 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rs485_read_into_obj, 1, 2, rs485_read
 static mp_obj_t rs485_tx_break(size_t n_args, const mp_obj_t *args) {
     uint32_t b = (n_args >= 1) ? (uint32_t)mp_obj_get_int(args[0]) : 92;
     uint32_t m = (n_args >= 2) ? (uint32_t)mp_obj_get_int(args[1]) : 12;
-    wired_check_err(hal_rs485_tx_break(b, m));
+    hal_check_err(hal_rs485_tx_break(b, m));
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rs485_tx_break_obj, 0, 2, rs485_tx_break);
+#else /* !PYLOTOS_HAS_RS485 */
+#define rs485_open_obj      hal_stub_notsup_kw_obj
+#define rs485_close_obj     hal_stub_true_0_obj
+#define rs485_write_obj     hal_stub_eio_obj
+#define rs485_read_into_obj hal_stub_eio_obj
+#define rs485_tx_break_obj  hal_stub_notsup_obj
+#endif /* PYLOTOS_HAS_RS485 */
 
 static mp_obj_t rs485_stats(void) {
-    const hal_rs485_ring_t *r = hal_rs485_ring();
     mp_obj_t d = mp_obj_new_dict(6);
+#if PYLOTOS_HAS_RS485
+    const hal_rs485_ring_t *r = hal_rs485_ring();
     wdict_put(d, "active", mp_obj_new_bool(hal_rs485_active()));
     wdict_put(d, "tx_bytes", mp_obj_new_int_from_uint(r->tx_bytes));
     wdict_put(d, "rx_bytes", mp_obj_new_int_from_uint(r->rx_bytes));
     wdict_put(d, "rx_dropped", mp_obj_new_int_from_uint(r->rx_dropped));
     wdict_put(d, "framing_errors", mp_obj_new_int_from_uint(r->framing_errors));
     wdict_put(d, "parity_errors", mp_obj_new_int_from_uint(r->parity_errors));
+#else
+    wdict_put(d, "active", mp_const_false);
+    wdict_put(d, "tx_bytes", MP_OBJ_NEW_SMALL_INT(0));
+    wdict_put(d, "rx_bytes", MP_OBJ_NEW_SMALL_INT(0));
+    wdict_put(d, "rx_dropped", MP_OBJ_NEW_SMALL_INT(0));
+    wdict_put(d, "framing_errors", MP_OBJ_NEW_SMALL_INT(0));
+    wdict_put(d, "parity_errors", MP_OBJ_NEW_SMALL_INT(0));
+#endif
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(rs485_stats_obj, rs485_stats);
@@ -404,10 +492,18 @@ mp_obj_t hal_build_wired_dict(void) {
     const hal_net_route_table_t *rt = hal_net_route_table();
     mp_obj_t d = mp_obj_new_dict(6);
     const char *act = (rt->active_route >= 0) ? hal_net_iface_name((hal_net_iface_id_t)rt->active_route) : "none";
-    wdict_put(d, "active_route", mp_obj_new_str(act, strlen(act)));
+    wdict_put(d, "active_route", hal_str(act));
     wdict_put(d, "failover_count", mp_obj_new_int_from_uint(rt->failover_count));
+#if PYLOTOS_HAS_CAN
     wdict_put(d, "can_active", mp_obj_new_bool(hal_can_bus_active()));
+#else
+    wdict_put(d, "can_active", mp_const_false);
+#endif
+#if PYLOTOS_HAS_RS485
     wdict_put(d, "rs485_active", mp_obj_new_bool(hal_rs485_active()));
+#else
+    wdict_put(d, "rs485_active", mp_const_false);
+#endif
 #if CONFIG_IDF_TARGET_ESP32
     wdict_put(d, "rmii_capable", mp_const_true);
 #else

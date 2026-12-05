@@ -5,45 +5,164 @@
  *        Let's Encrypt (ACME v2) auto-renewal engine running on Core 0.
  */
 
+#include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "py/nlr.h"
 #include "py/obj.h"
 #include "py/runtime.h"
 #include "sys_web_internal.h"
+
+enum { DF_BOOL = 0, DF_U16, DF_I32, DF_U32, DF_STR };
+
+typedef struct {
+    const char *key;
+    uint16_t off;
+    uint16_t cap; /* sizeof(field) for DF_STR, 0 otherwise */
+    uint8_t type;
+} dict_field_t;
+
+#define DF_B(st, fld)   { #fld, (uint16_t)offsetof(st, fld), 0u, DF_BOOL }
+#define DF_U16F(st, fld){ #fld, (uint16_t)offsetof(st, fld), 0u, DF_U16 }
+#define DF_I32F(st, fld){ #fld, (uint16_t)offsetof(st, fld), 0u, DF_I32 }
+#define DF_U32F(st, fld){ #fld, (uint16_t)offsetof(st, fld), 0u, DF_U32 }
+#define DF_S(st, fld)   { #fld, (uint16_t)offsetof(st, fld), (uint16_t)sizeof(((st *)0)->fld), DF_STR }
+
+/* Compile-time proof that sys_admin_cfg_t shares identical prefix layout with sys_web_cfg_t */
+_Static_assert(offsetof(sys_web_cfg_t, http_enabled) == offsetof(sys_admin_cfg_t, http_enabled), "cfg layout");
+_Static_assert(offsetof(sys_web_cfg_t, http_port) == offsetof(sys_admin_cfg_t, http_port), "cfg layout");
+_Static_assert(offsetof(sys_web_cfg_t, https_enabled) == offsetof(sys_admin_cfg_t, https_enabled), "cfg layout");
+_Static_assert(offsetof(sys_web_cfg_t, https_port) == offsetof(sys_admin_cfg_t, https_port), "cfg layout");
+_Static_assert(offsetof(sys_web_cfg_t, redirect_https) == offsetof(sys_admin_cfg_t, redirect_https), "cfg layout");
+_Static_assert(offsetof(sys_web_cfg_t, allow_self_signed) == offsetof(sys_admin_cfg_t, allow_self_signed), "cfg layout");
 
 static void dict_put(mp_obj_t dict, const char *key, mp_obj_t val) {
     mp_obj_dict_store(dict, mp_obj_new_str(key, strlen(key)), val);
 }
 
-static bool dict_get_str(mp_obj_t dict, const char *key, char *out, size_t cap) {
-    mp_obj_t k = mp_obj_new_str(key, strlen(key));
-    mp_map_elem_t *elem = mp_map_lookup(mp_obj_dict_get_map(dict), k, MP_MAP_LOOKUP);
-    if (elem == NULL || elem->value == mp_const_none) {
-        return false;
+static void dict_extract(mp_obj_t dict, void *dst, const dict_field_t *fields, size_t n) {
+    mp_map_t *map = mp_obj_dict_get_map(dict);
+    uint8_t *base = (uint8_t *)dst;
+    for (size_t i = 0; i < n; ++i) {
+        const dict_field_t *f = &fields[i];
+        mp_obj_t k = mp_obj_new_str(f->key, strlen(f->key));
+        mp_map_elem_t *elem = mp_map_lookup(map, k, MP_MAP_LOOKUP);
+        if (elem == NULL || elem->value == mp_const_none) {
+            continue;
+        }
+        uint8_t *ptr = base + f->off;
+        if (f->type == DF_BOOL) {
+            bool v = mp_obj_is_true(elem->value);
+            memcpy(ptr, &v, sizeof(v));
+        } else if (f->type == DF_U16) {
+            uint16_t v = (uint16_t)mp_obj_get_int(elem->value);
+            memcpy(ptr, &v, sizeof(v));
+        } else if (f->type == DF_STR && f->cap > 0u) {
+            const char *s = mp_obj_str_get_str(elem->value);
+            strncpy((char *)ptr, s, (size_t)f->cap - 1u);
+            ((char *)ptr)[f->cap - 1u] = '\0';
+        }
     }
-    const char *s = mp_obj_str_get_str(elem->value);
-    strncpy(out, s, cap - 1u);
-    out[cap - 1u] = '\0';
-    return true;
 }
 
-static bool dict_get_bool(mp_obj_t dict, const char *key, bool fallback) {
-    mp_obj_t k = mp_obj_new_str(key, strlen(key));
-    mp_map_elem_t *elem = mp_map_lookup(mp_obj_dict_get_map(dict), k, MP_MAP_LOOKUP);
-    if (elem == NULL || elem->value == mp_const_none) {
-        return fallback;
+static void dict_pack(mp_obj_t dict, const void *src, const dict_field_t *fields, size_t n) {
+    const uint8_t *base = (const uint8_t *)src;
+    for (size_t i = 0; i < n; ++i) {
+        const dict_field_t *f = &fields[i];
+        const uint8_t *ptr = base + f->off;
+        mp_obj_t val = mp_const_none;
+        if (f->type == DF_BOOL) {
+            bool v = false;
+            memcpy(&v, ptr, sizeof(v));
+            val = mp_obj_new_bool(v);
+        } else if (f->type == DF_U16) {
+            uint16_t v = 0;
+            memcpy(&v, ptr, sizeof(v));
+            val = MP_OBJ_NEW_SMALL_INT(v);
+        } else if (f->type == DF_I32) {
+            int32_t v = 0;
+            memcpy(&v, ptr, sizeof(v));
+            val = mp_obj_new_int(v);
+        } else if (f->type == DF_U32) {
+            uint32_t v = 0;
+            memcpy(&v, ptr, sizeof(v));
+            val = mp_obj_new_int_from_uint(v);
+        } else if (f->type == DF_STR) {
+            const char *s = (const char *)ptr;
+            val = mp_obj_new_str(s, strlen(s));
+        }
+        dict_put(dict, f->key, val);
     }
-    return mp_obj_is_true(elem->value);
 }
 
-static int dict_get_int(mp_obj_t dict, const char *key, int fallback) {
-    mp_obj_t k = mp_obj_new_str(key, strlen(key));
-    mp_map_elem_t *elem = mp_map_lookup(mp_obj_dict_get_map(dict), k, MP_MAP_LOOKUP);
-    if (elem == NULL || elem->value == mp_const_none) {
-        return fallback;
-    }
-    return mp_obj_get_int(elem->value);
-}
+static const dict_field_t k_web_cfg_fields[] = {
+    DF_B(sys_web_cfg_t, http_enabled),
+    DF_U16F(sys_web_cfg_t, http_port),
+    DF_B(sys_web_cfg_t, https_enabled),
+    DF_U16F(sys_web_cfg_t, https_port),
+    DF_B(sys_web_cfg_t, redirect_https),
+    DF_B(sys_web_cfg_t, allow_self_signed),
+    DF_S(sys_web_cfg_t, auth_token),
+};
+
+static const dict_field_t k_web_status_fields[] = {
+    DF_B(sys_web_status_t, http_running),
+    DF_B(sys_web_status_t, https_running),
+    DF_U16F(sys_web_status_t, http_port),
+    DF_U16F(sys_web_status_t, https_port),
+    DF_B(sys_web_status_t, admin_http_running),
+    DF_B(sys_web_status_t, admin_https_running),
+    DF_U16F(sys_web_status_t, admin_http_port),
+    DF_U16F(sys_web_status_t, admin_https_port),
+    DF_B(sys_web_status_t, has_cert),
+    DF_B(sys_web_status_t, cert_self_signed),
+    DF_I32F(sys_web_status_t, cert_days_left),
+    DF_S(sys_web_status_t, cert_subject),
+    DF_U32F(sys_web_status_t, ui_rev),
+    DF_U32F(sys_web_status_t, req_count),
+};
+
+static const dict_field_t k_ssh_cfg_fields[] = {
+    DF_B(sys_ssh_cfg_t, enabled),
+    DF_U16F(sys_ssh_cfg_t, port),
+    DF_S(sys_ssh_cfg_t, username),
+    DF_S(sys_ssh_cfg_t, password),
+    DF_S(sys_ssh_cfg_t, pubkey),
+};
+
+static const dict_field_t k_ssh_status_fields[] = {
+    DF_B(sys_ssh_status_t, enabled),
+    DF_B(sys_ssh_status_t, running),
+    DF_U16F(sys_ssh_status_t, port),
+    DF_B(sys_ssh_status_t, connected),
+    DF_S(sys_ssh_status_t, peer),
+    DF_U32F(sys_ssh_status_t, auth_failures),
+};
+
+static const dict_field_t k_acme_cfg_fields[] = {
+    DF_B(sys_acme_cfg_t, enabled),
+    DF_B(sys_acme_cfg_t, staging),
+    DF_S(sys_acme_cfg_t, domain),
+    DF_S(sys_acme_cfg_t, email),
+    DF_S(sys_acme_cfg_t, challenge),
+    DF_S(sys_acme_cfg_t, dns_provider),
+    DF_S(sys_acme_cfg_t, dns_token),
+    DF_S(sys_acme_cfg_t, dns_zone_id),
+    DF_S(sys_acme_cfg_t, dns_webhook),
+};
+
+static const dict_field_t k_acme_status_fields[] = {
+    DF_B(sys_acme_status_t, enabled),
+    DF_B(sys_acme_status_t, running),
+    DF_B(sys_acme_status_t, staging),
+    DF_S(sys_acme_status_t, state),
+    DF_S(sys_acme_status_t, domain),
+    DF_S(sys_acme_status_t, challenge),
+    DF_S(sys_acme_status_t, dns_provider),
+    DF_S(sys_acme_status_t, last_error),
+    DF_I32F(sys_acme_status_t, days_left),
+};
 
 static mp_obj_t sys_web_py_start(size_t n_args, const mp_obj_t *args) {
     sys_web_cfg_t cfg = {
@@ -59,16 +178,9 @@ static mp_obj_t sys_web_py_start(size_t n_args, const mp_obj_t *args) {
         if (!mp_obj_is_type(args[0], &mp_type_dict)) {
             mp_raise_TypeError(MP_ERROR_TEXT("cfg must be a dict"));
         }
-        cfg.http_enabled = dict_get_bool(args[0], "http_enabled", true);
-        cfg.http_port = (uint16_t)dict_get_int(args[0], "http_port", 80);
-        cfg.https_enabled = dict_get_bool(args[0], "https_enabled", false);
-        cfg.https_port = (uint16_t)dict_get_int(args[0], "https_port", 443);
-        cfg.redirect_https = dict_get_bool(args[0], "redirect_https", false);
-        cfg.allow_self_signed = dict_get_bool(args[0], "allow_self_signed", true);
-        (void)dict_get_str(args[0], "auth_token", cfg.auth_token, sizeof(cfg.auth_token));
+        dict_extract(args[0], &cfg, k_web_cfg_fields, MP_ARRAY_SIZE(k_web_cfg_fields));
     }
-    esp_err_t err = sys_web_server_start(&cfg);
-    return mp_obj_new_bool(err == ESP_OK);
+    return mp_obj_new_bool(sys_web_server_start(&cfg) == ESP_OK);
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_web_py_start_obj, 0, 1, sys_web_py_start);
 
@@ -85,20 +197,7 @@ static mp_obj_t sys_web_py_status(void) {
     mp_obj_t d = mp_obj_new_dict(16);
     dict_put(d, "dual_core", mp_obj_new_bool(PYLOT_IS_DUAL_CORE != 0));
     dict_put(d, "net_core", MP_OBJ_NEW_SMALL_INT(PYLOT_NET_CORE_ID));
-    dict_put(d, "http_running", mp_obj_new_bool(st.http_running));
-    dict_put(d, "https_running", mp_obj_new_bool(st.https_running));
-    dict_put(d, "http_port", MP_OBJ_NEW_SMALL_INT(st.http_port));
-    dict_put(d, "https_port", MP_OBJ_NEW_SMALL_INT(st.https_port));
-    dict_put(d, "admin_http_running", mp_obj_new_bool(st.admin_http_running));
-    dict_put(d, "admin_https_running", mp_obj_new_bool(st.admin_https_running));
-    dict_put(d, "admin_http_port", MP_OBJ_NEW_SMALL_INT(st.admin_http_port));
-    dict_put(d, "admin_https_port", MP_OBJ_NEW_SMALL_INT(st.admin_https_port));
-    dict_put(d, "has_cert", mp_obj_new_bool(st.has_cert));
-    dict_put(d, "cert_self_signed", mp_obj_new_bool(st.cert_self_signed));
-    dict_put(d, "cert_days_left", mp_obj_new_int(st.cert_days_left));
-    dict_put(d, "cert_subject", mp_obj_new_str(st.cert_subject, strlen(st.cert_subject)));
-    dict_put(d, "ui_rev", mp_obj_new_int_from_uint(st.ui_rev));
-    dict_put(d, "req_count", mp_obj_new_int_from_uint(st.req_count));
+    dict_pack(d, &st, k_web_status_fields, MP_ARRAY_SIZE(k_web_status_fields));
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_status_obj, sys_web_py_status);
@@ -116,12 +215,7 @@ static mp_obj_t sys_web_py_admin_start(size_t n_args, const mp_obj_t *args) {
         if (!mp_obj_is_type(args[0], &mp_type_dict)) {
             mp_raise_TypeError(MP_ERROR_TEXT("admin cfg must be a dict"));
         }
-        cfg.http_enabled = dict_get_bool(args[0], "http_enabled", true);
-        cfg.http_port = (uint16_t)dict_get_int(args[0], "http_port", 8080);
-        cfg.https_enabled = dict_get_bool(args[0], "https_enabled", false);
-        cfg.https_port = (uint16_t)dict_get_int(args[0], "https_port", 8443);
-        cfg.redirect_https = dict_get_bool(args[0], "redirect_https", false);
-        cfg.allow_self_signed = dict_get_bool(args[0], "allow_self_signed", true);
+        dict_extract(args[0], &cfg, k_web_cfg_fields, 6u);
     }
     return mp_obj_new_bool(sys_admin_server_start(&cfg) == ESP_OK);
 }
@@ -134,18 +228,27 @@ static mp_obj_t sys_web_py_admin_stop(void) {
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_admin_stop_obj, sys_web_py_admin_stop);
 
 static mp_obj_t sys_web_py_admin_poll_req(void) {
-    sys_admin_rpc_req_t req;
-    if (!sys_admin_poll_rpc(&req)) {
+    sys_admin_rpc_req_t *req = sys_admin_take_rpc();
+    if (req == NULL) {
         return mp_const_none;
     }
-    mp_obj_t items[5] = {
-        mp_obj_new_int_from_uint(req.req_id),
-        mp_obj_new_str(req.method, strlen(req.method)),
-        mp_obj_new_str(req.path, strlen(req.path)),
-        mp_obj_new_str(req.token, strlen(req.token)),
-        mp_obj_new_str(req.body, strlen(req.body)),
-    };
-    return mp_obj_new_tuple(5, items);
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        mp_obj_t items[5] = {
+            mp_obj_new_int_from_uint(req->req_id),
+            mp_obj_new_str(req->method, strlen(req->method)),
+            mp_obj_new_str(req->path, strlen(req->path)),
+            mp_obj_new_str(req->token, strlen(req->token)),
+            mp_obj_new_str(req->body, req->body_len),
+        };
+        mp_obj_t tup = mp_obj_new_tuple(5, items);
+        nlr_pop();
+        free(req);
+        return tup;
+    } else {
+        free(req);
+        nlr_jump(nlr.ret_val);
+    }
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_admin_poll_req_obj, sys_web_py_admin_poll_req);
 
@@ -168,11 +271,7 @@ static mp_obj_t sys_web_py_ssh_start(size_t n_args, const mp_obj_t *args) {
         if (!mp_obj_is_type(args[0], &mp_type_dict)) {
             mp_raise_TypeError(MP_ERROR_TEXT("ssh cfg must be a dict"));
         }
-        scfg.enabled = dict_get_bool(args[0], "enabled", true);
-        scfg.port = (uint16_t)dict_get_int(args[0], "port", 22);
-        (void)dict_get_str(args[0], "username", scfg.username, sizeof(scfg.username));
-        (void)dict_get_str(args[0], "password", scfg.password, sizeof(scfg.password));
-        (void)dict_get_str(args[0], "pubkey", scfg.pubkey, sizeof(scfg.pubkey));
+        dict_extract(args[0], &scfg, k_ssh_cfg_fields, MP_ARRAY_SIZE(k_ssh_cfg_fields));
     }
     return mp_obj_new_bool(sys_ssh_start(&scfg) == ESP_OK);
 }
@@ -188,12 +287,7 @@ static mp_obj_t sys_web_py_ssh_status(void) {
     sys_ssh_status_t st;
     sys_ssh_get_status(&st);
     mp_obj_t d = mp_obj_new_dict(6);
-    dict_put(d, "enabled", mp_obj_new_bool(st.enabled));
-    dict_put(d, "running", mp_obj_new_bool(st.running));
-    dict_put(d, "port", MP_OBJ_NEW_SMALL_INT(st.port));
-    dict_put(d, "connected", mp_obj_new_bool(st.connected));
-    dict_put(d, "peer", mp_obj_new_str(st.peer, strlen(st.peer)));
-    dict_put(d, "auth_failures", mp_obj_new_int_from_uint(st.auth_failures));
+    dict_pack(d, &st, k_ssh_status_fields, MP_ARRAY_SIZE(k_ssh_status_fields));
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_ssh_status_obj, sys_web_py_ssh_status);
@@ -275,17 +369,8 @@ static mp_obj_t sys_web_py_acme_configure(mp_obj_t cfg_obj) {
     }
     sys_acme_cfg_t acfg;
     memset(&acfg, 0, sizeof(acfg));
-    acfg.enabled = dict_get_bool(cfg_obj, "enabled", false);
-    acfg.staging = dict_get_bool(cfg_obj, "staging", false);
-    (void)dict_get_str(cfg_obj, "domain", acfg.domain, sizeof(acfg.domain));
-    (void)dict_get_str(cfg_obj, "email", acfg.email, sizeof(acfg.email));
-    if (!dict_get_str(cfg_obj, "challenge", acfg.challenge, sizeof(acfg.challenge))) {
-        strcpy(acfg.challenge, "dns-01");
-    }
-    (void)dict_get_str(cfg_obj, "dns_provider", acfg.dns_provider, sizeof(acfg.dns_provider));
-    (void)dict_get_str(cfg_obj, "dns_token", acfg.dns_token, sizeof(acfg.dns_token));
-    (void)dict_get_str(cfg_obj, "dns_zone_id", acfg.dns_zone_id, sizeof(acfg.dns_zone_id));
-    (void)dict_get_str(cfg_obj, "dns_webhook", acfg.dns_webhook, sizeof(acfg.dns_webhook));
+    strcpy(acfg.challenge, "dns-01");
+    dict_extract(cfg_obj, &acfg, k_acme_cfg_fields, MP_ARRAY_SIZE(k_acme_cfg_fields));
     return mp_obj_new_bool(sys_acme_configure(&acfg) == ESP_OK);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(sys_web_py_acme_configure_obj, sys_web_py_acme_configure);
@@ -299,15 +384,7 @@ static mp_obj_t sys_web_py_acme_status(void) {
     sys_acme_status_t st;
     sys_acme_get_status(&st);
     mp_obj_t d = mp_obj_new_dict(9);
-    dict_put(d, "enabled", mp_obj_new_bool(st.enabled));
-    dict_put(d, "running", mp_obj_new_bool(st.running));
-    dict_put(d, "staging", mp_obj_new_bool(st.staging));
-    dict_put(d, "state", mp_obj_new_str(st.state, strlen(st.state)));
-    dict_put(d, "domain", mp_obj_new_str(st.domain, strlen(st.domain)));
-    dict_put(d, "challenge", mp_obj_new_str(st.challenge, strlen(st.challenge)));
-    dict_put(d, "dns_provider", mp_obj_new_str(st.dns_provider, strlen(st.dns_provider)));
-    dict_put(d, "last_error", mp_obj_new_str(st.last_error, strlen(st.last_error)));
-    dict_put(d, "days_left", mp_obj_new_int(st.days_left));
+    dict_pack(d, &st, k_acme_status_fields, MP_ARRAY_SIZE(k_acme_status_fields));
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_acme_status_obj, sys_web_py_acme_status);

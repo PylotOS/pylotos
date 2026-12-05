@@ -5,115 +5,70 @@ the M5Stack Cardputer ADV Cap LoRa-1262 with `PI4IOE5V6408 @ 0x43 P0` RF-switch 
 through the pin-guarded C HAL `attach()` entry points.
 """
 
-import json
 import os
 
 import hal
 
+from pylotos._compat import json
 from pylotos.config import cfg
 
 OVERLAYS_DIR = "/apps/.overlays"
 
 # Built-in verified hardware overlays for common M5Stack / Grove / EXT modules
-BUILTIN_OVERLAYS = {
-    "cardputer_adv_cap_lora1262": {
-        "id": "cardputer_adv_cap_lora1262",
-        "name": "Cardputer ADV Cap LoRa-1262",
-        "boards": ["m5stack_cardputer_adv"],
-        "subsystem": "rf",
-        "driver": "sx1262",
-        "port": "ext_cap",
-        "params": {
-            "spi_host": 2,
-            "cs": 5,
-            "rst": 3,
-            "busy": 6,
-            "irq": 4,
-            "rf_sw_port": 0,
-            "rf_sw_addr": 0x43,
-            "rf_sw_pin": 0,
-            "dio2_sw": False,
-            "dio3_tcxo": True,
-        },
-        "region": "EU868",
-    },
-    "grove_nfc_ws1850s": {
-        "id": "grove_nfc_ws1850s",
-        "name": "M5Stack RFID2 Unit (WS1850S)",
-        "boards": [],
-        "subsystem": "nfc",
-        "driver": "ws1850s",
-        "port": "grove_a",
-        "params": {"addr": 0x28, "use_spi": False},
-    },
-    "grove_nfc_pn532": {
-        "id": "grove_nfc_pn532",
-        "name": "Grove PN532 NFC Module",
-        "boards": [],
-        "subsystem": "nfc",
-        "driver": "pn532",
-        "port": "grove_a",
-        "params": {"addr": 0x24, "use_spi": False},
-    },
-    "grove_gnss_uart": {
-        "id": "grove_gnss_uart",
-        "name": "Grove GPS/GNSS Unit (NMEA/UBX)",
-        "boards": [],
-        "subsystem": "gnss",
-        "driver": "uart_gnss",
-        "port": "grove_a",
-        "params": {"uart": 1, "baud": 9600},
-    },
-    "m5stack_lan_w5500": {
-        "id": "m5stack_lan_w5500",
-        "name": "M5Stack LAN Base/Module (W5500 SPI Ethernet)",
-        "boards": [],
-        "subsystem": "eth",
-        "driver": "w5500",
-        "port": "mbus",
-        "params": {"spi_host": 1, "cs": 5, "irq": 35, "rst": 33, "dhcp": True},
-    },
-    "esp32_rmii_lan8720": {
-        "id": "esp32_rmii_lan8720",
-        "name": "Classic ESP32 Internal EMAC + LAN8720 RMII PHY",
-        "boards": ["generic_esp32", "m5stack_core_basic", "m5stack_core2", "m5stack_fire"],
-        "subsystem": "eth",
-        "driver": "lan8720",
-        "port": "rmii",
-        "params": {"mdc": 23, "mdio": 18, "phy_addr": 1, "rst": -1, "dhcp": True},
-    },
-    "grove_can_twai": {
-        "id": "grove_can_twai",
-        "name": "M5Stack CAN Unit (Native TWAI Transceiver)",
-        "boards": [],
-        "subsystem": "can",
-        "driver": "twai",
-        "port": "grove_b",
-        "params": {"tx": 26, "rx": 36, "bitrate": 500000, "listen_only": False},
-    },
-    "ext_mcp2515_can": {
-        "id": "ext_mcp2515_can",
-        "name": "External SPI MCP2515 / MCP2518FD CAN Controller",
-        "boards": [],
-        "subsystem": "can",
-        "driver": "mcp2515",
-        "port": "spi_ext",
-        "params": {"spi_host": 1, "cs": 10, "irq": 11, "bitrate": 500000},
-    },
-    "grove_rs485_unit": {
-        "id": "grove_rs485_unit",
-        "name": "M5Stack RS485 Unit (Hardware DE/RE Half-Duplex)",
-        "boards": [],
-        "subsystem": "rs485",
-        "driver": "uart_rs485",
-        "port": "grove_c",
-        "params": {"uart": 1, "tx": 17, "rx": 16, "de": 21, "baudrate": 9600, "parity": 0, "stop_bits": 1},
-    },
+# Format: id|name|boards|subsystem|driver|port|params(k=v,...)|region
+_OV_SPEC = (
+    "cardputer_adv_cap_lora1262|Cardputer ADV Cap LoRa-1262|m5stack_cardputer_adv|rf|sx1262|ext_cap|"
+    "spi_host=2,cs=5,rst=3,busy=6,irq=4,rf_sw_port=0,rf_sw_addr=67,rf_sw_pin=0,dio2_sw=F,dio3_tcxo=T|EU868\n"
+    "grove_nfc_ws1850s|M5Stack RFID2 Unit (WS1850S)||nfc|ws1850s|grove_a|addr=40,use_spi=F|\n"
+    "grove_nfc_pn532|Grove PN532 NFC Module||nfc|pn532|grove_a|addr=36,use_spi=F|\n"
+    "grove_gnss_uart|Grove GPS/GNSS Unit (NMEA/UBX)||gnss|uart_gnss|grove_a|uart=1,baud=9600|\n"
+    "m5stack_lan_w5500|M5Stack LAN Base/Module (W5500 SPI Ethernet)||eth|w5500|mbus|spi_host=1,cs=5,irq=35,rst=33,dhcp=T|\n"
+    "esp32_rmii_lan8720|Classic ESP32 Internal EMAC + LAN8720 RMII PHY|"
+    "generic_esp32,m5stack_core_basic,m5stack_core2,m5stack_fire|eth|lan8720|rmii|mdc=23,mdio=18,phy_addr=1,rst=-1,dhcp=T|\n"
+    "grove_can_twai|M5Stack CAN Unit (Native TWAI Transceiver)||can|twai|grove_b|tx=26,rx=36,bitrate=500000,listen_only=F|\n"
+    "ext_mcp2515_can|External SPI MCP2515 / MCP2518FD CAN Controller||can|mcp2515|spi_ext|spi_host=1,cs=10,irq=11,bitrate=500000|\n"
+    "grove_rs485_unit|M5Stack RS485 Unit (Hardware DE/RE Half-Duplex)||rs485|uart_rs485|grove_c|"
+    "uart=1,tx=17,rx=16,de=21,baudrate=9600,parity=0,stop_bits=1|"
+)
+
+BUILTIN_OVERLAYS = {}
+for _ln in _OV_SPEC.split("\n"):
+    _oid, _nm, _bds, _sub, _drv, _prt, _ps, _reg = _ln.split("|")
+    _pd = {}
+    for _kv in _ps.split(","):
+        _k, _v = _kv.split("=")
+        _pd[_k] = True if _v == "T" else (False if _v == "F" else int(_v))
+    _doc = {
+        "id": _oid,
+        "name": _nm,
+        "boards": _bds.split(",") if _bds else [],
+        "subsystem": _sub,
+        "driver": _drv,
+        "port": _prt,
+        "params": _pd,
+    }
+    if _reg:
+        _doc["region"] = _reg
+    BUILTIN_OVERLAYS[_oid] = _doc
+
+_ATTACH_SPECS = {
+    "rf": "spi_host=0 cs=-1 rst=-1 busy=-1 irq=-1 rf_sw_port=-1 rf_sw_addr=0 rf_sw_pin=0 dio2_sw=T dio3_tcxo=T",
+    "nfc": "bus_port=0 addr=40 use_spi=F cs=-1",
+    "eth": "spi_host=1 cs=-1 irq=-1 rst=-1 mdc=23 mdio=18 phy_addr=1 dhcp=T",
+    "can": "tx=-1 rx=-1 bitrate=500000 listen_only=F spi_host=-1 cs=-1 irq=-1",
+    "rs485": "uart=1 tx=-1 rx=-1 de=-1 baudrate=9600 parity=0 stop_bits=1 turnaround=0",
 }
 
 
-def _overlays_root(base_dir=None):
-    return base_dir if base_dir is not None else OVERLAYS_DIR
+def _extract_kw(p, spec, port):
+    kw = {"port": port}
+    for tok in spec.split():
+        k, d = tok.split("=")
+        if d in ("T", "F"):
+            kw[k] = bool(p.get(k, d == "T"))
+        else:
+            kw[k] = int(p.get(k, int(d)))
+    return kw
 
 
 def load_overlays(base_dir=None):
@@ -121,17 +76,16 @@ def load_overlays(base_dir=None):
     out = {}
     for k, v in BUILTIN_OVERLAYS.items():
         out[k] = dict(v)
-    root = _overlays_root(base_dir)
+    root = OVERLAYS_DIR if base_dir is None else base_dir
     try:
         names = os.listdir(root)
     except OSError:
-        names = []
+        names = ()
     for name in sorted(names):
         if not name.endswith(".json"):
             continue
-        path = root + "/" + name
         try:
-            with open(path, "r") as f:
+            with open(root + "/" + name, "r") as f:
                 doc = json.load(f)
             if isinstance(doc, dict) and doc.get("id"):
                 out[str(doc["id"])] = doc
@@ -149,7 +103,7 @@ def validate_overlay(doc, board_id=None):
         raise ValueError("unsupported overlay subsystem: " + sub)
     if not doc.get("driver"):
         raise ValueError("overlay missing driver")
-    boards = doc.get("boards") or []
+    boards = doc.get("boards") or ()
     bid = board_id
     if bid is None:
         try:
@@ -169,83 +123,26 @@ def apply_overlay(overlay_id, base_dir=None, persist=False):
     doc = catalog[overlay_id]
     validate_overlay(doc)
 
-    sub = doc["subsystem"]
-    drv = str(doc["driver"])
-    port = doc.get("port")
-    p = doc.get("params") or {}
+    sub, drv, port, p = doc["subsystem"], str(doc["driver"]), doc.get("port"), doc.get("params") or {}
 
-    if sub == "rf":
-        if doc.get("region") and hasattr(hal.rf, "set_region"):
-            hal.rf.set_region(str(doc["region"]))
-        hal.rf.attach(
-            drv,
-            port=port,
-            spi_host=int(p.get("spi_host", 0)),
-            cs=int(p.get("cs", -1)),
-            rst=int(p.get("rst", -1)),
-            busy=int(p.get("busy", -1)),
-            irq=int(p.get("irq", -1)),
-            rf_sw_port=int(p.get("rf_sw_port", -1)),
-            rf_sw_addr=int(p.get("rf_sw_addr", 0)),
-            rf_sw_pin=int(p.get("rf_sw_pin", 0)),
-            dio2_sw=bool(p.get("dio2_sw", True)),
-            dio3_tcxo=bool(p.get("dio3_tcxo", True)),
-        )
-    elif sub == "nfc":
-        hal.nfc.attach(
-            drv,
-            port=port,
-            bus_port=int(p.get("bus_port", 0)),
-            addr=int(p.get("addr", 0x28)),
-            use_spi=bool(p.get("use_spi", False)),
-            cs=int(p.get("cs", -1)),
-        )
-    elif sub == "ir":
+    if sub == "ir":
         hal.ir.open(int(p.get("tx_gpio", -1)), int(p.get("rx_gpio", -1)), int(p.get("carrier_hz", 38000)))
     elif sub == "gnss":
-        hal.gnss.open(
-            int(p.get("uart", 1)),
-            int(p.get("rx_gpio", -1)),
-            int(p.get("tx_gpio", -1)),
-            int(p.get("baud", 9600)),
-        )
-    elif sub == "eth":
-        hal.net.attach_eth(
-            drv,
-            port=port,
-            spi_host=int(p.get("spi_host", 1)),
-            cs=int(p.get("cs", -1)),
-            irq=int(p.get("irq", -1)),
-            rst=int(p.get("rst", -1)),
-            mdc=int(p.get("mdc", 23)),
-            mdio=int(p.get("mdio", 18)),
-            phy_addr=int(p.get("phy_addr", 1)),
-            dhcp=bool(p.get("dhcp", True)),
-        )
-    elif sub == "can":
-        hal.can.attach(
-            drv,
-            port=port,
-            tx=int(p.get("tx", -1)),
-            rx=int(p.get("rx", -1)),
-            bitrate=int(p.get("bitrate", 500000)),
-            listen_only=bool(p.get("listen_only", False)),
-            spi_host=int(p.get("spi_host", -1)),
-            cs=int(p.get("cs", -1)),
-            irq=int(p.get("irq", -1)),
-        )
-    elif sub == "rs485":
-        hal.rs485.attach(
-            port=port,
-            uart=int(p.get("uart", 1)),
-            tx=int(p.get("tx", -1)),
-            rx=int(p.get("rx", -1)),
-            de=int(p.get("de", -1)),
-            baudrate=int(p.get("baudrate", 9600)),
-            parity=int(p.get("parity", 0)),
-            stop_bits=int(p.get("stop_bits", 1)),
-            turnaround=int(p.get("turnaround", 0)),
-        )
+        hal.gnss.open(int(p.get("uart", 1)), int(p.get("rx_gpio", -1)), int(p.get("tx_gpio", -1)), int(p.get("baud", 9600)))
+    else:
+        kw = _extract_kw(p, _ATTACH_SPECS[sub], port)
+        if sub == "rf":
+            if doc.get("region") and hasattr(hal.rf, "set_region"):
+                hal.rf.set_region(str(doc["region"]))
+            hal.rf.attach(drv, **kw)
+        elif sub == "nfc":
+            hal.nfc.attach(drv, **kw)
+        elif sub == "eth":
+            hal.net.attach_eth(drv, **kw)
+        elif sub == "can":
+            hal.can.attach(drv, **kw)
+        elif sub == "rs485":
+            hal.rs485.attach(**kw)
 
     if persist:
         enabled = list(cfg.get("overlays", []) or [])
@@ -258,20 +155,23 @@ def apply_overlay(overlay_id, base_dir=None, persist=False):
 
 def remove_overlay(overlay_id):
     """Remove an overlay from persistent NVS config and detach its app-level C HAL handle."""
-    enabled = [x for x in (cfg.get("overlays", []) or []) if x != overlay_id]
+    enabled = []
+    for x in cfg.get("overlays", []) or ():
+        if x != overlay_id:
+            enabled.append(x)
     cfg.set("overlays", enabled)
     cfg.save()
-    if hasattr(hal, "wireless_reset_app_handles"):
-        hal.wireless_reset_app_handles()
-    if hasattr(hal, "wired_reset_app_handles"):
-        hal.wired_reset_app_handles()
+    for fn_name in ("wireless_reset_app_handles", "wired_reset_app_handles"):
+        fn = getattr(hal, fn_name, None)
+        if fn:
+            fn()
     return True
 
 
 def apply_saved_overlays(base_dir=None):
     """Best-effort boot loader for user-enabled NVS overlays."""
     applied = []
-    for oid in cfg.get("overlays", []) or []:
+    for oid in cfg.get("overlays", []) or ():
         try:
             apply_overlay(str(oid), base_dir=base_dir, persist=False)
             applied.append(str(oid))

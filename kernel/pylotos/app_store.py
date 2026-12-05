@@ -4,15 +4,9 @@ Designed for 100% MicroPython + LittleFS compatibility (zero `os.path` / `os.mak
 bounded `2 KiB` streaming chunks, and configurable root path for host unit tests).
 """
 
-try:
-    import json
-except ImportError:
-    import ujson as json  # type: ignore
-
-import binascii
-import hashlib
 import os
-import time
+
+from pylotos._compat import binascii, hashlib, json, sha256_hex, ticks_ms
 
 _APPS_ROOT = "/apps"
 _BAK_DIR = ".bak"
@@ -21,8 +15,6 @@ _TMP_UPLOAD = ".tmp_upload"
 _TMP_CFG = ".tmp_cfg"
 _STAT_DIR_BIT = 0x4000
 _CHUNK_COPY = 2048
-
-_ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
 
 
 def get_root():
@@ -33,8 +25,7 @@ def get_root():
 def set_root(path):
     """Override `/apps` root directory (primarily for host unit tests)."""
     global _APPS_ROOT
-    clean = str(path or "/apps").replace("\\", "/").rstrip("/")
-    _APPS_ROOT = clean or "/"
+    _APPS_ROOT = str(path or "/apps").replace("\\", "/").rstrip("/") or "/"
 
 
 def _join(base, *parts):
@@ -42,10 +33,7 @@ def _join(base, *parts):
     for part in parts:
         p = str(part or "").strip("/\\")
         if p:
-            if out == "/":
-                out = "/" + p
-            else:
-                out = out + "/" + p
+            out = ("/" + p) if out == "/" else (out + "/" + p)
     return out
 
 
@@ -67,23 +55,21 @@ def _is_dir(path):
 
 def _file_size(path):
     st = _stat(path)
-    if st is None or (st[0] & _STAT_DIR_BIT) != 0:
-        return 0
-    return int(st[6])
+    return 0 if (st is None or (st[0] & _STAT_DIR_BIT) != 0) else int(st[6])
 
 
 def _ensure_dir(path):
     if not path or _is_dir(path):
         return
-    # Build segments iteratively so MicroPython without os.makedirs works reliably
     norm = str(path).replace("\\", "/")
     prefix = "/" if norm.startswith("/") else ""
-    segs = [s for s in norm.split("/") if s]
+    segs = []
+    for s in norm.split("/"):
+        if s:
+            segs.append(s)
     cur = prefix
-    # Handle Windows drive prefix ("C:") in host tests
     if not prefix and segs and len(segs[0]) == 2 and segs[0][1] == ":":
-        cur = segs[0]
-        segs = segs[1:]
+        cur, segs = segs[0], segs[1:]
     for seg in segs:
         cur = (cur + "/" + seg) if cur and cur != "/" else (prefix + seg)
         if not _is_dir(cur):
@@ -101,16 +87,14 @@ def _atomic_replace(src_tmp, dst_path):
 
 
 def _copy_file(src_path, dst_path):
-    parent = dst_path.rsplit("/", 1)[0]
-    _ensure_dir(parent)
+    _ensure_dir(dst_path.rsplit("/", 1)[0])
     tmp_path = dst_path + ".tmp"
-    with open(src_path, "rb") as fin:
-        with open(tmp_path, "wb") as fout:
-            while True:
-                buf = fin.read(_CHUNK_COPY)
-                if not buf:
-                    break
-                fout.write(buf)
+    with open(src_path, "rb") as fin, open(tmp_path, "wb") as fout:
+        while True:
+            buf = fin.read(_CHUNK_COPY)
+            if not buf:
+                break
+            fout.write(buf)
     _atomic_replace(tmp_path, dst_path)
 
 
@@ -126,13 +110,10 @@ def _remove_tree(path):
 
 
 def _is_valid_segment(seg):
-    if not seg or seg in (".", "..") or seg.startswith("."):
-        return False
-    if len(seg) > 64:
+    if not seg or seg in (".", "..") or seg.startswith(".") or len(seg) > 64:
         return False
     for ch in seg:
-        o = ord(ch)
-        if o < 32 or ch in ("/", "\\", ":", "*", "?", '"', "<", ">", "|"):
+        if ord(ch) < 32 or ch in '/\\:*?"<>|':
             return False
     return True
 
@@ -146,7 +127,10 @@ def resolve_apps_path(rel_path):
         raise ValueError("Invalid app path")
     if ":" in raw:
         raise ValueError("Invalid character in app path")
-    segs = [s for s in raw.split("/") if s != ""]
+    segs = []
+    for s in raw.split("/"):
+        if s:
+            segs.append(s)
     if not segs or len(segs) > 2:
         raise ValueError("App path must be <file> or <pkg>/<file>")
     for seg in segs:
@@ -154,11 +138,6 @@ def resolve_apps_path(rel_path):
             raise ValueError("Forbidden path segment: " + seg)
     clean_rel = "/".join(segs)
     return (clean_rel, _join(_APPS_ROOT, clean_rel))
-
-
-def _is_app_name_char(ch):
-    o = ord(ch)
-    return (48 <= o <= 57) or (65 <= o <= 90) or (97 <= o <= 122) or ch in ("_", "-")
 
 
 def normalize_app_name(name):
@@ -176,7 +155,8 @@ def normalize_app_name(name):
     if not s or "/" in s or "\\" in s or not _is_valid_segment(s):
         raise ValueError("Invalid app name")
     for ch in s:
-        if not _is_app_name_char(ch):
+        o = ord(ch)
+        if not ((48 <= o <= 57) or (65 <= o <= 90) or (97 <= o <= 122) or ch in "_-"):
             raise ValueError("App name may only contain [A-Za-z0-9_-]")
     if len(s) > 48:
         raise ValueError("App name too long (max 48 chars)")
@@ -197,10 +177,7 @@ def app_entry_info(name):
 def app_config_info(name):
     """Return `(cfg_rel, cfg_abs)` alongside single-file app or inside package dir."""
     app_name, _entry_rel, _entry_abs, is_pkg = app_entry_info(name)
-    if is_pkg:
-        rel = app_name + "/config.json"
-    else:
-        rel = app_name + ".json"
+    rel = (app_name + "/config.json") if is_pkg else (app_name + ".json")
     return (rel, _join(_APPS_ROOT, rel))
 
 
@@ -209,16 +186,13 @@ def app_name_from_path(rel_or_abs):
     s = str(rel_or_abs or "").strip().replace("\\", "/")
     root_prefix = _APPS_ROOT.replace("\\", "/").rstrip("/") + "/"
     if s.startswith(root_prefix):
-        s = s[len(root_prefix):]
+        s = s[len(root_prefix) :]
     elif s.startswith("/apps/"):
         s = s[6:]
     elif "/" in s:
         s = s.rsplit("/", 1)[-1]
     s = s.lstrip("/")
-    if "/" in s:
-        pkg = s.split("/", 1)[0]
-        return normalize_app_name(pkg)
-    return normalize_app_name(s)
+    return normalize_app_name(s.split("/", 1)[0] if "/" in s else s)
 
 
 def deep_merge(base, patch):
@@ -227,12 +201,7 @@ def deep_merge(base, patch):
     if not isinstance(patch, dict):
         return out
     for k, v in patch.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = deep_merge(out[k], v)
-        elif isinstance(v, dict):
-            out[k] = deep_merge({}, v)
-        else:
-            out[k] = v
+        out[k] = deep_merge(out.get(k) if isinstance(out.get(k), dict) else {}, v) if isinstance(v, dict) else v
     return out
 
 
@@ -253,10 +222,8 @@ class AtomicFileWriter:
         self.abort()
         clean_rel, dst_path = resolve_apps_path(rel_path)
         _ensure_dir(_APPS_ROOT)
-        parent = dst_path.rsplit("/", 1)[0]
-        _ensure_dir(parent)
-        self._clean_rel = clean_rel
-        self._dst_path = dst_path
+        _ensure_dir(dst_path.rsplit("/", 1)[0])
+        self._clean_rel, self._dst_path = clean_rel, dst_path
         self._tmp_path = _join(_APPS_ROOT, _TMP_UPLOAD)
         self._expected_sha = str(expected_sha256 or "").strip().lower()
         self._make_backup = bool(make_backup)
@@ -273,48 +240,30 @@ class AtomicFileWriter:
             return 0
         next_size = self._size + len(chunk)
         if self._quota_kb > 0:
-            delta = max(0, next_size - self._existing_size)
-            check_quota(delta, quota_kb=self._quota_kb)
+            check_quota(max(0, next_size - self._existing_size), quota_kb=self._quota_kb)
         self._fp.write(chunk)
         self._hash.update(chunk)
         self._size = next_size
-        return self._size
+        return next_size
 
     def finish(self):
         if self._fp is None:
             raise OSError("No active app upload")
-        fp = self._fp
-        self._fp = None
+        fp, self._fp = self._fp, None
         try:
             fp.close()
         except Exception:
             pass
-
         digest = binascii.hexlify(self._hash.digest()).decode("utf-8").lower()
         if self._expected_sha and digest != self._expected_sha:
-            self._remove_tmp()
+            self.abort()
             raise ValueError("SHA-256 mismatch on uploaded file")
-
         backed_up = False
         if self._make_backup and self._clean_rel.endswith(".py") and _exists(self._dst_path):
-            bak_path = _join(_APPS_ROOT, _BAK_DIR, self._clean_rel)
-            _copy_file(self._dst_path, bak_path)
+            _copy_file(self._dst_path, _join(_APPS_ROOT, _BAK_DIR, self._clean_rel))
             backed_up = True
-
         _atomic_replace(self._tmp_path, self._dst_path)
-        return {
-            "path": self._clean_rel,
-            "size": self._size,
-            "sha256": digest,
-            "backed_up": backed_up,
-        }
-
-    def _remove_tmp(self):
-        if self._tmp_path and _exists(self._tmp_path):
-            try:
-                os.remove(self._tmp_path)
-            except Exception:
-                pass
+        return {"path": self._clean_rel, "size": self._size, "sha256": digest, "backed_up": backed_up}
 
     def abort(self):
         if self._fp is not None:
@@ -323,14 +272,17 @@ class AtomicFileWriter:
             except Exception:
                 pass
             self._fp = None
-        self._remove_tmp()
+        if self._tmp_path and _exists(self._tmp_path):
+            try:
+                os.remove(self._tmp_path)
+            except Exception:
+                pass
 
 
 def has_backup(name):
     """Return True if a `.bak` backup exists for app `name`."""
     try:
-        _app_name, entry_rel, _entry_abs, _is_pkg = app_entry_info(name)
-        return _exists(_join(_APPS_ROOT, _BAK_DIR, entry_rel))
+        return _exists(_join(_APPS_ROOT, _BAK_DIR, app_entry_info(name)[1]))
     except Exception:
         return False
 
@@ -345,19 +297,31 @@ def rollback_app(name):
     return {"ok": True, "app": app_name, "restored": entry_rel}
 
 
+def _read_json_dict(path, default):
+    if not _exists(path) or _is_dir(path):
+        return default
+    try:
+        with open(path, "r") as fp:
+            data = json.loads(fp.read())
+        return data if isinstance(data, dict) else default
+    except Exception:
+        return default
+
+
+def _write_json_atomic(path, data):
+    _ensure_dir(_APPS_ROOT)
+    _ensure_dir(path.rsplit("/", 1)[0])
+    tmp_path = _join(_APPS_ROOT, _TMP_CFG)
+    with open(tmp_path, "w") as fp:
+        fp.write(json.dumps(data))
+    _atomic_replace(tmp_path, path)
+
+
 def read_app_config(name):
     """Load JSON dict from `/apps/<name>.json` (or package `config.json`)."""
     try:
-        _rel, cfg_abs = app_config_info(name)
+        return _read_json_dict(app_config_info(name)[1], {})
     except ValueError:
-        return {}
-    if not _exists(cfg_abs) or _is_dir(cfg_abs):
-        return {}
-    try:
-        with open(cfg_abs, "r") as fp:
-            data = json.loads(fp.read())
-        return data if isinstance(data, dict) else {}
-    except Exception:
         return {}
 
 
@@ -365,14 +329,7 @@ def write_app_config(name, data):
     """Atomically write JSON dict `data` to `/apps/<name>.json`."""
     if not isinstance(data, dict):
         raise ValueError("App config must be a JSON object")
-    _rel, cfg_abs = app_config_info(name)
-    _ensure_dir(_APPS_ROOT)
-    _ensure_dir(cfg_abs.rsplit("/", 1)[0])
-    tmp_path = _join(_APPS_ROOT, _TMP_CFG)
-    payload = json.dumps(data)
-    with open(tmp_path, "w") as fp:
-        fp.write(payload)
-    _atomic_replace(tmp_path, cfg_abs)
+    _write_json_atomic(app_config_info(name)[1], data)
     return data
 
 
@@ -383,28 +340,14 @@ def update_app_config(name, patch, mode="merge"):
     m = str(mode or "merge").lower()
     if m not in ("merge", "replace"):
         raise ValueError("mode must be 'merge' or 'replace'")
-    if m == "replace":
-        merged = dict(patch)
-    else:
-        existing = read_app_config(name)
-        merged = deep_merge(existing, patch)
-    return write_app_config(name, merged)
+    return write_app_config(name, dict(patch) if m == "replace" else deep_merge(read_app_config(name), patch))
 
 
 def read_app_meta(name):
     """Read provenance metadata (`repo`, `ref`, `commit`, etc.) for `name`."""
     try:
-        app_name = normalize_app_name(name)
+        return _read_json_dict(_join(_APPS_ROOT, _META_DIR, normalize_app_name(name) + ".json"), None)
     except ValueError:
-        return None
-    mpath = _join(_APPS_ROOT, _META_DIR, app_name + ".json")
-    if not _exists(mpath):
-        return None
-    try:
-        with open(mpath, "r") as fp:
-            data = json.loads(fp.read())
-        return data if isinstance(data, dict) else None
-    except Exception:
         return None
 
 
@@ -413,14 +356,9 @@ def write_app_meta(name, meta):
     if not isinstance(meta, dict):
         return None
     app_name = normalize_app_name(name)
-    _ensure_dir(_join(_APPS_ROOT, _META_DIR))
     clean = dict(meta)
-    clean["updated_ms"] = int(_ticks_ms())
-    mpath = _join(_APPS_ROOT, _META_DIR, app_name + ".json")
-    tmp_path = _join(_APPS_ROOT, _TMP_CFG)
-    with open(tmp_path, "w") as fp:
-        fp.write(json.dumps(clean))
-    _atomic_replace(tmp_path, mpath)
+    clean["updated_ms"] = int(ticks_ms())
+    _write_json_atomic(_join(_APPS_ROOT, _META_DIR, app_name + ".json"), clean)
     return clean
 
 
@@ -429,8 +367,7 @@ def read_file_bytes(rel_path):
     clean_rel, abs_path = resolve_apps_path(rel_path)
     if not _exists(abs_path) or _is_dir(abs_path):
         raise OSError("File not found: " + clean_rel)
-    h = hashlib.sha256()
-    out = bytearray()
+    h, out = hashlib.sha256(), bytearray()
     with open(abs_path, "rb") as fp:
         while True:
             chunk = fp.read(_CHUNK_COPY)
@@ -438,142 +375,101 @@ def read_file_bytes(rel_path):
                 break
             h.update(chunk)
             out.extend(chunk)
-    digest = binascii.hexlify(h.digest()).decode("utf-8").lower()
-    return (clean_rel, bytes(out), digest)
+    return (clean_rel, bytes(out), binascii.hexlify(h.digest()).decode("utf-8").lower())
 
 
 def delete_app(name, include_config=False):
     """Delete an app (single `.py` or package dir), its `.bak`/`.meta`, and optionally `.json`."""
     app_name = normalize_app_name(name)
-    pkg_dir = _join(_APPS_ROOT, app_name)
-    py_file = _join(_APPS_ROOT, app_name + ".py")
+    pkg_dir, py_file = _join(_APPS_ROOT, app_name), _join(_APPS_ROOT, app_name + ".py")
     existed = False
-
     if _is_dir(pkg_dir):
         _remove_tree(pkg_dir)
         existed = True
     elif _exists(py_file):
         os.remove(py_file)
         existed = True
-
     if include_config:
         cfg_file = _join(_APPS_ROOT, app_name + ".json")
         if _exists(cfg_file):
             os.remove(cfg_file)
             existed = True
-
-    for extra in (
-        _join(_APPS_ROOT, _BAK_DIR, app_name + ".py"),
-        _join(_APPS_ROOT, _BAK_DIR, app_name),
-        _join(_APPS_ROOT, _META_DIR, app_name + ".json"),
-    ):
+    for extra in (_join(_APPS_ROOT, _BAK_DIR, app_name + ".py"), _join(_APPS_ROOT, _BAK_DIR, app_name), _join(_APPS_ROOT, _META_DIR, app_name + ".json")):
         if _exists(extra):
             try:
                 _remove_tree(extra)
             except Exception:
                 pass
-
     return existed
 
 
 def vfs_stats():
     """Return LittleFS capacity telemetry `{total_kb, free_kb, used_kb}`."""
-    if not hasattr(os, "statvfs"):
-        return {"total_kb": 0, "free_kb": 0, "used_kb": 0}
-    target = _APPS_ROOT if _exists(_APPS_ROOT) else "/"
-    try:
+    if hasattr(os, "statvfs"):
+        target = _APPS_ROOT if _exists(_APPS_ROOT) else "/"
         try:
-            st = os.statvfs(target)
-        except OSError:
-            if target == "/":
-                raise
-            st = os.statvfs("/")
-        bsize = int(st[0])
-        total_kb = (bsize * int(st[2])) // 1024
-        free_kb = (bsize * int(st[3])) // 1024
-        used_kb = max(0, total_kb - free_kb)
-        return {"total_kb": total_kb, "free_kb": free_kb, "used_kb": used_kb}
-    except Exception:
-        return {"total_kb": 0, "free_kb": 0, "used_kb": 0}
+            try:
+                st = os.statvfs(target)
+            except OSError:
+                if target == "/":
+                    raise
+                st = os.statvfs("/")
+            bsize = int(st[0])
+            total_kb, free_kb = (bsize * int(st[2])) // 1024, (bsize * int(st[3])) // 1024
+            return {"total_kb": total_kb, "free_kb": free_kb, "used_kb": max(0, total_kb - free_kb)}
+        except Exception:
+            pass
+    return {"total_kb": 0, "free_kb": 0, "used_kb": 0}
 
 
 def list_apps(active_app=None, boot_app="", boot_mode="launcher"):
     """Return complete `/apps` inventory with config/backup/provenance flags and storage stats."""
-    apps = []
+    apps, entries, seen = [], (), set()
     if _is_dir(_APPS_ROOT):
         try:
             entries = sorted(os.listdir(_APPS_ROOT))
         except Exception:
-            entries = []
-    else:
-        entries = []
-
-    seen = set()
+            pass
     auto_target = boot_app if boot_mode == "app" else ""
 
     for item in entries:
         if item.startswith("."):
             continue
         full = _join(_APPS_ROOT, item)
-        if _is_dir(full):
-            main_py = _join(full, "main.py")
-            if not _exists(main_py):
+        is_pkg = _is_dir(full)
+        if is_pkg:
+            entry_abs = _join(full, "main.py")
+            if not _exists(entry_abs):
                 continue
-            try:
-                app_name = normalize_app_name(item)
-            except ValueError:
-                continue
-            if app_name in seen:
-                continue
-            seen.add(app_name)
-            pkg_files = sorted(f for f in os.listdir(full) if not f.startswith("."))
-            cfg_rel = app_name + "/config.json"
-            cfg_abs = _join(full, "config.json")
-            has_cfg = _exists(cfg_abs)
-            apps.append({
-                "name": app_name,
-                "entry": app_name + "/main.py",
-                "is_package": True,
-                "size": _file_size(main_py),
-                "config_path": cfg_rel,
-                "has_config": has_cfg,
-                "config_size": _file_size(cfg_abs) if has_cfg else 0,
-                "has_backup": _exists(_join(_APPS_ROOT, _BAK_DIR, app_name, "main.py")),
-                "running": active_app == app_name,
-                "autostart": auto_target == app_name,
-                "meta": read_app_meta(app_name),
-                "files": pkg_files,
-            })
         elif item.endswith(".py"):
-            try:
-                app_name = normalize_app_name(item)
-            except ValueError:
-                continue
-            if app_name in seen:
-                continue
-            seen.add(app_name)
-            cfg_rel = app_name + ".json"
-            cfg_abs = _join(_APPS_ROOT, cfg_rel)
-            has_cfg = _exists(cfg_abs)
-            apps.append({
-                "name": app_name,
-                "entry": item,
-                "is_package": False,
-                "size": _file_size(full),
-                "config_path": cfg_rel,
-                "has_config": has_cfg,
-                "config_size": _file_size(cfg_abs) if has_cfg else 0,
-                "has_backup": _exists(_join(_APPS_ROOT, _BAK_DIR, item)),
-                "running": active_app == app_name,
-                "autostart": auto_target == app_name,
-                "meta": read_app_meta(app_name),
-                "files": [item],
-            })
-
-    return {
-        "apps": apps,
-        "storage": vfs_stats(),
-    }
+            entry_abs = full
+        else:
+            continue
+        try:
+            app_name = normalize_app_name(item)
+        except ValueError:
+            continue
+        if app_name in seen:
+            continue
+        seen.add(app_name)
+        if is_pkg:
+            pkg_files = []
+            for f in sorted(os.listdir(full)):
+                if not f.startswith("."):
+                    pkg_files.append(f)
+            entry_rel, cfg_rel, cfg_abs = app_name + "/main.py", app_name + "/config.json", _join(full, "config.json")
+            bak_path = _join(_APPS_ROOT, _BAK_DIR, app_name, "main.py")
+        else:
+            pkg_files, entry_rel, cfg_rel = [item], item, app_name + ".json"
+            cfg_abs, bak_path = _join(_APPS_ROOT, cfg_rel), _join(_APPS_ROOT, _BAK_DIR, item)
+        has_cfg = _exists(cfg_abs)
+        apps.append({
+            "name": app_name, "entry": entry_rel, "is_package": is_pkg, "size": _file_size(entry_abs),
+            "config_path": cfg_rel, "has_config": has_cfg, "config_size": _file_size(cfg_abs) if has_cfg else 0,
+            "has_backup": _exists(bak_path), "running": active_app == app_name, "autostart": auto_target == app_name,
+            "meta": read_app_meta(app_name), "files": pkg_files,
+        })
+    return {"apps": apps, "storage": vfs_stats()}
 
 
 class AppLogBuffer:
@@ -591,37 +487,30 @@ class AppLogBuffer:
         return self._seq
 
     def clear(self):
-        self._lines = []
-        self._bytes = 0
+        self._lines, self._bytes = [], 0
 
     def append(self, text, level="stdout"):
-        raw = str(text if text is not None else "")
-        norm = raw.replace("\r\n", "\n").replace("\r", "\n")
-        parts = norm.split("\n")
+        parts = str(text if text is not None else "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
         if len(parts) > 1 and parts[-1] == "":
             parts.pop()
         for line in parts:
             self._seq += 1
             if len(line) > 512:
                 line = line[:509] + "..."
-            entry = {"seq": self._seq, "level": level, "text": line}
-            cost = len(line) + 16
-            self._lines.append(entry)
-            self._bytes += cost
+            self._lines.append({"seq": self._seq, "level": level, "text": line})
+            self._bytes += len(line) + 16
             while (self._bytes > self.max_bytes or len(self._lines) > self.max_lines) and len(self._lines) > 1:
-                dropped = self._lines.pop(0)
-                self._bytes = max(0, self._bytes - (len(dropped["text"]) + 16))
+                self._bytes = max(0, self._bytes - (len(self._lines.pop(0)["text"]) + 16))
 
     def read_since(self, since_seq=0):
-        s = int(since_seq or 0)
-        lines = [item for item in self._lines if item["seq"] > s]
+        s, lines = int(since_seq or 0), []
+        for item in self._lines:
+            if item["seq"] > s:
+                lines.append(item)
         return {"seq": self._seq, "lines": lines}
 
 
 log_buf = AppLogBuffer()
-
-
-# --- `/apps` Storage Quota & App Store Catalog (`apps-index.json` / `.pylot-app`) ---
 
 
 def _dir_size_bytes(path):
@@ -631,11 +520,10 @@ def _dir_size_bytes(path):
         return _file_size(path)
     total = 0
     try:
-        names = os.listdir(path)
+        for name in os.listdir(path):
+            total += _dir_size_bytes(_join(path, name))
     except Exception:
         return 0
-    for name in names:
-        total += _dir_size_bytes(_join(path, name))
     return total
 
 
@@ -647,39 +535,34 @@ def apps_usage_bytes():
 def check_quota(extra_bytes=0, quota_kb=0):
     """Enforce optional `/apps` storage quota (`quota_kb > 0`), raising ValueError if exceeded."""
     qkb = int(quota_kb or 0)
-    if qkb <= 0:
-        return True
-    used = apps_usage_bytes()
-    limit = qkb * 1024
-    if (used + int(extra_bytes or 0)) > limit:
-        raise ValueError(
-            "App storage quota exceeded ({} + {} B > {} KiB)".format(used, int(extra_bytes or 0), qkb)
-        )
+    if qkb > 0:
+        used, extra = apps_usage_bytes(), int(extra_bytes or 0)
+        if (used + extra) > (qkb * 1024):
+            raise ValueError("App storage quota exceeded ({} + {} B > {} KiB)".format(used, extra, qkb))
     return True
 
 
-def _board_caps_set(board_caps=None):
-    if board_caps is not None:
-        return {str(c).strip().lower() for c in board_caps if str(c).strip()}
-    try:
-        import hal
-
-        binfo = hal.board_info() if hasattr(hal, "board_info") else {}
-        return {str(c).strip().lower() for c in (binfo.get("caps") or [])}
-    except Exception:
-        return set()
+def _norm_str_list(items):
+    out = []
+    for c in items or ():
+        s = str(c).strip().lower()
+        if s:
+            out.append(s)
+    return out
 
 
-def _board_chip(chip=None):
-    if chip is not None:
-        return str(chip).strip().lower()
-    try:
-        import hal
+def _board_caps_chip(board_caps=None, chip=None):
+    binfo = {}
+    if board_caps is None or chip is None:
+        try:
+            import hal
 
-        binfo = hal.board_info() if hasattr(hal, "board_info") else {}
-        return str(binfo.get("chip", "") or "").strip().lower()
-    except Exception:
-        return ""
+            binfo = hal.board_info() if hasattr(hal, "board_info") else {}
+        except Exception:
+            pass
+    caps = set(_norm_str_list(board_caps if board_caps is not None else binfo.get("caps")))
+    cur_chip = str((chip if chip is not None else binfo.get("chip", "")) or "").strip().lower()
+    return caps, cur_chip
 
 
 def verify_catalog_signature(index_doc):
@@ -691,28 +574,25 @@ def verify_catalog_signature(index_doc):
         return True
     payload = dict(index_doc)
     payload.pop("signature", None)
-    # Canonical deterministic JSON digest (sorted keys)
-    keys = sorted(payload.keys())
-    canon = "{" + ",".join(json.dumps(k) + ":" + json.dumps(payload[k]) for k in keys) + "}"
-    digest = binascii.hexlify(hashlib.sha256(canon.encode("utf-8")).digest()).decode("utf-8")
+    parts = []
+    for k in sorted(payload.keys()):
+        parts.append(json.dumps(k) + ":" + json.dumps(payload[k]))
+    digest = sha256_hex("{" + ",".join(parts) + "}")
     try:
         import sys_ota
 
-        if hasattr(sys_ota, "verify_ecdsa"):
-            return bool(sys_ota.verify_ecdsa(digest, sig))
+        return bool(sys_ota.verify_ecdsa(digest, sig)) if hasattr(sys_ota, "verify_ecdsa") else False
     except Exception:
         return False
-    return False
 
 
 def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False):
     """Filter an `apps-index.json` catalog against active board `HAL_CAP_*` capabilities & chip."""
     if not isinstance(index_doc, dict) or not isinstance(index_doc.get("apps"), list):
         raise ValueError("Invalid apps-index.json catalog schema")
-    caps = _board_caps_set(board_caps)
-    cur_chip = _board_chip(chip)
+    caps, cur_chip = _board_caps_chip(board_caps, chip)
     installed_map = {}
-    for it in list_apps().get("apps", []):
+    for it in list_apps().get("apps", ()):
         installed_map[it["name"]] = (it.get("meta") or {}).get("version", "")
 
     entries = []
@@ -723,35 +603,26 @@ def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False)
             aid = normalize_app_name(raw.get("id") or raw.get("name") or "")
         except ValueError:
             continue
-        req_caps = [str(c).strip().lower() for c in (raw.get("requires_caps") or []) if str(c).strip()]
-        missing = [c for c in req_caps if c not in caps]
-        chips = [str(c).strip().lower() for c in (raw.get("chips") or []) if str(c).strip()]
-        chip_ok = (not chips) or (not cur_chip) or (cur_chip in chips)
-        compat = (not missing) and chip_ok
+        req_caps, chips, missing = _norm_str_list(raw.get("requires_caps")), _norm_str_list(raw.get("chips")), []
+        for c in req_caps:
+            if c not in caps:
+                missing.append(c)
+        compat = (not missing) and ((not chips) or (not cur_chip) or (cur_chip in chips))
         if only_compatible and not compat:
             continue
-        inst_ver = installed_map.get(aid, "")
-        cat_ver = str(raw.get("version", "0.1.0") or "0.1.0")
-        entries.append(
-            {
-                "id": aid,
-                "name": str(raw.get("name", aid) or aid),
-                "version": cat_ver,
-                "type": str(raw.get("type", "app") or "app").lower(),
-                "description": str(raw.get("description", "") or ""),
-                "author": str(raw.get("author", "") or ""),
-                "requires_caps": req_caps,
-                "missing_caps": missing,
-                "chips": chips,
-                "compatible": compat,
-                "installed": aid in installed_map,
-                "installed_version": inst_ver,
-                "update_available": (aid in installed_map) and bool(inst_ver) and (inst_ver != cat_ver),
-                "bundle_url": str(raw.get("bundle_url", "") or ""),
-                "bundle_sha256": str(raw.get("bundle_sha256", "") or "").lower(),
-                "bundle_sig": str(raw.get("bundle_sig", "") or "").lower(),
-            }
-        )
+        inst_ver, cat_ver = installed_map.get(aid, ""), str(raw.get("version", "0.1.0") or "0.1.0")
+        entries.append({
+            "id": aid, "name": str(raw.get("name", aid) or aid), "version": cat_ver,
+            "type": str(raw.get("type", "app") or "app").lower(),
+            "description": str(raw.get("description", "") or ""),
+            "author": str(raw.get("author", "") or ""),
+            "requires_caps": req_caps, "missing_caps": missing, "chips": chips, "compatible": compat,
+            "installed": aid in installed_map, "installed_version": inst_ver,
+            "update_available": (aid in installed_map) and bool(inst_ver) and (inst_ver != cat_ver),
+            "bundle_url": str(raw.get("bundle_url", "") or ""),
+            "bundle_sha256": str(raw.get("bundle_sha256") or raw.get("sha256") or "").lower(),
+            "bundle_sig": str(raw.get("bundle_sig", "") or "").lower(),
+        })
     return {
         "schema_version": int(index_doc.get("schema_version", 1) or 1),
         "catalog_name": str(index_doc.get("name", "PylotOS App Store") or "PylotOS App Store"),
@@ -761,11 +632,8 @@ def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False)
 
 def install_pylot_app_bundle(raw_bytes, board_caps=None, expected_sha256=None, quota_kb=0):
     """Validate and atomically install a `.pylot-app` (`pylot-app-v1`) JSON bundle into `/apps/<id>/`."""
-    if isinstance(raw_bytes, str):
-        raw = raw_bytes.encode("utf-8")
-    else:
-        raw = bytes(raw_bytes)
-    bundle_sha = binascii.hexlify(hashlib.sha256(raw).digest()).decode("utf-8").lower()
+    raw = raw_bytes.encode("utf-8") if isinstance(raw_bytes, str) else bytes(raw_bytes)
+    bundle_sha = sha256_hex(raw)
     exp = str(expected_sha256 or "").strip().lower()
     if exp and bundle_sha != exp:
         raise ValueError("Bundle SHA-256 mismatch")
@@ -778,9 +646,11 @@ def install_pylot_app_bundle(raw_bytes, board_caps=None, expected_sha256=None, q
         raise ValueError("Unsupported bundle format (expected 'pylot-app-v1')")
 
     app_id = normalize_app_name(doc.get("id") or "")
-    caps = _board_caps_set(board_caps)
-    req_caps = [str(c).strip().lower() for c in (doc.get("requires_caps") or []) if str(c).strip()]
-    missing = [c for c in req_caps if c not in caps]
+    caps, _ = _board_caps_chip(board_caps, "")
+    req_caps, missing = _norm_str_list(doc.get("requires_caps")), []
+    for c in req_caps:
+        if c not in caps:
+            missing.append(c)
     if missing:
         raise ValueError("Board missing required capabilities: " + ", ".join(missing))
 
@@ -788,68 +658,51 @@ def install_pylot_app_bundle(raw_bytes, board_caps=None, expected_sha256=None, q
     if not isinstance(files, dict) or not files:
         raise ValueError("Bundle contains no files")
 
-    decoded_files = []
-    total_bytes = 0
+    decoded_files, total_bytes, has_manifest = [], 0, False
     for rel_name, fspec in files.items():
-        if "/" in str(rel_name) or "\\" in str(rel_name) or not _is_valid_segment(str(rel_name)):
-            raise ValueError("Invalid bundle filename: " + str(rel_name))
+        rname = str(rel_name)
+        if "/" in rname or "\\" in rname or not _is_valid_segment(rname):
+            raise ValueError("Invalid bundle filename: " + rname)
         if isinstance(fspec, dict):
             b64_s = fspec.get("content_b64")
-            if b64_s is not None:
-                fdata = binascii.a2b_base64(str(b64_s).encode("utf-8"))
-            else:
-                fdata = str(fspec.get("content", "")).encode("utf-8")
+            fdata = binascii.a2b_base64(str(b64_s).encode("utf-8")) if b64_s is not None else str(fspec.get("content", "")).encode("utf-8")
             fsha = str(fspec.get("sha256", "") or "").strip().lower()
         else:
-            fdata = str(fspec).encode("utf-8")
-            fsha = ""
-        actual_sha = binascii.hexlify(hashlib.sha256(fdata).digest()).decode("utf-8").lower()
+            fdata, fsha = str(fspec).encode("utf-8"), ""
+        actual_sha = sha256_hex(fdata)
         if fsha and actual_sha != fsha:
-            raise ValueError("File SHA-256 mismatch for " + str(rel_name))
+            raise ValueError("File SHA-256 mismatch for " + rname)
+        if rname == "manifest.json":
+            has_manifest = True
         total_bytes += len(fdata)
-        decoded_files.append((str(rel_name), fdata, actual_sha))
+        decoded_files.append((rname, fdata, actual_sha))
 
     check_quota(total_bytes, quota_kb=quota_kb)
 
-    written = []
+    written_paths, w = [], AtomicFileWriter()
     for rel_name, fdata, fsha in decoded_files:
-        w = AtomicFileWriter()
         w.begin(app_id + "/" + rel_name, expected_sha256=fsha, make_backup=True, quota_kb=quota_kb)
         w.write(fdata)
-        written.append(w.finish())
+        written_paths.append(w.finish()["path"])
 
-    # Write manifest.json automatically if bundle declares a service and didn't include one
-    has_manifest = any(r[0] == "manifest.json" for r in decoded_files)
+    ver, atype = str(doc.get("version", "0.1.0") or "0.1.0"), str(doc.get("type", "app") or "app").lower()
     if not has_manifest:
-        manifest_obj = {
-            "id": app_id,
-            "name": str(doc.get("name", app_id) or app_id),
-            "version": str(doc.get("version", "0.1.0") or "0.1.0"),
-            "type": str(doc.get("type", "app") or "app").lower(),
-            "entry": str(doc.get("entry", "main.py") or "main.py"),
-            "on_boot": bool(doc.get("on_boot", False)),
-            "delay_s": float(doc.get("delay_s", 0) or 0),
-            "max_heap_kb": int(doc.get("max_heap_kb", 0) or 0),
-            "requires_caps": req_caps,
-        }
-        w = AtomicFileWriter()
         w.begin(app_id + "/manifest.json", make_backup=False, quota_kb=quota_kb)
-        w.write(json.dumps(manifest_obj).encode("utf-8"))
+        w.write(json.dumps({
+            "id": app_id, "name": str(doc.get("name", app_id) or app_id), "version": ver, "type": atype,
+            "entry": str(doc.get("entry", "main.py") or "main.py"), "on_boot": bool(doc.get("on_boot")),
+            "delay_s": float(doc.get("delay_s", 0) or 0), "max_heap_kb": int(doc.get("max_heap_kb", 0) or 0),
+            "requires_caps": req_caps,
+        }).encode("utf-8"))
         w.finish()
 
-    meta = {
-        "source": "app_store",
-        "version": str(doc.get("version", "0.1.0") or "0.1.0"),
-        "type": str(doc.get("type", "app") or "app").lower(),
-        "bundle_sha256": bundle_sha,
-    }
-    write_app_meta(app_id, meta)
+    write_app_meta(app_id, {"source": "app_store", "version": ver, "type": atype, "bundle_sha256": bundle_sha})
     return {
         "ok": True,
         "app": app_id,
-        "version": meta["version"],
-        "type": meta["type"],
-        "files": [x["path"] for x in written],
+        "version": ver,
+        "type": atype,
+        "files": written_paths,
         "size": total_bytes,
         "bundle_sha256": bundle_sha,
     }
@@ -870,9 +723,7 @@ def install_from_catalog(app_id, index_doc, fetch_fn=None, board_caps=None, chip
         raise ValueError("App not found in catalog: " + clean_id)
     if not entry["compatible"]:
         raise ValueError(
-            "App '{}' incompatible (missing caps: {})".format(
-                clean_id, ", ".join(entry["missing_caps"]) or "chip"
-            )
+            "App '{}' incompatible (missing caps: {})".format(clean_id, ", ".join(entry["missing_caps"]) or "chip")
         )
     url = entry.get("bundle_url", "")
     if not url:
@@ -882,7 +733,14 @@ def install_from_catalog(app_id, index_doc, fetch_fn=None, board_caps=None, chip
     else:
         import sys_ota
 
-        raw = sys_ota.http_get(url)
+        try:
+            raw = sys_ota.http_get(url, {"User-Agent": "PylotOS-Store/1.0"}, 524288)
+        except TypeError:
+            raw = sys_ota.http_get(url)
+    if isinstance(raw, tuple) and len(raw) >= 2:
+        status, raw = raw[0], raw[1]
+        if int(status) != 200:
+            raise OSError("HTTP {} fetching {}".format(status, url))
     return install_pylot_app_bundle(
         raw,
         board_caps=board_caps,

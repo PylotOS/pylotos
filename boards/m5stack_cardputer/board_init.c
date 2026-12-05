@@ -89,6 +89,7 @@ static const hal_audio_cfg_t s_audio_cfg = {
     .i2s_dout_gpio = CARDPUTER_I2S_DOUT_GPIO,
     .buzzer_gpio = -1,
     .i2s_din_gpio = CARDPUTER_MIC_DATA_GPIO,
+    .i2s_mclk_gpio = -1,
     .rx_is_pdm = true,
 };
 

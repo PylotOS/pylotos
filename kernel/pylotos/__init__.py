@@ -12,10 +12,9 @@ try:
     import os as _os
 
     if hasattr(_os, "path") and "__path__" in globals():
-        _sdk_pkg = _os.path.normpath(
-            _os.path.join(_os.path.dirname(__file__), "..", "..", "libs", "pylotos-sdk", "src", "pylotos")
-        )
-        if _os.path.isdir(_sdk_pkg) and _sdk_pkg not in __path__:
+        _p = _os.path
+        _sdk_pkg = _p.normpath(_p.join(_p.dirname(__file__), "..", "..", "libs", "pylotos-sdk", "src", "pylotos"))
+        if _p.isdir(_sdk_pkg) and _sdk_pkg not in __path__:
             __path__.append(_sdk_pkg)
 except Exception:
     pass

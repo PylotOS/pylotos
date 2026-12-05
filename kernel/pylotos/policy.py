@@ -8,65 +8,23 @@ ALLOW = "allow"
 ASK = "ask"
 DENY = "deny"
 
-HARD_DENIED_KEYS = (
-    "wifi_pass",
-    "wifi2_pass",
-    "wifi_pass_2",
-    "bridge_pin",
-    "ota_token",
-    "ota_key",
-    "admin_pass",
-    "gh_token",
-    "acme_dns_token",
+HARD_DENIED_KEYS = tuple(
+    "wifi_pass wifi2_pass wifi_pass_2 bridge_pin ota_token ota_key admin_pass gh_token acme_dns_token".split()
 )
 
-_SECRET_SUFFIXES = ("_pass", "_password", "_secret", "_token", "_pin")
+_SECRET_SUFFIXES = tuple("_pass _password _secret _token _pin".split())
 
-ALLOW_ACTIONS = (
-    "board.describe",
-    "sys.status",
-    "sys.mem",
-    "sys.selftest",
-    "i2c.scan",
-    "display.screenshot",
-    "display.stream",
-    "wifi.status",
-    "wifi.scan",
-    "apps.list",
-    "apps.logs",
-    "apps.git_status",
-    "config.public",
-    "ota.info",
-    "ota.identify",
-    "ui.state",
-    "web.status",
-    "admin.state",
-    "diag.coredump",
+ALLOW_ACTIONS = tuple(
+    "board.describe sys.status sys.mem sys.selftest i2c.scan display.screenshot"
+    " display.stream wifi.status wifi.scan apps.list apps.logs apps.git_status"
+    " config.public ota.info ota.identify ui.state web.status admin.state diag.coredump".split()
 )
 
-ASK_ACTIONS = (
-    "ota.flash",
-    "ota.rollback",
-    "nvs.set",
-    "nvs.reset",
-    "wifi.set",
-    "power.off",
-    "apps.read",
-    "apps.write",
-    "apps.delete",
-    "apps.run",
-    "apps.stop",
-    "apps.rollback",
-    "apps.autostart",
-    "apps.action",
-    "apps.git_sync",
-    "web.config",
-    "web.acme",
-    "admin.config",
-    "admin.action",
-    "ssh.config",
-    "diag.coredump_erase",
-    "sys.reboot",
+ASK_ACTIONS = tuple(
+    "ota.flash ota.rollback nvs.set nvs.reset wifi.set power.off apps.read apps.write"
+    " apps.delete apps.run apps.stop apps.rollback apps.autostart apps.action"
+    " apps.git_sync web.config web.acme admin.config admin.action ssh.config"
+    " diag.coredump_erase sys.reboot".split()
 )
 
 
@@ -97,25 +55,27 @@ class PolicyEngine:
         """Restrict LAN Bridge / OTA endpoints to specific interfaces (e.g. `['eth_spi', 'usb_ncm']`)."""
         if ifaces is None:
             self.bridge_ifaces = None
-        else:
-            self.bridge_ifaces = tuple(str(x).strip().lower() for x in ifaces if str(x).strip())
+            return
+        cleaned = []
+        for x in ifaces:
+            s = str(x).strip().lower()
+            if s:
+                cleaned.append(s)
+        self.bridge_ifaces = tuple(cleaned)
 
     def is_interface_allowed(self, iface, allowed_ifaces=None):
         """Return True if `iface` is permitted by active Bridge/OTA interface policy."""
         rules = self.bridge_ifaces if allowed_ifaces is None else allowed_ifaces
         if not rules:
             return True
-        name = str(iface or "").strip().lower()
-        return name in rules
+        return str(iface or "").strip().lower() in rules
 
     def is_hard_denied(self, action, target=None, source="lan"):
         """Return True if the action attempts remote access to protected secrets."""
         if source == "local":
             return False
         act = str(action or "").strip().lower()
-        if act in ("nvs.get", "config.get", "secret.read") and _is_secret_key(target):
-            return True
-        return False
+        return act in ("nvs.get", "config.get", "secret.read") and _is_secret_key(target)
 
     def evaluate(self, action, target=None, source="lan", iface=None):
         """Evaluate `(action, target, source, iface)` and return `(decision, reason)`."""
@@ -134,14 +94,13 @@ class PolicyEngine:
         if act in ALLOW_ACTIONS:
             return (ALLOW, "read-only action")
 
-        if act in ASK_ACTIONS:
-            if self.session_allow_all:
-                return (ALLOW, "approved for current session")
-            return (ASK, "requires on-device confirmation")
-
         if self.session_allow_all:
             return (ALLOW, "approved for current session")
-        return (ASK, "unclassified remote action")
+
+        return (
+            ASK,
+            "requires on-device confirmation" if act in ASK_ACTIONS else "unclassified remote action",
+        )
 
 
 policy = PolicyEngine()

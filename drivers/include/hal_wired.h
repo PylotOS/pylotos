@@ -105,8 +105,6 @@ esp_err_t hal_can_bus_set_filter(uint32_t accept_id, uint32_t accept_mask);
 esp_err_t hal_can_bus_send(const hal_can_msg_t *msg, uint32_t timeout_ms);
 esp_err_t hal_can_bus_recv(hal_can_msg_t *out_msg, uint32_t timeout_ms);
 esp_err_t hal_can_bus_recover(void);
-esp_err_t hal_can_bus_set_param(hal_can_param_id_t key, int32_t val);
-esp_err_t hal_can_bus_get_param(hal_can_param_id_t key, int32_t *out_val);
 const hal_can_ring_t *hal_can_bus_ring(void);
 bool hal_can_bus_active(void);
 const char *hal_can_bus_driver(void);
@@ -151,8 +149,6 @@ esp_err_t hal_rs485_close(void);
 int32_t hal_rs485_write(const uint8_t *data, size_t len, uint32_t timeout_ms);
 int32_t hal_rs485_read_into(uint8_t *dst, size_t max_len, uint32_t timeout_ms);
 esp_err_t hal_rs485_tx_break(uint32_t break_us, uint32_t mab_us);
-esp_err_t hal_rs485_set_param(hal_rs485_param_id_t key, int32_t val);
-esp_err_t hal_rs485_get_param(hal_rs485_param_id_t key, int32_t *out_val);
 const hal_rs485_ring_t *hal_rs485_ring(void);
 bool hal_rs485_active(void);
 

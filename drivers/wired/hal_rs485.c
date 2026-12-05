@@ -20,13 +20,15 @@
 #define PYLOTOS_HAS_RS485_HW 1
 #endif
 
+#if defined(PYLOTOS_HAS_RS485_HW)
+
 #define HAL_RS485_RING_BYTES 512u
+#define RS485_PIN_SLOT       HAL_PIN_GUARD_RS485_SLOT
 
 static bool s_active = false;
 static hal_rs485_hw_cfg_t s_cfg;
 static hal_rs485_ring_t s_ring;
 static uint8_t *s_ring_storage = NULL;
-static int s_pin_slot = HAL_PIN_GUARD_MAX_SLOTS - 1; /* Dedicated app pin-guard slot for RS-485 */
 
 esp_err_t hal_rs485_open(const hal_rs485_hw_cfg_t *hw, const char *port_name) {
     (void)port_name;
@@ -34,23 +36,23 @@ esp_err_t hal_rs485_open(const hal_rs485_hw_cfg_t *hw, const char *port_name) {
         return ESP_ERR_INVALID_ARG;
     }
 
+    /* Tear down any active RS-485 session BEFORE claiming new pins (prevents self-conflict/leak) */
+    if (s_active) {
+        (void)hal_rs485_close();
+    }
+
     hal_pin_guard_t *guard = hal_wireless_pin_guard();
     uint64_t claim = hal_gpio_bit(hw->tx_gpio) | hal_gpio_bit(hw->rx_gpio);
     if (hw->de_gpio >= 0) {
         claim |= hal_gpio_bit(hw->de_gpio);
     }
-    if (!hal_pin_guard_claim(guard, s_pin_slot, claim, false)) {
+    if (!hal_pin_guard_claim(guard, RS485_PIN_SLOT, claim, false)) {
         return HAL_ERR_PIN_CONFLICT;
     }
 
-#if defined(PYLOTOS_HAS_RS485_HW)
-    if (s_active) {
-        (void)hal_rs485_close();
-        (void)hal_pin_guard_claim(guard, s_pin_slot, claim, false);
-    }
     s_ring_storage = (uint8_t *)malloc(HAL_RS485_RING_BYTES);
     if (!s_ring_storage) {
-        hal_pin_guard_release(guard, s_pin_slot);
+        hal_pin_guard_release(guard, RS485_PIN_SLOT);
         return ESP_ERR_NO_MEM;
     }
     hal_rs485_ring_init(&s_ring, s_ring_storage, HAL_RS485_RING_BYTES);
@@ -69,7 +71,7 @@ esp_err_t hal_rs485_open(const hal_rs485_hw_cfg_t *hw, const char *port_name) {
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         free(s_ring_storage);
         s_ring_storage = NULL;
-        hal_pin_guard_release(guard, s_pin_slot);
+        hal_pin_guard_release(guard, RS485_PIN_SLOT);
         return err;
     }
     (void)uart_param_config(port, &ucfg);
@@ -82,19 +84,13 @@ esp_err_t hal_rs485_open(const hal_rs485_hw_cfg_t *hw, const char *port_name) {
     s_cfg.uart_port = (int8_t)port;
     s_active = true;
     return ESP_OK;
-#else
-    hal_pin_guard_release(guard, s_pin_slot);
-    return ESP_ERR_NOT_SUPPORTED;
-#endif
 }
 
 esp_err_t hal_rs485_close(void) {
-#if defined(PYLOTOS_HAS_RS485_HW)
     if (s_active) {
         (void)uart_driver_delete((uart_port_t)s_cfg.uart_port);
     }
-#endif
-    hal_pin_guard_release(hal_wireless_pin_guard(), s_pin_slot);
+    hal_pin_guard_release(hal_wireless_pin_guard(), RS485_PIN_SLOT);
     if (s_ring_storage) {
         free(s_ring_storage);
         s_ring_storage = NULL;
@@ -105,7 +101,6 @@ esp_err_t hal_rs485_close(void) {
 }
 
 int32_t hal_rs485_write(const uint8_t *data, size_t len, uint32_t timeout_ms) {
-#if defined(PYLOTOS_HAS_RS485_HW)
     if (!s_active || !data) {
         return -1;
     }
@@ -118,16 +113,9 @@ int32_t hal_rs485_write(const uint8_t *data, size_t len, uint32_t timeout_ms) {
         s_ring.tx_bytes += (uint32_t)n;
     }
     return (int32_t)n;
-#else
-    (void)data;
-    (void)len;
-    (void)timeout_ms;
-    return -1;
-#endif
 }
 
 int32_t hal_rs485_read_into(uint8_t *dst, size_t max_len, uint32_t timeout_ms) {
-#if defined(PYLOTOS_HAS_RS485_HW)
     if (!s_active || !dst || max_len == 0u) {
         return -1;
     }
@@ -138,16 +126,9 @@ int32_t hal_rs485_read_into(uint8_t *dst, size_t max_len, uint32_t timeout_ms) {
         (void)hal_rs485_ring_push(&s_ring, tmp, (size_t)got_hw);
     }
     return (int32_t)hal_rs485_ring_pop_into(&s_ring, dst, max_len);
-#else
-    (void)dst;
-    (void)max_len;
-    (void)timeout_ms;
-    return -1;
-#endif
 }
 
 esp_err_t hal_rs485_tx_break(uint32_t break_us, uint32_t mab_us) {
-#if defined(PYLOTOS_HAS_RS485_HW)
     if (!s_active) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -160,65 +141,33 @@ esp_err_t hal_rs485_tx_break(uint32_t break_us, uint32_t mab_us) {
     (void)uart_set_line_inverse((uart_port_t)s_cfg.uart_port, UART_SIGNAL_INV_DISABLE);
     esp_rom_delay_us(m_us);
     return ESP_OK;
-#else
-    (void)break_us;
-    (void)mab_us;
-    return ESP_ERR_NOT_SUPPORTED;
-#endif
-}
-
-esp_err_t hal_rs485_set_param(hal_rs485_param_id_t key, int32_t val) {
-    if (!s_active) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    switch (key) {
-        case HAL_RS485_PARAM_BAUDRATE:
-            s_cfg.baudrate = (uint32_t)val;
-#if defined(PYLOTOS_HAS_RS485_HW)
-            return uart_set_baudrate((uart_port_t)s_cfg.uart_port, (uint32_t)val);
-#else
-            return ESP_OK;
-#endif
-        case HAL_RS485_PARAM_PARITY:
-            s_cfg.parity = (uint8_t)val;
-            return ESP_OK;
-        case HAL_RS485_PARAM_STOP_BITS:
-            s_cfg.stop_bits = (uint8_t)val;
-            return ESP_OK;
-        case HAL_RS485_PARAM_TURNAROUND_US:
-            s_cfg.turnaround_us = (uint16_t)val;
-            return ESP_OK;
-        default:
-            return ESP_ERR_INVALID_ARG;
-    }
-}
-
-esp_err_t hal_rs485_get_param(hal_rs485_param_id_t key, int32_t *out_val) {
-    if (!s_active || !out_val) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    switch (key) {
-        case HAL_RS485_PARAM_BAUDRATE:      *out_val = (int32_t)s_cfg.baudrate; return ESP_OK;
-        case HAL_RS485_PARAM_PARITY:        *out_val = (int32_t)s_cfg.parity; return ESP_OK;
-        case HAL_RS485_PARAM_STOP_BITS:     *out_val = (int32_t)s_cfg.stop_bits; return ESP_OK;
-        case HAL_RS485_PARAM_TURNAROUND_US: *out_val = (int32_t)s_cfg.turnaround_us; return ESP_OK;
-        default:                            return ESP_ERR_INVALID_ARG;
-    }
 }
 
 const hal_rs485_ring_t *hal_rs485_ring(void) { return &s_ring; }
 bool hal_rs485_active(void) { return s_active; }
 
-size_t hal_wired_reset_app_handles(void) {
-    size_t released = 0u;
-    if (hal_can_bus_active()) {
-        (void)hal_can_bus_close();
-        released++;
-    }
-    if (hal_rs485_active()) {
-        (void)hal_rs485_close();
-        released++;
-    }
-    /* NOTE: `hal.net` Ethernet / USB-NCM is `HAL_OWNER_OS` and intentionally stays alive! */
-    return released;
+#else /* !PYLOTOS_HAS_RS485_HW */
+
+static const hal_rs485_ring_t s_empty_rs485_ring;
+
+esp_err_t hal_rs485_open(const hal_rs485_hw_cfg_t *hw, const char *port_name) {
+    (void)hw; (void)port_name;
+    return ESP_ERR_NOT_SUPPORTED;
 }
+esp_err_t hal_rs485_close(void) { return ESP_OK; }
+int32_t hal_rs485_write(const uint8_t *data, size_t len, uint32_t timeout_ms) {
+    (void)data; (void)len; (void)timeout_ms;
+    return -1;
+}
+int32_t hal_rs485_read_into(uint8_t *dst, size_t max_len, uint32_t timeout_ms) {
+    (void)dst; (void)max_len; (void)timeout_ms;
+    return -1;
+}
+esp_err_t hal_rs485_tx_break(uint32_t break_us, uint32_t mab_us) {
+    (void)break_us; (void)mab_us;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+const hal_rs485_ring_t *hal_rs485_ring(void) { return &s_empty_rs485_ring; }
+bool hal_rs485_active(void) { return false; }
+
+#endif /* PYLOTOS_HAS_RS485_HW */

@@ -33,8 +33,6 @@
 #include "esp_log.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
-#include "nvs.h"
-#include "nvs_flash.h"
 
 #include "mbedtls/aes.h"
 #include "mbedtls/ctr_drbg.h"
@@ -45,7 +43,6 @@
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
-#include "mbedtls/version.h"
 
 static const char *TAG = "pylotos_ssh";
 static const char *SSH_SERVER_ID = "SSH-2.0-PylotOS_1.0";
@@ -105,8 +102,15 @@ static uint16_t s_win_rows = 24;
 static char s_peer_ip[48] = { 0 };
 static uint32_t s_auth_failures = 0;
 
-static ssh_ring_t s_rx_ring;
-static ssh_ring_t s_tx_ring;
+_Static_assert((PYLOT_SSH_RING_BYTES & (PYLOT_SSH_RING_BYTES - 1u)) == 0u,
+               "PYLOT_SSH_RING_BYTES must be a power of 2");
+
+typedef struct {
+    ssh_ring_t rx;
+    ssh_ring_t tx;
+} ssh_rings_t;
+
+static ssh_rings_t *s_rings = NULL;
 
 static void ensure_ssh_lock(void) {
     if (s_ssh_lock == NULL) {
@@ -114,17 +118,11 @@ static void ensure_ssh_lock(void) {
     }
 }
 
-static void ring_reset(ssh_ring_t *r) {
-    r->head = 0;
-    r->tail = 0;
-    r->count = 0;
-}
-
 static size_t ring_push(ssh_ring_t *r, const uint8_t *src, size_t n) {
     size_t written = 0;
     while (written < n && r->count < PYLOT_SSH_RING_BYTES) {
         r->buf[r->head] = src[written++];
-        r->head = (r->head + 1u) % PYLOT_SSH_RING_BYTES;
+        r->head = (r->head + 1u) & (PYLOT_SSH_RING_BYTES - 1u);
         r->count++;
     }
     return written;
@@ -134,7 +132,7 @@ static size_t ring_pop(ssh_ring_t *r, uint8_t *dst, size_t max_n) {
     size_t read_n = 0;
     while (read_n < max_n && r->count > 0) {
         dst[read_n++] = r->buf[r->tail];
-        r->tail = (r->tail + 1u) % PYLOT_SSH_RING_BYTES;
+        r->tail = (r->tail + 1u) & (PYLOT_SSH_RING_BYTES - 1u);
         r->count--;
     }
     return read_n;
@@ -291,46 +289,6 @@ static bool ssh_recv_pkt(ssh_conn_t *c, uint8_t *payload_out, size_t cap, size_t
     return true;
 }
 
-static bool load_or_create_hostkey(mbedtls_pk_context *pk, mbedtls_ctr_drbg_context *drbg) {
-    char pem[1024];
-    size_t plen = sizeof(pem);
-    nvs_handle_t h;
-    if (nvs_open(PYLOT_TLS_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        esp_err_t err = nvs_get_str(h, "ssh_hostkey", pem, &plen);
-        nvs_close(h);
-        if (err == ESP_OK && plen > 64) {
-            mbedtls_pk_init(pk);
-#if MBEDTLS_VERSION_MAJOR >= 3
-            if (mbedtls_pk_parse_key(pk, (const unsigned char *)pem, plen, NULL, 0,
-                                     mbedtls_ctr_drbg_random, drbg) == 0) {
-                return true;
-            }
-#else
-            if (mbedtls_pk_parse_key(pk, (const unsigned char *)pem, plen, NULL, 0) == 0) {
-                return true;
-            }
-#endif
-            mbedtls_pk_free(pk);
-        }
-    }
-
-    mbedtls_pk_init(pk);
-    if (mbedtls_pk_setup(pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) != 0 ||
-        mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(*pk),
-                            mbedtls_ctr_drbg_random, drbg) != 0) {
-        return false;
-    }
-    memset(pem, 0, sizeof(pem));
-    if (mbedtls_pk_write_key_pem(pk, (unsigned char *)pem, sizeof(pem)) == 0) {
-        if (nvs_open(PYLOT_TLS_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-            (void)nvs_set_str(h, "ssh_hostkey", pem);
-            (void)nvs_commit(h);
-            nvs_close(h);
-        }
-    }
-    return true;
-}
-
 static void derive_ssh_key(const uint8_t *k_mpint, size_t k_mpint_len,
                            const uint8_t h[32], char letter, const uint8_t sid[32],
                            uint8_t out[32]) {
@@ -480,12 +438,9 @@ static bool perform_kex(ssh_conn_t *c, const char *client_id,
     mbedtls_ecp_group_free(&grp);
     if (!ecdh_ok || q_s_len != 65u) goto done;
 
-    /* Extract host ECDSA P-256 uncompressed public point from DER */
-    uint8_t hder[160];
-    int hdlen = mbedtls_pk_write_pubkey_der(host_pk, hder, sizeof(hder));
-    if (hdlen < 65) goto done;
-    const uint8_t *hq = &hder[sizeof(hder) - 65u];
-    if (hq[0] != 0x04u) goto done;
+    /* Extract host ECDSA P-256 uncompressed public point */
+    uint8_t hq[65];
+    if (!sys_web_ec_pubkey_uncompressed(host_pk, hq)) goto done;
 
     uint8_t ks_buf[128];
     ssh_buf_t ksb;
@@ -523,20 +478,8 @@ static bool perform_kex(ssh_conn_t *c, const char *client_id,
     }
 
     /* Sign H with persistent host ECDSA P-256 key */
-    uint8_t sig_der[128], rs[64];
-    size_t sig_der_len = 0;
-#if MBEDTLS_VERSION_MAJOR >= 3
-    if (mbedtls_pk_sign(host_pk, MBEDTLS_MD_SHA256, H, 32, sig_der, sizeof(sig_der),
-                        &sig_der_len, mbedtls_ctr_drbg_random, drbg) != 0) {
-        goto done;
-    }
-#else
-    if (mbedtls_pk_sign(host_pk, MBEDTLS_MD_SHA256, H, 32, sig_der,
-                        &sig_der_len, mbedtls_ctr_drbg_random, drbg) != 0) {
-        goto done;
-    }
-#endif
-    if (!sys_web_ecdsa_der_to_rs(sig_der, sig_der_len, rs)) goto done;
+    uint8_t rs[64];
+    if (!sys_web_ec_sign_rs(host_pk, drbg, H, rs)) goto done;
 
     uint8_t sig_inner[96], sig_wire[140];
     ssh_buf_t sib, swb;
@@ -641,7 +584,7 @@ static void handle_ssh_client(int client_fd, const char *peer,
         if (conn.chan_open && s_ssh_connected) {
             uint8_t out_chunk[512];
             xSemaphoreTake(s_ssh_lock, portMAX_DELAY);
-            size_t n = ring_pop(&s_tx_ring, out_chunk, sizeof(out_chunk));
+            size_t n = (s_rings != NULL) ? ring_pop(&s_rings->tx, out_chunk, sizeof(out_chunk)) : 0u;
             xSemaphoreGive(s_ssh_lock);
             if (n > 0) {
                 uint8_t *dpkt = (uint8_t *)malloc(n + 16u);
@@ -838,13 +781,17 @@ static void handle_ssh_client(int client_fd, const char *peer,
                     ok_req = true;
                 }
             } else if (rtypel == 5 && memcmp(rtype, "shell", 5) == 0) {
-                xSemaphoreTake(s_ssh_lock, portMAX_DELAY);
-                ring_reset(&s_rx_ring);
-                ring_reset(&s_tx_ring);
-                strncpy(s_peer_ip, peer, sizeof(s_peer_ip) - 1u);
-                s_ssh_connected = true;
-                xSemaphoreGive(s_ssh_lock);
-                ok_req = true;
+                ssh_rings_t *rings = (ssh_rings_t *)calloc(1, sizeof(ssh_rings_t));
+                if (rings != NULL) {
+                    xSemaphoreTake(s_ssh_lock, portMAX_DELAY);
+                    free(s_rings);
+                    s_rings = rings;
+                    strncpy(s_peer_ip, peer, sizeof(s_peer_ip) - 1u);
+                    s_peer_ip[sizeof(s_peer_ip) - 1u] = '\0';
+                    s_ssh_connected = true;
+                    xSemaphoreGive(s_ssh_lock);
+                    ok_req = true;
+                }
             } else if (rtypel == 3 && memcmp(rtype, "env", 3) == 0) {
                 ok_req = true;
             }
@@ -864,7 +811,9 @@ static void handle_ssh_client(int client_fd, const char *peer,
             size_t dlen = 0;
             if (ssh_rdr_get_u32(&rdr, &rchan) && ssh_rdr_get_str(&rdr, &data, &dlen) && dlen > 0) {
                 xSemaphoreTake(s_ssh_lock, portMAX_DELAY);
-                (void)ring_push(&s_rx_ring, data, dlen);
+                if (s_rings != NULL) {
+                    (void)ring_push(&s_rings->rx, data, dlen);
+                }
                 xSemaphoreGive(s_ssh_lock);
                 /* Replenish client window */
                 uint8_t wadj[12];
@@ -897,6 +846,8 @@ cleanup:
     s_ssh_connected = false;
     s_ssh_close_sess_req = false;
     s_peer_ip[0] = '\0';
+    free(s_rings);
+    s_rings = NULL;
     xSemaphoreGive(s_ssh_lock);
     mbedtls_aes_free(&conn.aes_rx);
     mbedtls_aes_free(&conn.aes_tx);
@@ -915,7 +866,7 @@ static void ssh_server_task(void *arg) {
     static const char *pers = "pylotos_sshd";
     if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
                               (const unsigned char *)pers, strlen(pers)) != 0 ||
-        !load_or_create_hostkey(&host_pk, &drbg)) {
+        !sys_web_load_or_create_ec_key("ssh_hostkey", &host_pk, &drbg)) {
         ESP_LOGW(TAG, "SSH hostkey init failed");
         goto exit_task;
     }
@@ -962,6 +913,10 @@ static void ssh_server_task(void *arg) {
     s_listen_fd = -1;
 
 exit_task:
+    xSemaphoreTake(s_ssh_lock, portMAX_DELAY);
+    free(s_rings);
+    s_rings = NULL;
+    xSemaphoreGive(s_ssh_lock);
     mbedtls_pk_free(&host_pk);
     mbedtls_ctr_drbg_free(&drbg);
     mbedtls_entropy_free(&entropy);
@@ -1041,7 +996,7 @@ size_t sys_ssh_read(uint8_t *out, size_t max_len) {
     if (out == NULL || max_len == 0 || !s_ssh_connected) return 0u;
     ensure_ssh_lock();
     xSemaphoreTake(s_ssh_lock, portMAX_DELAY);
-    size_t n = ring_pop(&s_rx_ring, out, max_len);
+    size_t n = (s_rings != NULL) ? ring_pop(&s_rings->rx, out, max_len) : 0u;
     xSemaphoreGive(s_ssh_lock);
     return n;
 }
@@ -1050,7 +1005,7 @@ size_t sys_ssh_write(const uint8_t *data, size_t len) {
     if (data == NULL || len == 0 || !s_ssh_connected) return 0u;
     ensure_ssh_lock();
     xSemaphoreTake(s_ssh_lock, portMAX_DELAY);
-    size_t n = ring_push(&s_tx_ring, data, len);
+    size_t n = (s_rings != NULL) ? ring_push(&s_rings->tx, data, len) : 0u;
     xSemaphoreGive(s_ssh_lock);
     return n;
 }

@@ -30,7 +30,9 @@
 #define PYLOTOS_HAS_RMII_HW 1
 #endif
 
+#if defined(PYLOTOS_HAS_W5500_HW) || defined(PYLOTOS_HAS_RMII_HW)
 static const char *TAG = "hal_net_wired";
+#endif
 
 static hal_net_route_table_t s_rt;
 static bool s_rt_inited = false;
@@ -39,6 +41,8 @@ static esp_netif_t *s_netifs[HAL_NET_IF_MAX];
 #if defined(PYLOTOS_HAS_W5500_HW) || defined(PYLOTOS_HAS_RMII_HW)
 static esp_eth_handle_t s_eth_handle = NULL;
 static esp_eth_netif_glue_handle_t s_eth_glue = NULL;
+static esp_eth_mac_t *s_eth_mac = NULL;
+static esp_eth_phy_t *s_eth_phy = NULL;
 static hal_net_iface_id_t s_eth_iface_id = HAL_NET_IF_ETH_SPI;
 static bool s_eth_events_registered = false;
 #endif
@@ -93,6 +97,81 @@ static void eth_event_handler(void *arg, esp_event_base_t base, int32_t eid, voi
         apply_default_netif();
     }
 }
+
+static esp_err_t eth_bringup_common(esp_eth_mac_t *mac, esp_eth_phy_t *phy,
+                                    hal_net_iface_id_t iface_id, const hal_eth_hw_cfg_t *hw) {
+    if (!mac || !phy) {
+        if (phy) {
+            (void)phy->del(phy);
+        }
+        if (mac) {
+            (void)mac->del(mac);
+        }
+        return ESP_ERR_NO_MEM;
+    }
+
+    esp_eth_config_t eth_cfg = ETH_DEFAULT_CONFIG(mac, phy);
+    esp_err_t err = esp_eth_driver_install(&eth_cfg, &s_eth_handle);
+    if (err != ESP_OK) {
+        (void)phy->del(phy);
+        (void)mac->del(mac);
+        return err;
+    }
+    s_eth_mac = mac;
+    s_eth_phy = phy;
+
+    esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
+    esp_netif_t *eth_netif = esp_netif_new(&netif_cfg);
+    if (eth_netif == NULL) {
+        (void)esp_eth_driver_uninstall(s_eth_handle);
+        s_eth_handle = NULL;
+        (void)s_eth_phy->del(s_eth_phy);
+        s_eth_phy = NULL;
+        (void)s_eth_mac->del(s_eth_mac);
+        s_eth_mac = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+
+    s_eth_glue = esp_eth_new_netif_glue(s_eth_handle);
+    if (s_eth_glue == NULL) {
+        esp_netif_destroy(eth_netif);
+        (void)esp_eth_driver_uninstall(s_eth_handle);
+        s_eth_handle = NULL;
+        (void)s_eth_phy->del(s_eth_phy);
+        s_eth_phy = NULL;
+        (void)s_eth_mac->del(s_eth_mac);
+        s_eth_mac = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+
+    s_eth_iface_id = iface_id;
+    s_netifs[iface_id] = eth_netif;
+
+    err = esp_netif_attach(eth_netif, s_eth_glue);
+    if (err != ESP_OK) {
+        (void)hal_net_detach_eth();
+        return err;
+    }
+
+    if (!s_eth_events_registered) {
+        (void)esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, &eth_event_handler, NULL);
+        (void)esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, &eth_event_handler, NULL);
+        s_eth_events_registered = true;
+    }
+
+    err = esp_eth_start(s_eth_handle);
+    if (err != ESP_OK) {
+        (void)hal_net_detach_eth();
+        return err;
+    }
+
+    s_rt.ifaces[iface_id].present = true;
+    s_rt.ifaces[iface_id].dhcp = hw->dhcp;
+    strncpy(s_rt.ifaces[iface_id].driver, hw->driver_name,
+            sizeof(s_rt.ifaces[iface_id].driver) - 1);
+    s_rt.ifaces[iface_id].driver[sizeof(s_rt.ifaces[iface_id].driver) - 1] = '\0';
+    return ESP_OK;
+}
 #endif
 
 esp_err_t hal_net_attach_eth(const hal_eth_hw_cfg_t *hw, const char *port_name) {
@@ -117,11 +196,14 @@ esp_err_t hal_net_attach_eth(const hal_eth_hw_cfg_t *hw, const char *port_name) 
         return HAL_ERR_PIN_CONFLICT;
     }
 
+#if defined(PYLOTOS_HAS_W5500_HW) || defined(PYLOTOS_HAS_RMII_HW)
+    if (s_eth_handle != NULL) {
+        (void)hal_net_detach_eth();
+    }
+#endif
+
     if (!hw->is_rmii) {
 #if defined(PYLOTOS_HAS_W5500_HW)
-        if (s_eth_handle != NULL) {
-            (void)hal_net_detach_eth();
-        }
         (void)gpio_install_isr_service(0);
         spi_device_interface_config_t devcfg;
         memset(&devcfg, 0, sizeof(devcfg));
@@ -140,42 +222,12 @@ esp_err_t hal_net_attach_eth(const hal_eth_hw_cfg_t *hw, const char *port_name) 
 
         esp_eth_mac_t *mac = esp_eth_mac_new_w5500(&w5500_cfg, &mac_cfg);
         esp_eth_phy_t *phy = esp_eth_phy_new_w5500(&phy_cfg);
-        if (!mac || !phy) {
-            return ESP_ERR_NO_MEM;
-        }
-        esp_eth_config_t eth_cfg = ETH_DEFAULT_CONFIG(mac, phy);
-        esp_err_t err = esp_eth_driver_install(&eth_cfg, &s_eth_handle);
-        if (err != ESP_OK) {
-            return err;
-        }
-        esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
-        esp_netif_t *eth_netif = esp_netif_new(&netif_cfg);
-        s_eth_glue = esp_eth_new_netif_glue(s_eth_handle);
-        (void)esp_netif_attach(eth_netif, s_eth_glue);
-        s_eth_iface_id = HAL_NET_IF_ETH_SPI;
-        s_netifs[HAL_NET_IF_ETH_SPI] = eth_netif;
-        if (!s_eth_events_registered) {
-            (void)esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, &eth_event_handler, NULL);
-            (void)esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, &eth_event_handler, NULL);
-            s_eth_events_registered = true;
-        }
-        err = esp_eth_start(s_eth_handle);
-        if (err != ESP_OK) {
-            return err;
-        }
-        s_rt.ifaces[HAL_NET_IF_ETH_SPI].present = true;
-        s_rt.ifaces[HAL_NET_IF_ETH_SPI].dhcp = hw->dhcp;
-        strncpy(s_rt.ifaces[HAL_NET_IF_ETH_SPI].driver, hw->driver_name,
-                sizeof(s_rt.ifaces[HAL_NET_IF_ETH_SPI].driver) - 1);
-        return ESP_OK;
+        return eth_bringup_common(mac, phy, HAL_NET_IF_ETH_SPI, hw);
 #else
         return ESP_ERR_NOT_SUPPORTED;
 #endif
     } else {
 #if defined(PYLOTOS_HAS_RMII_HW)
-        if (s_eth_handle != NULL) {
-            (void)hal_net_detach_eth();
-        }
         eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
         eth_esp32_emac_config_t emac_cfg = ETH_ESP32_EMAC_DEFAULT_CONFIG();
         emac_cfg.smi_gpio.mdc_num = hw->mdc_gpio >= 0 ? hw->mdc_gpio : 23;
@@ -188,34 +240,7 @@ esp_err_t hal_net_attach_eth(const hal_eth_hw_cfg_t *hw, const char *port_name) 
         esp_eth_phy_t *phy = (strcmp(hw->driver_name, "ip101") == 0)
                                  ? esp_eth_phy_new_ip101(&phy_cfg)
                                  : esp_eth_phy_new_lan87xx(&phy_cfg);
-        if (!mac || !phy) {
-            return ESP_ERR_NO_MEM;
-        }
-        esp_eth_config_t eth_cfg = ETH_DEFAULT_CONFIG(mac, phy);
-        esp_err_t err = esp_eth_driver_install(&eth_cfg, &s_eth_handle);
-        if (err != ESP_OK) {
-            return err;
-        }
-        esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
-        esp_netif_t *eth_netif = esp_netif_new(&netif_cfg);
-        s_eth_glue = esp_eth_new_netif_glue(s_eth_handle);
-        (void)esp_netif_attach(eth_netif, s_eth_glue);
-        s_eth_iface_id = HAL_NET_IF_ETH_RMII;
-        s_netifs[HAL_NET_IF_ETH_RMII] = eth_netif;
-        if (!s_eth_events_registered) {
-            (void)esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, &eth_event_handler, NULL);
-            (void)esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, &eth_event_handler, NULL);
-            s_eth_events_registered = true;
-        }
-        err = esp_eth_start(s_eth_handle);
-        if (err != ESP_OK) {
-            return err;
-        }
-        s_rt.ifaces[HAL_NET_IF_ETH_RMII].present = true;
-        s_rt.ifaces[HAL_NET_IF_ETH_RMII].dhcp = hw->dhcp;
-        strncpy(s_rt.ifaces[HAL_NET_IF_ETH_RMII].driver, hw->driver_name,
-                sizeof(s_rt.ifaces[HAL_NET_IF_ETH_RMII].driver) - 1);
-        return ESP_OK;
+        return eth_bringup_common(mac, phy, HAL_NET_IF_ETH_RMII, hw);
 #else
         return ESP_ERR_NOT_SUPPORTED;
 #endif
@@ -225,16 +250,40 @@ esp_err_t hal_net_attach_eth(const hal_eth_hw_cfg_t *hw, const char *port_name) 
 esp_err_t hal_net_detach_eth(void) {
     ensure_rt();
 #if defined(PYLOTOS_HAS_W5500_HW) || defined(PYLOTOS_HAS_RMII_HW)
+    bool had_eth = (s_eth_handle != NULL || s_eth_glue != NULL ||
+                    s_netifs[s_eth_iface_id] != NULL || s_eth_phy != NULL || s_eth_mac != NULL);
     if (s_eth_handle != NULL) {
         (void)esp_eth_stop(s_eth_handle);
-        if (s_eth_glue != NULL) {
-            (void)esp_eth_del_netif_glue(s_eth_glue);
-            s_eth_glue = NULL;
-        }
+    }
+    if (s_eth_events_registered) {
+        (void)esp_event_handler_unregister(IP_EVENT, IP_EVENT_ETH_GOT_IP, &eth_event_handler);
+        (void)esp_event_handler_unregister(ETH_EVENT, ESP_EVENT_ANY_ID, &eth_event_handler);
+        s_eth_events_registered = false;
+    }
+    if (s_eth_glue != NULL) {
+        (void)esp_eth_del_netif_glue(s_eth_glue);
+        s_eth_glue = NULL;
+    }
+    if (s_netifs[s_eth_iface_id] != NULL) {
+        esp_netif_destroy(s_netifs[s_eth_iface_id]);
+        s_netifs[s_eth_iface_id] = NULL;
+    }
+    if (s_eth_handle != NULL) {
         (void)esp_eth_driver_uninstall(s_eth_handle);
         s_eth_handle = NULL;
-        s_rt.ifaces[s_eth_iface_id].present = false;
+    }
+    if (s_eth_phy != NULL) {
+        (void)s_eth_phy->del(s_eth_phy);
+        s_eth_phy = NULL;
+    }
+    if (s_eth_mac != NULL) {
+        (void)s_eth_mac->del(s_eth_mac);
+        s_eth_mac = NULL;
+    }
+    if (had_eth) {
         (void)hal_net_route_set_link(&s_rt, s_eth_iface_id, false, false, 0u);
+        /* hal_net_route_set_link sets present=true; clear it after updating link/route */
+        s_rt.ifaces[s_eth_iface_id].present = false;
         apply_default_netif();
     }
 #endif
@@ -292,4 +341,23 @@ esp_err_t hal_net_set_static_ip(hal_net_iface_id_t id, uint32_t ipv4, uint32_t n
         apply_default_netif();
     }
     return ESP_OK;
+}
+
+size_t hal_wired_reset_app_handles(void) {
+    size_t released = 0u;
+#if (defined(PYLOTOS_ENABLE_CAN) && PYLOTOS_ENABLE_CAN) || \
+    (defined(PYLOTOS_ENABLE_CAN_SPI) && PYLOTOS_ENABLE_CAN_SPI)
+    if (hal_can_bus_active()) {
+        (void)hal_can_bus_close();
+        released++;
+    }
+#endif
+#if defined(PYLOTOS_ENABLE_RS485) && PYLOTOS_ENABLE_RS485
+    if (hal_rs485_active()) {
+        (void)hal_rs485_close();
+        released++;
+    }
+#endif
+    /* NOTE: `hal.net` Ethernet / USB-NCM is `HAL_OWNER_OS` and intentionally stays alive! */
+    return released;
 }

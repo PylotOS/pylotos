@@ -37,32 +37,18 @@ class SDBlockDev:
         hal.sd_writeblocks(int(block_num), buf)
 
     def ioctl(self, op, arg):
-        _ = arg
         if op == 4:
             return self.sector_count
-        if op == 5:
-            return self.sector_size
-        return 0
+        return self.sector_size if op == 5 else 0
 
 
-def _vfs_mount(dev, mount_point):
-    if _vfs is not None and hasattr(_vfs, "mount"):
-        _vfs.mount(dev, mount_point)
-        return
-    if hasattr(os, "mount"):
-        os.mount(dev, mount_point)
-        return
-    raise OSError("VFS mount not supported in this runtime")
-
-
-def _vfs_umount(mount_point):
-    if _vfs is not None and hasattr(_vfs, "umount"):
-        _vfs.umount(mount_point)
-        return
-    if hasattr(os, "umount"):
-        os.umount(mount_point)
-        return
-    raise OSError("VFS umount not supported in this runtime")
+def _vfs_op(op, *args):
+    fn = getattr(_vfs, op, None) if _vfs is not None else None
+    if fn is None:
+        fn = getattr(os, op, None)
+    if fn is None:
+        raise OSError("VFS {} not supported in this runtime".format(op))
+    fn(*args)
 
 
 def is_sd_mounted():
@@ -81,10 +67,9 @@ def mount_sd(mount_point=None, freq_khz=16000):
     if not hasattr(hal, "sd_init"):
         raise OSError("microSD C HAL unavailable in this firmware")
 
-    info = hal.sd_init(int(freq_khz))
-    bdev = SDBlockDev(info)
+    bdev = SDBlockDev(hal.sd_init(int(freq_khz)))
     try:
-        _vfs_mount(bdev, mp)
+        _vfs_op("mount", bdev, mp)
     except Exception:
         if hasattr(hal, "sd_deinit"):
             hal.sd_deinit()
@@ -101,7 +86,7 @@ def umount_sd(mount_point=None):
     was_mounted = bool(_mounted_point)
     if _mounted_point:
         try:
-            _vfs_umount(mp)
+            _vfs_op("umount", mp)
         except Exception:
             pass
     _mounted_point = ""
@@ -116,7 +101,7 @@ def umount_sd(mount_point=None):
 
 def status():
     """Return structured microSD slot, card capacity, and VFS mount status."""
-    hw = hal.sd_info() if hasattr(hal, "sd_info") else {"supported": False, "ready": False}
+    hw = hal.sd_info() if hasattr(hal, "sd_info") else {}
     free_kb = 0
     total_kb = 0
     if _mounted_point:
@@ -128,8 +113,8 @@ def status():
         except Exception:
             pass
     return {
-        "supported": bool(hw.get("supported", False)),
-        "ready": bool(hw.get("ready", False)),
+        "supported": bool(hw.get("supported")),
+        "ready": bool(hw.get("ready")),
         "mounted": bool(_mounted_point),
         "mount_point": _mounted_point or SD_MOUNT_POINT,
         "spi_host": int(hw.get("spi_host", 0) or 0),
@@ -143,18 +128,15 @@ def status():
     }
 
 
-def _is_dir(path):
+def _stat(path):
     try:
-        return (os.stat(path)[0] & 0x4000) != 0
+        return os.stat(path)
     except OSError:
-        return False
+        return None
 
 
-def _file_size(path):
-    try:
-        return int(os.stat(path)[6])
-    except OSError:
-        return 0
+def _is_reg_file(st):
+    return st is not None and (st[0] & 0x4000) == 0
 
 
 def list_dir(path=None):
@@ -164,13 +146,9 @@ def list_dir(path=None):
         raise OSError("microSD is not mounted (run `sd mount` first)")
     entries = []
     for name in sorted(os.listdir(base)):
-        full = base + "/" + name
-        isdir = _is_dir(full)
-        entries.append({
-            "name": name,
-            "is_dir": isdir,
-            "size": 0 if isdir else _file_size(full),
-        })
+        st = _stat(base + "/" + name)
+        isdir = st is not None and (st[0] & 0x4000) != 0
+        entries.append({"name": name, "is_dir": isdir, "size": 0 if isdir or st is None else int(st[6])})
     return entries
 
 
@@ -189,28 +167,27 @@ def list_sd_apps(active_app=None, apps_dir=None):
         if item.startswith("."):
             continue
         full = root + "/" + item
-        if item.endswith(".py") and not _is_dir(full):
-            app_name = item[:-3]
-            found.append({
-                "name": app_name,
-                "entry": full,
-                "size": _file_size(full),
-                "running": active_app == app_name or active_app == full,
-                "source": "sd",
-            })
-        elif _is_dir(full):
-            main_py = full + "/main.py"
-            try:
-                os.stat(main_py)
-                found.append({
-                    "name": item,
-                    "entry": main_py,
-                    "size": _file_size(main_py),
-                    "running": active_app == item or active_app == main_py,
-                    "source": "sd",
-                })
-            except OSError:
-                pass
+        st = _stat(full)
+        if st is None:
+            continue
+        isdir = (st[0] & 0x4000) != 0
+        if item.endswith(".py") and not isdir:
+            app_name, entry, fsize = item[:-3], full, int(st[6])
+        elif isdir:
+            entry = full + "/main.py"
+            mst = _stat(entry)
+            if mst is None:
+                continue
+            app_name, fsize = item, int(mst[6])
+        else:
+            continue
+        found.append({
+            "name": app_name,
+            "entry": entry,
+            "size": fsize,
+            "running": active_app == app_name or active_app == entry,
+            "source": "sd",
+        })
     return found
 
 
@@ -220,22 +197,23 @@ SD_RECOVERY_SIG = "pylotos-recovery.sig"
 SD_CONFIG_FILE = "pylotos-config.json"
 
 
-def _file_exists(path):
-    try:
-        os.stat(path)
-        return not _is_dir(path)
-    except OSError:
-        return False
-
-
 def _read_text_opt(path, max_bytes=4096):
-    if not _file_exists(path):
+    if not _is_reg_file(_stat(path)):
         return ""
     try:
         with open(path, "r") as fp:
             return fp.read(max_bytes).strip()
     except Exception:
         return ""
+
+
+def _read_chunks(path, cb):
+    with open(path, "rb") as fp:
+        while True:
+            chunk = fp.read(4096)
+            if not chunk:
+                break
+            cb(chunk)
 
 
 def inspect_sd_recovery(root=None):
@@ -250,19 +228,16 @@ def inspect_sd_recovery(root=None):
             "has_sig": False,
             "has_config": False,
         }
-    bin_path = base + "/" + SD_RECOVERY_BIN
-    sha_path = base + "/" + SD_RECOVERY_SHA
-    sig_path = base + "/" + SD_RECOVERY_SIG
-    cfg_path = base + "/" + SD_CONFIG_FILE
-    has_bin = _file_exists(bin_path)
+    bst = _stat(base + "/" + SD_RECOVERY_BIN)
+    has_bin = _is_reg_file(bst)
     return {
         "mounted": True,
         "root": base,
         "has_recovery_bin": has_bin,
-        "recovery_size": _file_size(bin_path) if has_bin else 0,
-        "has_sha256": _file_exists(sha_path),
-        "has_sig": _file_exists(sig_path),
-        "has_config": _file_exists(cfg_path),
+        "recovery_size": int(bst[6]) if has_bin else 0,
+        "has_sha256": _is_reg_file(_stat(base + "/" + SD_RECOVERY_SHA)),
+        "has_sig": _is_reg_file(_stat(base + "/" + SD_RECOVERY_SIG)),
+        "has_config": _is_reg_file(_stat(base + "/" + SD_CONFIG_FILE)),
     }
 
 
@@ -275,16 +250,9 @@ def apply_sd_recovery(root=None, flash_recovery=True, restore_config=True):
       against optional `pylotos-recovery.sha256`, and optional ECDSA-P256 `.sig`) and
       streams it into `ota_1` via `sys_ota.flash_recovery_*`.
     """
-    import binascii
-    import hashlib
-
-    try:
-        import json
-    except ImportError:
-        import ujson as json  # type: ignore
-
     import sys_ota
 
+    from pylotos._compat import binascii, hashlib, json
     from pylotos.config import DEFAULTS, cfg
     from pylotos.ota import constant_time_eq, validate_app_header
 
@@ -318,22 +286,21 @@ def apply_sd_recovery(root=None, flash_recovery=True, restore_config=True):
 
     if flash_recovery and info["has_recovery_bin"]:
         bin_path = base + "/" + SD_RECOVERY_BIN
-        fsize = _file_size(bin_path)
+        fsize = info["recovery_size"]
         if fsize <= 36:
             raise ValueError("pylotos-recovery.bin too small")
 
         # Pass 1: validate ESP-IDF app header & compute streaming SHA-256
         h = hashlib.sha256()
-        first_hdr = b""
-        with open(bin_path, "rb") as fp:
-            while True:
-                chunk = fp.read(4096)
-                if not chunk:
-                    break
-                if len(first_hdr) < 36:
-                    first_hdr += chunk[: 36 - len(first_hdr)]
-                h.update(chunk)
-        ok_hdr, hdr_msg = validate_app_header(first_hdr)
+        hdr_buf = bytearray()
+
+        def _hash_cb(chunk):
+            if len(hdr_buf) < 36:
+                hdr_buf.extend(chunk[: 36 - len(hdr_buf)])
+            h.update(chunk)
+
+        _read_chunks(bin_path, _hash_cb)
+        ok_hdr, hdr_msg = validate_app_header(bytes(hdr_buf))
         if not ok_hdr:
             raise ValueError("Invalid pylotos-recovery.bin header: {}".format(hdr_msg))
         computed_sha = binascii.hexlify(h.digest()).decode("utf-8").lower()
@@ -352,12 +319,7 @@ def apply_sd_recovery(root=None, flash_recovery=True, restore_config=True):
 
         try:
             sys_ota.flash_recovery_begin(fsize, computed_sha, sig_str)
-            with open(bin_path, "rb") as fp:
-                while True:
-                    chunk = fp.read(4096)
-                    if not chunk:
-                        break
-                    sys_ota.flash_recovery_write(chunk)
+            _read_chunks(bin_path, sys_ota.flash_recovery_write)
             got_sha = sys_ota.flash_recovery_finish()
         except Exception:
             if hasattr(sys_ota, "flash_recovery_abort"):

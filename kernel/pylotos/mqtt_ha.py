@@ -5,14 +5,20 @@ from `hal.describe()`, forwards OS Event Bus (`pylotos.events`) telemetry, and v
 incoming MQTT command topics through `pylotos.policy`.
 """
 
-import asyncio
-import json
 import struct
 
 import hal
 
+from pylotos._compat import asyncio, json
 from pylotos.config import cfg
 from pylotos.policy import evaluate as policy_evaluate
+
+_HA_SENSORS = (
+    "|heap_free|Heap Free|B|data_size\n"
+    "|uptime_s|Uptime|s|duration\n"
+    "battery|battery_pct|Battery|%|battery\n"
+    "wifi|wifi_rssi|Wi-Fi RSSI|dBm|signal_strength"
+)
 
 
 def _encode_remaining_len(n):
@@ -33,6 +39,10 @@ def _encode_str(s):
     return struct.pack(">H", len(b)) + b
 
 
+def _pkt(hdr, body):
+    return bytes((hdr,)) + _encode_remaining_len(len(body)) + body
+
+
 def build_connect_packet(client_id, username="", password="", keepalive=60):
     """Build an MQTT 3.1.1 CONNECT packet."""
     flags = 0x02  # CleanSession
@@ -43,23 +53,18 @@ def build_connect_packet(client_id, username="", password="", keepalive=60):
     if password:
         flags |= 0x40
         payload.extend(_encode_str(password))
-    var_hdr = b"\x00\x04MQTT\x04" + bytes((flags,)) + struct.pack(">H", keepalive)
-    body = var_hdr + bytes(payload)
-    return b"\x10" + _encode_remaining_len(len(body)) + body
+    return _pkt(0x10, b"\x00\x04MQTT\x04" + bytes((flags,)) + struct.pack(">H", keepalive) + bytes(payload))
 
 
 def build_publish_packet(topic, payload, retain=False):
     """Build an MQTT 3.1.1 QoS-0 PUBLISH packet."""
     p = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
-    body = _encode_str(topic) + p
-    hdr = 0x31 if retain else 0x30
-    return bytes((hdr,)) + _encode_remaining_len(len(body)) + body
+    return _pkt(0x31 if retain else 0x30, _encode_str(topic) + p)
 
 
 def build_subscribe_packet(packet_id, topic):
     """Build an MQTT 3.1.1 QoS-0 SUBSCRIBE packet."""
-    body = struct.pack(">H", packet_id & 0xFFFF) + _encode_str(topic) + b"\x00"
-    return b"\x82" + _encode_remaining_len(len(body)) + body
+    return _pkt(0x82, struct.pack(">H", packet_id & 0xFFFF) + _encode_str(topic) + b"\x00")
 
 
 def build_ha_discovery_messages(node_id=None, prefix="homeassistant"):
@@ -67,34 +72,29 @@ def build_ha_discovery_messages(node_id=None, prefix="homeassistant"):
     info = hal.describe()
     bid = str(info.get("board_id", "pylotos"))
     nid = node_id or bid
-    base = "pylotos/" + nid
+    uid_pfx = "pylotos_" + nid
+    state_topic = "pylotos/" + nid + "/state"
     device = {
-        "identifiers": ["pylotos_" + nid],
+        "identifiers": [uid_pfx],
         "name": str(info.get("board_name", bid)),
         "manufacturer": "PylotOS",
         "model": bid,
         "sw_version": str(info.get("kernel_version", "0.1.0")),
     }
-    sensors = [
-        ("heap_free", "Heap Free", "B", "data_size", "{{ value_json.heap_free }}"),
-        ("uptime_s", "Uptime", "s", "duration", "{{ value_json.uptime_s }}"),
-    ]
-    caps = info.get("caps") or []
-    if "battery" in caps:
-        sensors.append(("battery_pct", "Battery", "%", "battery", "{{ value_json.battery_pct }}"))
-    if "wifi" in caps:
-        sensors.append(("wifi_rssi", "Wi-Fi RSSI", "dBm", "signal_strength", "{{ value_json.wifi_rssi }}"))
-
+    caps = info.get("caps") or ()
     msgs = []
-    for key, label, unit, dev_cls, tpl in sensors:
-        topic = prefix + "/sensor/pylotos_" + nid + "/" + key + "/config"
+    for row in _HA_SENSORS.split("\n"):
+        cap, key, label, unit, dev_cls = row.split("|")
+        if cap and cap not in caps:
+            continue
+        topic = "{}/sensor/{}/{}/config".format(prefix, uid_pfx, key)
         doc = {
             "name": label,
-            "unique_id": "pylotos_" + nid + "_" + key,
-            "state_topic": base + "/state",
+            "unique_id": uid_pfx + "_" + key,
+            "state_topic": state_topic,
             "unit_of_measurement": unit,
             "device_class": dev_cls,
-            "value_template": tpl,
+            "value_template": "{{ value_json." + key + " }}",
             "device": device,
         }
         msgs.append((topic, json.dumps(doc)))

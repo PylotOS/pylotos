@@ -1,7 +1,8 @@
 """Industrial Modbus RTU (CRC-16) and Modbus TCP (MBAP) codec & async client."""
 
-import asyncio
 import struct
+
+from pylotos._compat import asyncio
 
 
 def modbus_crc16(data):
@@ -10,18 +11,18 @@ def modbus_crc16(data):
     for b in data:
         crc ^= b
         for _ in range(8):
-            if crc & 1:
-                crc = (crc >> 1) ^ 0xA001
-            else:
-                crc >>= 1
+            crc = ((crc >> 1) ^ 0xA001) if (crc & 1) else (crc >> 1)
     return crc & 0xFFFF
+
+
+def _pdu(unit_id, func_code, pdu_payload):
+    return bytes((unit_id & 0xFF, func_code & 0xFF)) + bytes(pdu_payload)
 
 
 def build_rtu_frame(unit_id, func_code, pdu_payload):
     """Wrap `(unit_id, func_code, pdu_payload)` into a CRC-16 protected Modbus RTU frame."""
-    body = bytes((unit_id & 0xFF, func_code & 0xFF)) + bytes(pdu_payload)
-    crc = modbus_crc16(body)
-    return body + struct.pack("<H", crc)
+    body = _pdu(unit_id, func_code, pdu_payload)
+    return body + struct.pack("<H", modbus_crc16(body))
 
 
 def parse_rtu_frame(frame):
@@ -29,9 +30,7 @@ def parse_rtu_frame(frame):
     if not frame or len(frame) < 4:
         raise ValueError("short Modbus RTU frame")
     body = bytes(frame[:-2])
-    got = struct.unpack("<H", frame[-2:])[0]
-    exp = modbus_crc16(body)
-    if got != exp:
+    if struct.unpack("<H", frame[-2:])[0] != modbus_crc16(body):
         raise ValueError("Modbus RTU CRC mismatch")
     return body[0], body[1], body[2:]
 
@@ -48,7 +47,7 @@ def build_write_single_pdu(reg_addr, value):
 
 def build_tcp_frame(tx_id, unit_id, func_code, pdu_payload):
     """Build a Modbus TCP MBAP frame (`tx_id, proto=0, length, unit_id, fc, payload`)."""
-    pdu = bytes((unit_id & 0xFF, func_code & 0xFF)) + bytes(pdu_payload)
+    pdu = _pdu(unit_id, func_code, pdu_payload)
     return struct.pack(">HHH", tx_id & 0xFFFF, 0, len(pdu)) + pdu
 
 
@@ -59,9 +58,7 @@ def parse_tcp_frame(frame):
     tx_id, proto, length = struct.unpack(">HHH", frame[:6])
     if proto != 0 or len(frame) < 6 + length or length < 2:
         raise ValueError("invalid Modbus TCP MBAP header")
-    unit_id = frame[6]
-    func_code = frame[7]
-    return tx_id, unit_id, func_code, bytes(frame[8 : 6 + length])
+    return tx_id, frame[6], frame[7], bytes(frame[8 : 6 + length])
 
 
 class ModbusTcpClient:
@@ -84,15 +81,14 @@ class ModbusTcpClient:
         self._writer.write(req)
         await self._writer.drain()
         hdr = await self._reader.readexactly(6)
-        _tid, _proto, length = struct.unpack(">HHH", hdr)
+        length = struct.unpack(">HHH", hdr)[2]
         body = await self._reader.readexactly(length)
         _, _, fc, payload = parse_tcp_frame(hdr + body)
         if fc & 0x80:
             raise OSError("Modbus exception code " + str(payload[0] if payload else 0))
-        bc = payload[0]
         regs = []
-        for i in range(1, 1 + bc, 2):
-            regs.append(struct.unpack(">H", payload[i : i + 2])[0])
+        for i in range(1, 1 + payload[0], 2):
+            regs.append(struct.unpack_from(">H", payload, i)[0])
         return regs
 
     async def close(self):
