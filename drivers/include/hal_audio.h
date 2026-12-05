@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -36,9 +37,9 @@ typedef struct {
     int i2s_ws_gpio;
     int i2s_dout_gpio;
     int buzzer_gpio;
-    /* Optional full-duplex RX / microphone wiring (0 or -1 when omitted in legacy board structs) */
-    int i2s_din_gpio;       /**< I2S SDIN / PDM data GPIO (`<= 0` if RX absent) */
-    int i2s_mclk_gpio;      /**< Optional MCLK GPIO (`<= 0` if derived from BCLK) */
+    /* Optional full-duplex RX / microphone wiring (must be explicitly `-1` when absent) */
+    int i2s_din_gpio;       /**< I2S SDIN / PDM data GPIO (`-1` if RX absent; `>= 0` valid) */
+    int i2s_mclk_gpio;      /**< Optional MCLK GPIO (`-1` if derived from BCLK; `>= 0` valid) */
     uint8_t mic_i2c_addr;   /**< Optional secondary mic ADC (e.g. `0x40` ES7210 on CoreS3) */
     bool rx_is_pdm;         /**< True when RX uses PDM microphone (SPM1423 on Cardputer/Core2) */
 } hal_audio_cfg_t;
@@ -56,6 +57,15 @@ typedef struct {
     uint32_t tx_underruns;
     uint32_t rx_overruns;
 } hal_audio_status_t;
+
+#ifndef PYLOTOS_HAS_I2S_AUDIO
+#define PYLOTOS_HAS_I2S_AUDIO 1
+#endif
+#ifndef PYLOTOS_HAS_BUZZER
+#define PYLOTOS_HAS_BUZZER 1
+#endif
+
+#if PYLOTOS_HAS_I2S_AUDIO || PYLOTOS_HAS_BUZZER
 
 /** @brief Record the board's audio wiring (lazy hardware init on first open/beep). */
 esp_err_t hal_audio_init(const hal_audio_cfg_t *cfg);
@@ -80,6 +90,60 @@ esp_err_t hal_audio_close(void);
 
 /** @brief Query audio driver capabilities and streaming telemetry counters. */
 void hal_audio_get_status(hal_audio_status_t *out);
+
+#else /* !PYLOTOS_HAS_I2S_AUDIO && !PYLOTOS_HAS_BUZZER */
+
+static inline esp_err_t hal_audio_init(const hal_audio_cfg_t *cfg) {
+    (void)cfg;
+    return ESP_OK;
+}
+
+static inline esp_err_t hal_audio_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume_pct) {
+    (void)freq_hz;
+    (void)duration_ms;
+    (void)volume_pct;
+    return ESP_OK;
+}
+
+static inline esp_err_t hal_audio_open(uint32_t sample_rate_hz, uint8_t channels, bool enable_rx,
+                                       uint8_t volume_pct) {
+    (void)sample_rate_hz;
+    (void)channels;
+    (void)enable_rx;
+    (void)volume_pct;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+static inline int32_t hal_audio_write(const uint8_t *pcm, size_t len, uint32_t timeout_ms) {
+    (void)pcm;
+    (void)len;
+    (void)timeout_ms;
+    return -1;
+}
+
+static inline int32_t hal_audio_read_into(uint8_t *dst, size_t max_len, uint32_t timeout_ms) {
+    (void)dst;
+    (void)max_len;
+    (void)timeout_ms;
+    return -1;
+}
+
+static inline esp_err_t hal_audio_set_volume(uint8_t volume_pct) {
+    (void)volume_pct;
+    return ESP_OK;
+}
+
+static inline esp_err_t hal_audio_close(void) {
+    return ESP_OK;
+}
+
+static inline void hal_audio_get_status(hal_audio_status_t *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+    }
+}
+
+#endif /* PYLOTOS_HAS_I2S_AUDIO || PYLOTOS_HAS_BUZZER */
 
 #ifdef __cplusplus
 }

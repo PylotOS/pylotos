@@ -2,15 +2,13 @@
 
 import gc
 import os
-import time
 
 import hal
 
+from pylotos._compat import mem_free, sleep_ms
 from pylotos.post import format_crash_qr_payload, resolve_i2c_chip_name
 from pylotos.ui import theme
 from pylotos.ui.widgets import MenuList, draw_footer, draw_status_bar
-
-_sleep_ms = getattr(time, "sleep_ms", lambda ms: time.sleep(ms / 1000.0))
 
 
 class DiagnosticsScreen:
@@ -49,13 +47,16 @@ class DiagnosticsScreen:
         if hasattr(hal, "beep"):
             for freq in (523, 659, 784):
                 hal.beep(freq, 55, 45)
-                _sleep_ms(20)
+                sleep_ms(20)
 
     def _scan_i2c_named(self, port=0):
-        raw = hal.i2c_scan(port) if hasattr(hal, "i2c_scan") else []
+        raw = hal.i2c_scan(port) if hasattr(hal, "i2c_scan") else ()
         board_id = hal.board_info().get("board_id", "") if hasattr(hal, "board_info") else ""
         pmic = hal.power_status().get("pmic", "") if hasattr(hal, "power_status") else ""
-        return [(a, resolve_i2c_chip_name(a, board_id, pmic, "I2C Periph")) for a in raw]
+        out = []
+        for a in raw:
+            out.append((a, resolve_i2c_chip_name(a, board_id, pmic, "I2C Periph")))
+        return out
 
     def _load_coredump(self):
         if hasattr(hal, "coredump_info"):
@@ -91,7 +92,7 @@ class DiagnosticsScreen:
 
         if not evt:
             return
-        etype, code, _ch, _mod, _x, _y = evt
+        etype, code = evt[0], evt[1]
 
         if self.mode == "input":
             self.last_evt = evt
@@ -131,20 +132,11 @@ class DiagnosticsScreen:
         if self.mode == "menu":
             self.menu.draw(cv)
             return
-        if self.mode == "input":
-            self._draw_input_tester(cv)
-        elif self.mode == "display":
-            self._draw_display_tester(cv)
-        elif self.mode == "i2c":
-            self._draw_i2c_scanner(cv)
-        elif self.mode == "imu":
-            self._draw_imu_monitor(cv)
-        elif self.mode == "power":
-            self._draw_power_monitor(cv)
-        elif self.mode == "coredump":
-            self._draw_coredump_viewer(cv)
+        fn = getattr(self, "_draw_" + self.mode, None)
+        if fn is not None:
+            fn(cv)
 
-    def _draw_input_tester(self, cv):
+    def _draw_input(self, cv):
         cv.fill(theme.BG_MIDNIGHT)
         has_kbd = bool(hal.has_cap("keyboard")) if hasattr(hal, "has_cap") else False
         draw_status_bar(cv, "Key Matrix Test" if has_kbd else "Input Test")
@@ -152,10 +144,7 @@ class DiagnosticsScreen:
 
         if self.last_evt:
             et, code, ch, mod, x, y = self.last_evt
-            info = "code=0x{:02X} ch='{}' m={:X} ({},{})".format(
-                code, ch or "-", mod, x, y
-            )
-            cv.text(info, 4, 20, theme.CYAN, max_chars=(cv.width - 8) // 8)
+            cv.text("code=0x{:02X} ch='{}' m={:X} ({},{})".format(code, ch or "-", mod, x, y), 4, 20, theme.CYAN, max_chars=(cv.width - 8) // 8)
             if et == theme.EVT_TOUCH:
                 cv.hline(max(0, x - 6), y, 13, theme.GOLD_HI)
                 cv.vline(x, max(16, y - 6), 13, theme.GOLD_HI)
@@ -167,78 +156,45 @@ class DiagnosticsScreen:
             cell_w = max(8, (cv.width - 12) // 14)
             cell_h = max(12, (cv.height - 52) // 4)
             gx0 = (cv.width - cell_w * 14) // 2
-            gy0 = 34
             for r in range(4):
                 for c in range(14):
                     held = ((bits >> (r * 14 + c)) & 1) != 0
-                    cx = gx0 + c * cell_w
-                    cy = gy0 + r * cell_h
-                    cv.fill_rect(
-                        cx + 1,
-                        cy + 1,
-                        cell_w - 2,
-                        cell_h - 2,
-                        theme.GOLD if held else theme.BG_SURFACE,
-                    )
-                    cv.rect(
-                        cx + 1,
-                        cy + 1,
-                        cell_w - 2,
-                        cell_h - 2,
-                        theme.CYAN if held else theme.BORDER_SLATE,
-                    )
+                    cx, cy = gx0 + c * cell_w + 1, 35 + r * cell_h
+                    cv.fill_rect(cx, cy, cell_w - 2, cell_h - 2, theme.GOLD if held else theme.BG_SURFACE)
+                    cv.rect(cx, cy, cell_w - 2, cell_h - 2, theme.CYAN if held else theme.BORDER_SLATE)
 
-    def _draw_display_tester(self, cv):
-        if self.color_step == 0:
-            cols = (
-                theme.BG_MIDNIGHT,
-                theme.BG_SURFACE,
-                theme.CYAN,
-                theme.GOLD,
-                theme.GREEN,
-                theme.RED,
-                theme.WHITE,
-            )
+    def _draw_display(self, cv):
+        st = self.color_step
+        if st == 0:
+            cols = (theme.BG_MIDNIGHT, theme.BG_SURFACE, theme.CYAN, theme.GOLD, theme.GREEN, theme.RED, theme.WHITE)
             bw = max(1, cv.width // len(cols))
             for i, col in enumerate(cols):
                 x = i * bw
-                w = (cv.width - x) if i == len(cols) - 1 else bw
-                cv.fill_rect(x, 0, w, cv.height, col)
+                cv.fill_rect(x, 0, (cv.width - x) if i == len(cols) - 1 else bw, cv.height, col)
             cv.fill_rect(6, cv.height - 18, cv.width - 12, 14, theme.BG_DARK)
             cv.text_center("2B-2 Palette (Tap:Next)", cv.height - 15, theme.WHITE)
-        elif self.color_step == 1:
-            cv.fill(theme.RED)
-            cv.text_center("PURE RED", cv.height // 2 - 4, theme.WHITE)
-        elif self.color_step == 2:
-            cv.fill(theme.GREEN)
-            cv.text_center("PURE GREEN", cv.height // 2 - 4, theme.BG_MIDNIGHT)
-        elif self.color_step == 3:
-            cv.fill(theme.CYAN)
-            cv.text_center("AVIATOR CYAN", cv.height // 2 - 4, theme.BG_MIDNIGHT)
-        elif self.color_step == 4:
-            cv.fill(theme.WHITE)
-            cv.text_center("WHITE UNIFORMITY", cv.height // 2 - 4, theme.BG_MIDNIGHT)
+        elif 1 <= st <= 4:
+            bg, lbl, fg = (
+                (theme.RED, "PURE RED", theme.WHITE),
+                (theme.GREEN, "PURE GREEN", theme.BG_MIDNIGHT),
+                (theme.CYAN, "AVIATOR CYAN", theme.BG_MIDNIGHT),
+                (theme.WHITE, "WHITE UNIFORMITY", theme.BG_MIDNIGHT),
+            )[st - 1]
+            cv.fill(bg)
+            cv.text_center(lbl, cv.height // 2 - 4, fg)
         else:
             cv.fill(theme.BG_MIDNIGHT)
             cv.rect(0, 0, cv.width, cv.height, theme.GOLD_HI)
             cv.rect(2, 2, cv.width - 4, cv.height - 4, theme.CYAN)
-            cv.text_center(
-                "{}x{} PIXEL BORDER".format(cv.width, cv.height),
-                cv.height // 2 - 4,
-                theme.WHITE,
-            )
+            cv.text_center("{}x{} PIXEL BORDER".format(cv.width, cv.height), cv.height // 2 - 4, theme.WHITE)
 
-    def _draw_i2c_scanner(self, cv):
+    def _draw_i2c(self, cv):
         cv.fill(theme.BG_MIDNIGHT)
         hdr = "I2C0 Bus ({})".format(len(self.i2c_list))
         if hasattr(hal, "bus_info"):
             for entry in hal.bus_info().get("i2c", ()):
                 if entry.get("port") == 0:
-                    hdr = "I2C0 ({}) tx:{} e:{}".format(
-                        len(self.i2c_list),
-                        entry.get("tx_count", 0),
-                        entry.get("err_count", 0),
-                    )
+                    hdr = "I2C0 ({}) tx:{} e:{}".format(len(self.i2c_list), entry.get("tx_count", 0), entry.get("err_count", 0))
                     break
         draw_status_bar(cv, hdr)
         draw_footer(cv, "Enter:Rescan  Esc:Back")
@@ -251,20 +207,15 @@ class DiagnosticsScreen:
             cv.text(name, 46, y, theme.WHITE, max_chars=(cv.width - 50) // 8)
             y += 13
 
-    def _draw_power_monitor(self, cv):
+    def _draw_power(self, cv):
         cv.fill(theme.BG_MIDNIGHT)
         draw_status_bar(cv, "Power & Memory")
         draw_footer(cv, "Any key:Back")
         if getattr(cv, "is_first_band", True) or not self._pwr_rows:
             pwr = hal.power_status() if hasattr(hal, "power_status") else {}
-            mem = (
-                hal.mem_info()
-                if hasattr(hal, "mem_info")
-                else hal.describe().get("memory", {})
-            )
+            mem = hal.mem_info() if hasattr(hal, "mem_info") else hal.describe().get("memory", {})
             gc.collect()
-            free_fn = getattr(gc, "mem_free", lambda: 0)
-            heap_kb = int(mem.get("heap_free_bytes", free_fn())) // 1024
+            heap_kb = int(mem.get("heap_free_bytes", mem_free())) // 1024
             min_kb = int(mem.get("heap_min_free_bytes", heap_kb * 1024)) // 1024
             blk_kb = int(mem.get("heap_largest_block_bytes", 0)) // 1024
             psram_kb = int(mem.get("psram_bytes", 0)) // 1024
@@ -275,14 +226,11 @@ class DiagnosticsScreen:
             except Exception:
                 vfs_kb = 0
             cstats = getattr(cv, "stats", {})
-            if pwr.get("present"):
-                bat_str = "{}mV {}%{}".format(
-                    pwr.get("battery_mv", 0),
-                    pwr.get("battery_pct", 0),
-                    " CHG" if pwr.get("charging") else "",
-                )
-            else:
-                bat_str = "USB Only"
+            bat_str = (
+                "{}mV {}%{}".format(pwr.get("battery_mv", 0), pwr.get("battery_pct", 0), " CHG" if pwr.get("charging") else "")
+                if pwr.get("present")
+                else "USB Only"
+            )
             pmic_str = str(pwr.get("pmic", "NONE"))
             cur_ma = int(pwr.get("current_ma", 0) or 0)
             vbus_mv = int(pwr.get("vbus_mv", 0) or 0)
@@ -299,11 +247,7 @@ class DiagnosticsScreen:
                 ("Heap:", "{}K (min {}K)".format(heap_kb, min_kb)),
                 ("MaxBlk:", "{}K  OOM:{}".format(blk_kb, oom_cnt)),
                 ("PSRAM/FS:", "{}K / {}K".format(psram_kb, vfs_kb)),
-                ("UI Band:", "{}p/{}s ({}B)".format(
-                    cstats.get("pushed", 0),
-                    cstats.get("skipped", 0),
-                    cstats.get("buf_bytes", 0),
-                )),
+                ("UI Band:", "{}p/{}s ({}B)".format(cstats.get("pushed", 0), cstats.get("skipped", 0), cstats.get("buf_bytes", 0))),
             ]
 
         y = 20
@@ -312,50 +256,35 @@ class DiagnosticsScreen:
             cv.text(v, 78, y, theme.CYAN, max_chars=max(4, (cv.width - 82) // 8))
             y += 13
 
-    def _draw_imu_monitor(self, cv):
+    def _draw_imu(self, cv):
         from pylotos import sensors
 
         cv.fill(theme.BG_MIDNIGHT)
+        draw_footer(cv, "Any key:Back")
         dev = sensors.imu(0)
         if dev is None:
             draw_status_bar(cv, "6-Axis IMU")
-            draw_footer(cv, "Any key:Back")
             cv.text_center("No onboard IMU on I2C0", cv.height // 2 - 4, theme.MUTED)
             return
         try:
             sample = dev.read()
         except Exception as exc:
             draw_status_bar(cv, "IMU Error")
-            draw_footer(cv, "Any key:Back")
             cv.text(str(exc), 6, 24, theme.RED, max_chars=max(6, (cv.width - 12) // 8))
             return
 
         t_lbl = " {:.1f}C".format(sample["temp_c"]) if sample.get("temp_c") is not None else ""
         draw_status_bar(cv, "{} {}{}".format(sample["chip"], sample["addr"], t_lbl))
-        draw_footer(cv, "Any key:Back")
 
         ax, ay, az = sample["accel"]
         gx, gy, gz = sample["gyro"]
         max_c = max(8, (cv.width - 12) // 8)
         cv.text("Acc(g):", 6, 20, theme.MUTED, max_c)
-        cv.text(
-            "X:{:+.2f} Y:{:+.2f} Z:{:+.2f}".format(ax, ay, az),
-            6,
-            32,
-            theme.CYAN,
-            max_c,
-        )
+        cv.text("X:{:+.2f} Y:{:+.2f} Z:{:+.2f}".format(ax, ay, az), 6, 32, theme.CYAN, max_c)
         if cv.height >= 64:
             cv.text("Gyro(dps):", 6, 48, theme.MUTED, max_c)
-            cv.text(
-                "X:{:+.0f} Y:{:+.0f} Z:{:+.0f}".format(gx, gy, gz),
-                6,
-                60,
-                theme.GOLD_HI,
-                max_c,
-            )
+            cv.text("X:{:+.0f} Y:{:+.0f} Z:{:+.0f}".format(gx, gy, gz), 6, 60, theme.GOLD_HI, max_c)
         if cv.height >= 120 and cv.width >= 160:
-            # Visual tilt bubble target on the lower/right area
             r = 18
             cx = cv.width - r - 10
             cy = min(cv.height - r - 18, 92)
@@ -366,31 +295,32 @@ class DiagnosticsScreen:
             by = cy - max(-r + 3, min(r - 3, int(ay * r)))
             cv.fill_rect(bx - 2, by - 2, 5, 5, theme.GREEN)
 
-    def _draw_coredump_viewer(self, cv):
+    def _draw_coredump(self, cv):
         cv.fill(theme.BG_MIDNIGHT)
         cd = self.cd_info or {}
-        present = bool(cd.get("present", False))
+        present = bool(cd.get("present"))
         draw_status_bar(cv, "Crash Core Dump")
         draw_footer(cv, "Enter:Erase  Esc:Back" if present else "Any key:Back")
         max_c = max(8, (cv.width - 12) // 8)
         if not present:
-            msg = "No crash dump stored" if cd.get("enabled", True) else "Core dump disabled"
-            cv.text_center(msg, cv.height // 2 - 4, theme.GREEN if cd.get("enabled", True) else theme.MUTED)
+            en = cd.get("enabled", True)
+            cv.text_center("No crash dump stored" if en else "Core dump disabled", cv.height // 2 - 4, theme.GREEN if en else theme.MUTED)
             return
 
         size_kb = max(1, int(cd.get("size", 0) or 0) // 1024)
-        task = str(cd.get("task", "") or "-")
-        pc = str(cd.get("pc", "") or "0x0")
         bt = cd.get("backtrace") or ()
         reason = str(cd.get("reason", "") or "")
         code = format_crash_qr_payload(cd)
         rows = [
             ("Size:", "{} KB (ELF)".format(size_kb), theme.GOLD_HI),
-            ("Task:", task, theme.CYAN),
-            ("PC:", pc, theme.RED),
+            ("Task:", str(cd.get("task", "") or "-"), theme.CYAN),
+            ("PC:", str(cd.get("pc", "") or "0x0"), theme.RED),
         ]
         if bt:
-            rows.append(("BT:", " ".join(str(x) for x in bt[:2]), theme.WHITE))
+            bt_s = []
+            for x in bt[:2]:
+                bt_s.append(str(x))
+            rows.append(("BT:", " ".join(bt_s), theme.WHITE))
         if reason:
             rows.append(("Why:", reason, theme.MUTED))
         y = 20

@@ -1,19 +1,16 @@
 """Cooperative PylotOS shell orchestrating POST, LCD UI, Wi-Fi, and USB TTY (`pylotos.os`)."""
 
-try:
-    import asyncio
-except ImportError:
-    import uasyncio as asyncio  # type: ignore
-
-try:
-    import binascii
-except ImportError:
-    import ubinascii as binascii  # type: ignore
-
-import time
-
 import hal
 
+from pylotos._compat import (
+    asleep_ms,
+    asyncio,
+    binascii,
+    hard_reset,
+    ticks_add,
+    ticks_diff,
+    ticks_ms,
+)
 from pylotos.admin import AdminController
 from pylotos.apps.app_runner import AppRunnerScreen, consume_boot_once_app
 from pylotos.apps.diagnostics import DiagnosticsScreen
@@ -21,12 +18,7 @@ from pylotos.apps.launcher import LauncherScreen
 from pylotos.apps.settings import ControlCenterScreen
 from pylotos.captive_dns import captive_dns
 from pylotos.config import cfg
-from pylotos.events import (
-    TOPIC_INPUT_HOTKEY,
-    TOPIC_POWER_BATTERY,
-    TOPIC_WIFI_CHANGED,
-    events,
-)
+from pylotos.events import TOPIC_INPUT_HOTKEY, TOPIC_POWER_BATTERY, TOPIC_WIFI_CHANGED, events
 from pylotos.git_sync import git_sync
 from pylotos.improv import improv_ble
 from pylotos.lan_ota import LanOtaServer
@@ -42,21 +34,24 @@ from pylotos.ui.widgets import ConfirmDialog, draw_footer, draw_status_bar
 from pylotos.web_service import WebService
 from pylotos.wifi import wifi
 
-_ticks_ms = getattr(time, "ticks_ms", lambda: int(time.monotonic() * 1000))
-_ticks_diff = getattr(time, "ticks_diff", lambda a, b: a - b)
-_ticks_add = getattr(time, "ticks_add", lambda a, b: a + b)
+
+def _safe(fn, *args):
+    try:
+        return fn(*args)
+    except Exception:
+        return None
+
+
+def _safe_hal(name, *args):
+    fn = getattr(hal, name, None)
+    return _safe(fn, *args) if fn is not None else None
 
 
 def _encode_rle_band_py(scr_w, scr_h, x, y, w, h, buf):
     """Pure-Python RLE-565 + Base64 fallback matching `panel_mipi_spi.c`."""
-    mv = memoryview(buf)
-    total = w * h
-    out = bytearray()
-    i = 0
+    mv, total, out, i = memoryview(buf), w * h, bytearray(), 0
     while i < total:
-        lo0 = mv[i * 2]
-        hi0 = mv[i * 2 + 1]
-        run = 1
+        lo0, hi0, run = mv[i * 2], mv[i * 2 + 1], 1
         while run < 128 and (i + run) < total:
             off = (i + run) * 2
             if mv[off] != lo0 or mv[off + 1] != hi0:
@@ -81,8 +76,7 @@ def _encode_rle_band_py(scr_w, scr_h, x, y, w, h, buf):
                 out.append(mv[i * 2 + 1])
                 i += 1
     b64 = binascii.b2a_base64(bytes(out)).strip()
-    hdr = "@@PYFB:R,{},{},{},{},{},{},".format(scr_w, scr_h, x, y, w, h).encode("utf-8")
-    return hdr + b64 + b"\r\n"
+    return "@@PYFB:R,{},{},{},{},{},{},".format(scr_w, scr_h, x, y, w, h).encode("utf-8") + b64 + b"\r\n"
 
 
 class PylotOSShell:
@@ -117,8 +111,8 @@ class PylotOSShell:
         self._post_health_ok = True
         self._boot_confirmed = False
         self._boot_fail_cleared = False
-        self._last_activity_ms = _ticks_ms()
-        self._power_stage = "active"  # "active" | "dim" | "sleep"
+        self._last_activity_ms = ticks_ms()
+        self._power_stage = "active"
         self._wifi_ps_active = False
         self._dfs_idle_active = False
         self._web_retry_after_ms = 0
@@ -127,11 +121,10 @@ class PylotOSShell:
 
     def _has_active_net_servers(self):
         """Return True when any LAN/Web/Admin/SSH server is running and expects low latency."""
-        if getattr(self.lan_ota, "is_running", False):
-            return True
         ws = self.web_svc
         return bool(
-            getattr(ws, "running", False)
+            getattr(self.lan_ota, "is_running", False)
+            or getattr(ws, "running", False)
             or getattr(ws, "admin_running", False)
             or getattr(ws, "ssh_running", False)
         )
@@ -144,36 +137,20 @@ class PylotOSShell:
             return False
         if self._wifi_ps_active:
             self._wifi_ps_active = False
-            try:
-                wifi.set_power_save(False)
-            except Exception:
-                pass
-        if self._dfs_idle_active:
-            self._dfs_idle_active = False
-        if hasattr(hal, "pm_configure"):
-            try:
-                hal.pm_configure(0, 80, False)
-            except Exception:
-                pass
+            _safe(wifi.set_power_save, False)
+        self._dfs_idle_active = False
+        _safe_hal("pm_configure", 0, 80, False)
         return True
 
     def note_activity(self, now_ms=None):
         """Record user/remote interaction and immediately wake dimmed or sleeping display/radio."""
-        self._last_activity_ms = _ticks_ms() if now_ms is None else int(now_ms)
+        self._last_activity_ms = ticks_ms() if now_ms is None else int(now_ms)
         if self._power_stage == "active":
             return False
-        prev = self._power_stage
-        self._power_stage = "active"
-        if prev == "sleep" and hasattr(hal, "display_sleep"):
-            try:
-                hal.display_sleep(False)
-            except Exception:
-                pass
-        if hasattr(hal, "display_backlight"):
-            try:
-                hal.display_backlight(int(cfg.get("brightness", 80) or 80))
-            except Exception:
-                pass
+        prev, self._power_stage = self._power_stage, "active"
+        if prev == "sleep":
+            _safe_hal("display_sleep", False)
+        _safe_hal("display_backlight", int(cfg.get("brightness", 80) or 80))
         self.wake_radio()
         self._dirty = True
         return True
@@ -183,72 +160,36 @@ class PylotOSShell:
         sleep_sec = int(cfg.get("sleep_sec", 120) or 0)
         if sleep_sec <= 0 or ota_mgr.busy or ota_mgr.stage == "rebooting":
             return self._power_stage
-        now = _ticks_ms() if now_ms is None else int(now_ms)
-        idle_ms = _ticks_diff(now, self._last_activity_ms)
+        idle_ms = ticks_diff(ticks_ms() if now_ms is None else int(now_ms), self._last_activity_ms)
         full_ms = sleep_sec * 1000
-        dim_ms = full_ms // 2
         if idle_ms >= full_ms and self._power_stage != "sleep":
             self._power_stage = "sleep"
-            if self.cv.present and hasattr(hal, "display_sleep"):
-                try:
-                    hal.display_sleep(True)
-                except Exception:
-                    pass
-            elif self.cv.present and hasattr(hal, "display_backlight"):
-                try:
-                    hal.display_backlight(0)
-                except Exception:
-                    pass
-            # On battery (not charging), apply safe DFS; only enable Wi-Fi modem-sleep
-            # and tickless auto light sleep when no LAN servers are listening or when
-            # explicitly opted in via `cfg['wifi_power_save']`, so OTA/Admin/SSH stay
-            # reachable without ARP/beacon drops.
-            pwr = hal.power_status() if hasattr(hal, "power_status") else {}
-            on_battery = (
-                bool(pwr.get("present"))
-                and int(pwr.get("battery_mv", 0) or 0) > 2500
-                and not bool(pwr.get("charging"))
-            )
-            if on_battery:
-                allow_radio_sleep = bool(cfg.get("wifi_power_save", False)) or (
-                    not self._has_active_net_servers()
-                )
-                if allow_radio_sleep:
-                    if wifi.set_power_save(True):
-                        self._wifi_ps_active = True
-                    if hasattr(hal, "pm_configure"):
-                        try:
-                            hal.pm_configure(0, 80, True)
-                            self._dfs_idle_active = True
-                        except Exception:
-                            pass
-                elif hasattr(hal, "pm_configure"):
+            if self.cv.present:
+                _safe_hal("display_sleep", True) if hasattr(hal, "display_sleep") else _safe_hal("display_backlight", 0)
+            pwr = _safe_hal("power_status") or {}
+            if pwr.get("present") and int(pwr.get("battery_mv", 0) or 0) > 2500 and not pwr.get("charging"):
+                allow_radio = bool(cfg.get("wifi_power_save", False)) or (not self._has_active_net_servers())
+                if allow_radio and wifi.set_power_save(True):
+                    self._wifi_ps_active = True
+                if hasattr(hal, "pm_configure"):
                     try:
-                        hal.pm_configure(0, 80, False)
+                        hal.pm_configure(0, 80, allow_radio)
                         self._dfs_idle_active = True
                     except Exception:
                         pass
-        elif idle_ms >= dim_ms and self._power_stage == "active":
+        elif idle_ms >= (full_ms // 2) and self._power_stage == "active":
             self._power_stage = "dim"
-            if self.cv.present and hasattr(hal, "display_backlight"):
-                br = int(cfg.get("brightness", 80) or 80)
-                try:
-                    hal.display_backlight(max(5, br // 5))
-                except Exception:
-                    pass
+            if self.cv.present:
+                _safe_hal("display_backlight", max(5, int(cfg.get("brightness", 80) or 80) // 5))
         return self._power_stage
 
     def start_app(self, name_or_path, rollback_guard_ms=0):
         """Start an installed `/apps` application on the active display."""
-        return self._screens["apps"].start_app(
-            name_or_path, cv=self.cv, rollback_guard_ms=rollback_guard_ms
-        )
+        return self._screens["apps"].start_app(name_or_path, cv=self.cv, rollback_guard_ms=rollback_guard_ms)
 
     async def start_app_async(self, name_or_path, rollback_guard_ms=0):
         """Stop any running app and start `name_or_path` asynchronously."""
-        return await self._screens["apps"].start_app_async(
-            name_or_path, cv=self.cv, rollback_guard_ms=rollback_guard_ms
-        )
+        return await self._screens["apps"].start_app_async(name_or_path, cv=self.cv, rollback_guard_ms=rollback_guard_ms)
 
     async def stop_app(self):
         """Cooperatively stop the currently running app and return to UI."""
@@ -263,12 +204,11 @@ class PylotOSShell:
 
     def show_identify(self, duration_ms=2500):
         """Show a temporary visual Locate/Identify overlay on the device display."""
-        self._identify_until_ms = _ticks_add(_ticks_ms(), max(500, int(duration_ms)))
+        self._identify_until_ms = ticks_add(ticks_ms(), max(500, int(duration_ms)))
         self._dirty = True
 
     def _draw_identify(self, cv):
-        wf = wifi.status()
-        binfo = hal.board_info()
+        wf, binfo = wifi.status(), hal.board_info()
         cv.fill(theme.BG_MIDNIGHT)
         draw_status_bar(cv, "LOCATE DEVICE")
         draw_footer(cv, "LAN OTA Identify")
@@ -277,17 +217,9 @@ class PylotOSShell:
         cv.text_center(cfg.get("hostname", "") or binfo.get("board_id", ""), 46, theme.CYAN)
         cv.text_center(wf.get("ip", "") or binfo.get("board_name", ""), 62, theme.WHITE)
 
-    def request_confirmation(
-        self, action, target="", source="LAN", timeout_ms=30000, on_result=None
-    ):
+    def request_confirmation(self, action, target="", source="LAN", timeout_ms=30000, on_result=None):
         """Show an on-device confirmation modal for a sensitive action."""
-        self._modal = ConfirmDialog(
-            action,
-            target=target,
-            source=source,
-            timeout_ms=timeout_ms,
-            on_result=on_result,
-        )
+        self._modal = ConfirmDialog(action, target=target, source=source, timeout_ms=timeout_ms, on_result=on_result)
         self._dirty = True
         return self._modal
 
@@ -296,7 +228,7 @@ class PylotOSShell:
             ota_mgr.render_overlay(cv)
         elif self._modal is not None:
             self._modal.draw(cv)
-        elif self._identify_until_ms and _ticks_diff(self._identify_until_ms, _ticks_ms()) > 0:
+        elif self._identify_until_ms and ticks_diff(self._identify_until_ms, ticks_ms()) > 0:
             self._draw_identify(cv)
         else:
             self._screens[self.active_name].draw(cv)
@@ -334,12 +266,7 @@ class PylotOSShell:
         """Emit the current UI screen over USB immediately (without flicker when cached)."""
         if not self.cv.present:
             return False
-        if (
-            not self._dirty
-            and self.cv.buf is not None
-            and self.cv._band_h == self.cv.height
-            and hasattr(hal, "display_emit_frame")
-        ):
+        if not self._dirty and self.cv.buf is not None and self.cv._band_h == self.cv.height and hasattr(hal, "display_emit_frame"):
             hal.display_emit_frame(self.cv.buf, 0, 0, self.cv.width, self.cv.height)
             return True
         prev = hal.display_stream() if hasattr(hal, "display_stream") else False
@@ -363,11 +290,7 @@ class PylotOSShell:
 
     def render_now(self):
         """Synchronously flush dirty UI state to LCD (modals take priority over running apps)."""
-        if (
-            self.cv.present
-            and (self._modal is not None or not self.app_running)
-            and not (ota_mgr.busy or ota_mgr.stage == "rebooting")
-        ):
+        if self.cv.present and (self._modal is not None or not self.app_running) and not (ota_mgr.busy or ota_mgr.stage == "rebooting"):
             self._dirty = False
             self.cv.render(self._draw_active)
 
@@ -375,21 +298,16 @@ class PylotOSShell:
         """Render active UI (or running app) bands to an RLE-565 + Base64 payload for WLAN."""
         if not self.cv.present:
             return (0, 0, 0, b"")
-        parts = []
-        enc_fn = getattr(hal, "display_encode_rle", None)
-        scr_w = self.cv.width
-        scr_h = self.cv.height
+        parts, enc_fn, scr_w, scr_h = [], getattr(hal, "display_encode_rle", None), self.cv.width, self.cv.height
 
         def _on_band(mv, x, y, w, h):
-            if enc_fn is not None:
-                parts.append(enc_fn(mv, x, y, w, h))
-            else:
-                parts.append(_encode_rle_band_py(scr_w, scr_h, x, y, w, h, mv))
+            parts.append(enc_fn(mv, x, y, w, h) if enc_fn is not None else _encode_rle_band_py(scr_w, scr_h, x, y, w, h, mv))
 
-        if ota_mgr.busy or ota_mgr.stage == "rebooting" or self._modal is not None:
-            draw_fn = self._draw_active
-        else:
-            draw_fn = getattr(self.cv, "_last_draw_fn", None) or self._draw_active
+        draw_fn = (
+            self._draw_active
+            if (ota_mgr.busy or ota_mgr.stage == "rebooting" or self._modal is not None)
+            else (getattr(self.cv, "_last_draw_fn", None) or self._draw_active)
+        )
         try:
             self.cv.capture_bands(draw_fn, _on_band)
         except Exception:
@@ -427,15 +345,11 @@ class PylotOSShell:
         """Return next queued remote key or physical HAL input event for apps."""
         if self._remote_keys:
             return self._remote_keys.pop(0)
-        if hasattr(hal, "input_poll"):
-            return hal.input_poll()
-        return None
+        return hal.input_poll() if hasattr(hal, "input_poll") else None
 
     def exit_to_repl(self):
-        if hasattr(hal, "display_stream"):
-            hal.display_stream(False)
-        self.exit_reason = "repl"
-        self.running = False
+        _safe_hal("display_stream", False)
+        self.exit_reason, self.running = "repl", False
         if self.cv.present:
             def _draw_repl_banner(c):
                 c.fill(theme.BG_MIDNIGHT)
@@ -444,132 +358,114 @@ class PylotOSShell:
                 c.text_center("Ctrl+D to restart UI", c.height // 2 + 6, theme.MUTED)
             self.cv.render(_draw_repl_banner)
 
+    def _open_ssh_tui(self):
+        cols, rows = self.web_svc.ssh_win_size()
+        self._ssh_tui = AdminTUI(self, write_fn=self.web_svc.ssh_write, cols=cols, rows=rows, transport="ssh")
+        self._ssh_tui.open()
+
     def poll_ssh_once(self):
         """Pump active Core 0 SSHv2 session (`AdminTUI` by default, `F9` switches to `pylot>` CLI)."""
-        if not self.web_svc.ssh_connected():
+        ws = self.web_svc
+        if not ws.ssh_connected():
             if self._ssh_tui is not None:
                 self._ssh_tui.active = False
                 self._ssh_tui = None
-            self._ssh_cli_mode = False
-            self._ssh_cli_buf = ""
+            self._ssh_cli_mode, self._ssh_cli_buf = False, ""
             return None
 
-        # Launch windowed AdminTUI automatically when a new SSH PTY session connects
         if self._ssh_tui is None and not self._ssh_cli_mode:
-            cols, rows = self.web_svc.ssh_win_size()
-            self._ssh_tui = AdminTUI(
-                self,
-                write_fn=self.web_svc.ssh_write,
-                cols=cols,
-                rows=rows,
-                transport="ssh",
-            )
-            self._ssh_tui.open()
-
+            self._open_ssh_tui()
         if self._ssh_tui is not None and self._ssh_tui.active:
-            cols, rows = self.web_svc.ssh_win_size()
+            cols, rows = ws.ssh_win_size()
             self._ssh_tui.resize(cols, rows)
 
-        data = self.web_svc.ssh_read(64)
+        data = ws.ssh_read(64)
         if not data:
-            if self._ssh_tui is not None and self._ssh_tui.active:
-                res = self._ssh_tui.flush_esc()
-                if res == "exit":
-                    self._ssh_tui = None
-                    self.web_svc.ssh_disconnect_client()
+            if self._ssh_tui is not None and self._ssh_tui.active and self._ssh_tui.flush_esc() == "exit":
+                self._ssh_tui = None
+                ws.ssh_disconnect_client()
             return None
 
         if self._ssh_tui is not None and self._ssh_tui.active:
             res = self._ssh_tui.feed(data)
             if res == "cli":
-                self._ssh_tui = None
-                self._ssh_cli_mode = True
-                self._ssh_cli_buf = ""
-                self.web_svc.ssh_write("\r\nPylotOS SSH CLI (type 'admin' for TUI, 'exit' to disconnect)\r\npylot> ")
+                self._ssh_tui, self._ssh_cli_mode, self._ssh_cli_buf = None, True, ""
+                ws.ssh_write("\r\nPylotOS SSH CLI (type 'admin' for TUI, 'exit' to disconnect)\r\npylot> ")
             elif res in ("exit", "raw_repl"):
                 self._ssh_tui = None
-                self.web_svc.ssh_disconnect_client()
+                ws.ssh_disconnect_client()
             elif res == "reboot":
                 self._ssh_tui = None
                 return "reboot"
             return None
 
-        # SSH CLI mode (`F9` from TUI)
         text = data.decode("utf-8", "ignore") if isinstance(data, (bytes, bytearray)) else str(data)
         for ch in text:
             code = ord(ch)
             if code in (0x03, 0x04):
                 self._ssh_cli_mode = False
-                self.web_svc.ssh_disconnect_client()
+                ws.ssh_disconnect_client()
                 return None
             if ch in ("\r", "\n"):
-                self.web_svc.ssh_write("\r\n")
-                line = self._ssh_cli_buf.strip()
-                self._ssh_cli_buf = ""
+                ws.ssh_write("\r\n")
+                line, self._ssh_cli_buf = self._ssh_cli_buf.strip(), ""
                 if line.lower() in ("exit", "quit", "logout"):
                     self._ssh_cli_mode = False
-                    self.web_svc.ssh_disconnect_client()
+                    ws.ssh_disconnect_client()
                     return None
                 out, action = execute_command(line, self)
                 if out:
-                    self.web_svc.ssh_write(out.replace("\n", "\r\n") + "\r\n")
+                    ws.ssh_write(out.replace("\n", "\r\n") + "\r\n")
                 if action == "tui":
                     self._ssh_cli_mode = False
-                    cols, rows = self.web_svc.ssh_win_size()
-                    self._ssh_tui = AdminTUI(
-                        self, write_fn=self.web_svc.ssh_write, cols=cols, rows=rows, transport="ssh"
-                    )
-                    self._ssh_tui.open()
+                    self._open_ssh_tui()
                     return None
                 if action == "reboot":
                     return "reboot"
-                self.web_svc.ssh_write("pylot> ")
+                ws.ssh_write("pylot> ")
             elif code in (0x08, 0x7F):
                 if self._ssh_cli_buf:
                     self._ssh_cli_buf = self._ssh_cli_buf[:-1]
-                    self.web_svc.ssh_write("\b \b")
+                    ws.ssh_write("\b \b")
             elif 0x20 <= code <= 0x7E:
                 self._ssh_cli_buf += ch
-                self.web_svc.ssh_write(ch)
+                ws.ssh_write(ch)
         return None
+
+    def _sync_net_svc(self, attr, want, running, start_fn, stop_fn, now):
+        if want and not running:
+            retry_at = getattr(self, attr)
+            if retry_at == 0 or ticks_diff(now, retry_at) >= 0:
+                setattr(self, attr, 0 if _safe(start_fn) else ticks_add(now, 60000))
+        elif not want:
+            setattr(self, attr, 0)
+            if running:
+                stop_fn()
 
     async def run_async(self):
         """Cooperative loop polling input, rendering LCD, serving Admin/SSH TUI, and USB TTY."""
         import sys_ota
 
         import pylotos
+        from pylotos import app_store
 
-        self.running = True
-        self._dirty = True
-        boot_start_ms = _ticks_ms()
-        last_status_ms = boot_start_ms
-        last_live_ms = boot_start_ms
+        self.running, self._dirty = True, True
+        boot_start_ms = last_status_ms = last_live_ms = ticks_ms()
         self.tty.print_prompt()
 
-        # Safe Mode boot-loop detector (`boot_fails >= 3` skips auto-starting user `boot_app`)
         if hasattr(sys_ota, "boot_fail_inc"):
-            try:
-                fails = int(sys_ota.boot_fail_inc() or 0)
-                if fails >= 3:
-                    self.safe_mode = True
-                    from pylotos import app_store
+            fails = int(_safe(sys_ota.boot_fail_inc) or 0)
+            if fails >= 3:
+                self.safe_mode = True
+                app_store.log_buf.append("[SAFE MODE] {} consecutive resets; skipping boot_app".format(fails), "warn")
 
-                    app_store.log_buf.append(
-                        "[SAFE MODE] {} consecutive resets; skipping boot_app".format(fails),
-                        "warn",
-                    )
-            except Exception:
-                pass
-
-        # First-boot Rescue AP starts ONLY if both primary and backup SSIDs are empty
         wifi.start_rescue_ap_if_unconfigured()
         if wifi.is_ap_active():
             captive_dns.start()
             improv_ble.start()
 
-        # Boot-button held + microSD card: check offline `/sd/pylotos-config.json` & `/sd/pylotos-recovery.bin`
-        boot_held = bool(hal.boot_btn_pressed()) if hasattr(hal, "boot_btn_pressed") else False
-        if boot_held and hasattr(hal, "has_cap") and hal.has_cap("sdcard"):
+        boot_held = bool(_safe_hal("boot_btn_pressed"))
+        if boot_held and _safe_hal("has_cap", "sdcard"):
             try:
                 from pylotos import storage
 
@@ -577,47 +473,26 @@ class PylotOSShell:
                 sd_rec = storage.inspect_sd_recovery()
                 if sd_rec.get("has_config") or sd_rec.get("has_recovery_bin"):
                     res = storage.apply_sd_recovery()
-                    from pylotos import app_store
-
-                    app_store.log_buf.append(
-                        "[SD-RECOVERY] cfg={} rec={}".format(
-                            res.get("config_restored"), res.get("recovery_flashed")
-                        ),
-                        "info",
-                    )
+                    app_store.log_buf.append("[SD-RECOVERY] cfg={} rec={}".format(res.get("config_restored"), res.get("recovery_flashed")), "info")
             except Exception:
                 pass
 
-        # Apply saved UI theme (`dark` | `light` | `high_contrast`)
-        try:
-            theme.theme_manager.set_theme(cfg.get("theme", "dark"))
-        except Exception:
-            pass
+        _safe(theme.theme_manager.set_theme, cfg.get("theme", "dark"))
 
-        # One-shot clean-heap soft-reset app launch takes priority over normal boot_app
-        boot_once = consume_boot_once_app()
-        target_boot_app = boot_once or (
-            cfg.get("boot_app", "") if cfg.get("boot_mode", "launcher") == "app" else ""
-        )
+        target_boot_app = consume_boot_once_app() or (cfg.get("boot_app", "") if cfg.get("boot_mode", "launcher") == "app" else "")
         if target_boot_app and not boot_held and not self.safe_mode:
             try:
                 await self.start_app_async(target_boot_app, rollback_guard_ms=5000)
             except Exception as exc:
-                from pylotos import app_store
+                app_store.log_buf.append("[AUTOSTART] skipped {}: {}".format(target_boot_app, exc), "warn")
 
-                app_store.log_buf.append(
-                    "[AUTOSTART] skipped {}: {}".format(target_boot_app, exc), "warn"
-                )
-
-        # Start declarative background services (`on_boot: true`) unless Safe Mode triggered
         if not boot_held and not self.safe_mode:
             try:
                 await services.start_boot_services()
             except Exception:
                 pass
 
-        last_wifi_sig = None
-        last_batt_sig = None
+        last_wifi_sig = last_batt_sig = None
 
         try:
             while self.running:
@@ -625,24 +500,15 @@ class PylotOSShell:
                 modal_active = self._modal is not None
                 suppress_ui = ota_active or (self.app_running and not modal_active)
 
-                # 1. Poll physical input events (modals take priority even while an app is running)
-                if (
-                    (self.cv.present or modal_active)
-                    and (modal_active or not self.app_running)
-                    and hasattr(hal, "input_poll")
-                ):
+                if (self.cv.present or modal_active) and (modal_active or not self.app_running) and hasattr(hal, "input_poll"):
                     while True:
                         evt = hal.input_poll()
                         if evt is None:
                             break
                         woke = self.note_activity()
-                        if ota_active:
-                            continue
-                        if woke and self._modal is None:
-                            # First key/touch from deep display sleep only wakes the screen
+                        if ota_active or (woke and self._modal is None):
                             continue
                         if self._modal is not None:
-                            # On headless boards, any single-button press acts as explicit physical approval
                             if not self.cv.present and evt[0] == theme.EVT_KEY_DOWN:
                                 evt = (theme.EVT_KEY_DOWN, theme.KEY_ENTER, "y", 0, 0, 0)
                             if self._modal.handle_event(evt) is not None:
@@ -660,23 +526,14 @@ class PylotOSShell:
                         if self.app_running and self._modal is None:
                             break
 
-                # 1b. Poll Captive Portal UDP :53 responder when Rescue AP is active
                 if captive_dns.is_running:
                     captive_dns.poll_once(4)
 
-                # 2. Periodic status bar, modal timeout, LAN/Admin/Web/SSH/mDNS lifecycle & live refresh
-                now = _ticks_ms()
-                if (
-                    not self._boot_fail_cleared
-                    and hasattr(sys_ota, "boot_fail_clear")
-                    and _ticks_diff(now, boot_start_ms) >= 10000
-                ):
+                now = ticks_ms()
+                if not self._boot_fail_cleared and hasattr(sys_ota, "boot_fail_clear") and ticks_diff(now, boot_start_ms) >= 10000:
                     self._boot_fail_cleared = True
-                    try:
-                        sys_ota.boot_fail_clear()
-                    except Exception:
-                        pass
-                if self._identify_until_ms and _ticks_diff(self._identify_until_ms, now) <= 0:
+                    _safe(sys_ota.boot_fail_clear)
+                if self._identify_until_ms and ticks_diff(self._identify_until_ms, now) <= 0:
                     self._identify_until_ms = 0
                     if not suppress_ui:
                         self._dirty = True
@@ -686,32 +543,28 @@ class PylotOSShell:
                         self.cv.invalidate()
                     elif not ota_active:
                         self._dirty = True
+
                 scr = self._screens[self.active_name]
                 if getattr(scr, "needs_live_refresh", False):
-                    if _ticks_diff(now, last_live_ms) >= 200:
+                    if ticks_diff(now, last_live_ms) >= 200:
                         last_live_ms = now
                         if not suppress_ui and self._power_stage != "sleep":
                             self._dirty = True
-                elif _ticks_diff(now, last_status_ms) >= 1000:
+                elif ticks_diff(now, last_status_ms) >= 1000:
                     last_status_ms = now
                     self.update_idle_power(now)
                     wifi.poll()
-                    net_up = wifi.has_network()
-                    wf_st = wifi.status()
+                    net_up, wf_st = wifi.has_network(), wifi.status()
                     wf_sig = (bool(wf_st.get("connected")), bool(wf_st.get("ap_active")), wf_st.get("ip", ""))
                     if wf_sig != last_wifi_sig:
                         last_wifi_sig = wf_sig
                         events.publish(TOPIC_WIFI_CHANGED, wf_st)
-                    if hasattr(hal, "power_status"):
-                        try:
-                            pwr = hal.power_status()
-                            if pwr.get("present"):
-                                b_sig = (pwr.get("battery_pct"), bool(pwr.get("charging")))
-                                if b_sig != last_batt_sig:
-                                    last_batt_sig = b_sig
-                                    events.publish(TOPIC_POWER_BATTERY, pwr)
-                        except Exception:
-                            pass
+                    pwr = _safe_hal("power_status")
+                    if pwr and pwr.get("present"):
+                        b_sig = (pwr.get("battery_pct"), bool(pwr.get("charging")))
+                        if b_sig != last_batt_sig:
+                            last_batt_sig = b_sig
+                            events.publish(TOPIC_POWER_BATTERY, pwr)
                     if wifi.is_ap_active():
                         if not captive_dns.is_running:
                             captive_dns.start()
@@ -722,10 +575,7 @@ class PylotOSShell:
                             captive_dns.stop()
                         if wifi.is_connected() and improv_ble.is_running:
                             improv_ble.stop()
-                    try:
-                        mdns.sync()
-                    except Exception:
-                        pass
+                    _safe(mdns.sync)
                     want_lan = bool(cfg.get("lan_ota", True)) and net_up
                     if want_lan and not self.lan_ota.is_running:
                         try:
@@ -735,49 +585,13 @@ class PylotOSShell:
                     elif not want_lan and self.lan_ota.is_running:
                         await self.lan_ota.stop()
 
+                    ws = self.web_svc
                     want_web = bool(cfg.get("web_ui", True)) and net_up
-                    if want_web and not self.web_svc.running:
-                        if self._web_retry_after_ms == 0 or _ticks_diff(now, self._web_retry_after_ms) >= 0:
-                            try:
-                                ok_web = self.web_svc.start()
-                                self._web_retry_after_ms = 0 if ok_web else _ticks_add(now, 60000)
-                            except Exception:
-                                self._web_retry_after_ms = _ticks_add(now, 60000)
-                    elif not want_web:
-                        self._web_retry_after_ms = 0
-                        if self.web_svc.running:
-                            self.web_svc.stop()
-                    elif want_web and self.active_ui_app is None and not self.app_running:
-                        try:
-                            self.web_svc.publish_system_snapshot()
-                        except Exception:
-                            pass
-
-                    want_admin = bool(cfg.get("admin_enabled", True)) and net_up
-                    if want_admin and not self.web_svc.admin_running:
-                        if self._admin_retry_after_ms == 0 or _ticks_diff(now, self._admin_retry_after_ms) >= 0:
-                            try:
-                                ok_adm = self.web_svc.sync_admin()
-                                self._admin_retry_after_ms = 0 if ok_adm else _ticks_add(now, 60000)
-                            except Exception:
-                                self._admin_retry_after_ms = _ticks_add(now, 60000)
-                    elif not want_admin:
-                        self._admin_retry_after_ms = 0
-                        if self.web_svc.admin_running:
-                            self.web_svc.stop_admin()
-
-                    want_ssh = bool(cfg.get("ssh_enabled", False)) and net_up
-                    if want_ssh and not self.web_svc.ssh_running:
-                        if self._ssh_retry_after_ms == 0 or _ticks_diff(now, self._ssh_retry_after_ms) >= 0:
-                            try:
-                                ok_ssh = self.web_svc.sync_ssh()
-                                self._ssh_retry_after_ms = 0 if ok_ssh else _ticks_add(now, 60000)
-                            except Exception:
-                                self._ssh_retry_after_ms = _ticks_add(now, 60000)
-                    elif not want_ssh:
-                        self._ssh_retry_after_ms = 0
-                        if self.web_svc.ssh_running:
-                            self.web_svc.stop_ssh()
+                    self._sync_net_svc("_web_retry_after_ms", want_web, ws.running, ws.start, ws.stop, now)
+                    if want_web and ws.running and self.active_ui_app is None and not self.app_running:
+                        _safe(ws.publish_system_snapshot)
+                    self._sync_net_svc("_admin_retry_after_ms", bool(cfg.get("admin_enabled", True)) and net_up, ws.admin_running, ws.sync_admin, ws.stop_admin, now)
+                    self._sync_net_svc("_ssh_retry_after_ms", bool(cfg.get("ssh_enabled", False)) and net_up, ws.ssh_running, ws.sync_ssh, ws.stop_ssh, now)
 
                     if not ota_active and wifi.is_connected() and git_sync.should_poll(now, True):
                         try:
@@ -787,43 +601,22 @@ class PylotOSShell:
                     if not suppress_ui and self._power_stage != "sleep":
                         self._dirty = True
 
-                # 3. Service Core 0 :8080/:8443 Admin RPC requests & :22 SSHv2 TUI session
                 if self.web_svc.admin_running:
-                    try:
-                        self.web_svc.pump_admin_requests(self.admin, self.lan_ota)
-                    except Exception:
-                        pass
-                ssh_act = self.poll_ssh_once()
-                if ssh_act == "reboot":
-                    import machine  # type: ignore
+                    _safe(self.web_svc.pump_admin_requests, self.admin, self.lan_ota)
+                if self.poll_ssh_once() == "reboot":
+                    hard_reset()
 
-                    machine.reset()
-
-                # 4. Render LCD frame via dirty-band compositor (modals preempt running apps)
-                modal_active = self._modal is not None
-                if (
-                    self.cv.present
-                    and self._dirty
-                    and self._power_stage != "sleep"
-                    and not ota_active
-                    and (modal_active or not self.app_running)
-                ):
+                if self.cv.present and self._dirty and self._power_stage != "sleep" and not ota_active and (self._modal is not None or not self.app_running):
                     self._dirty = False
                     self.cv.render(self._draw_active)
 
-                # 4b. Health-Gated OTA Boot Confirmation (only after POST + first UI frame/tick!)
                 if not self._boot_confirmed and self._post_health_ok:
                     self._boot_confirmed = True
-                    try:
-                        pylotos.safe_boot_check(health_ok=True)
-                    except Exception:
-                        pass
+                    _safe(pylotos.safe_boot_check, True)
 
-                # 5. Poll USB Serial `pylot>` CLI & windowed AdminTUI without blocking
                 tty_act = self.tty.poll_once()
                 if tty_act in ("repl", "raw_repl"):
-                    if hasattr(hal, "display_stream"):
-                        hal.display_stream(False)
+                    _safe_hal("display_stream", False)
                     self.exit_reason = tty_act
                     if tty_act == "repl":
                         self.exit_to_repl()
@@ -831,14 +624,9 @@ class PylotOSShell:
                         self.running = False
                     break
                 if tty_act == "reboot":
-                    import machine  # type: ignore
+                    hard_reset()
 
-                    machine.reset()
-
-                if hasattr(asyncio, "sleep_ms"):
-                    await asyncio.sleep_ms(25)
-                else:
-                    await asyncio.sleep(0.025)
+                await asleep_ms(25)
         finally:
             captive_dns.stop()
             improv_ble.stop()
@@ -853,11 +641,7 @@ def start(skip_post=False):
 
     cfg.reload()
     shell = PylotOSShell()
-    if not skip_post:
-        report = run_boot_post(shell.cv)
-        shell._post_health_ok = bool(report.get("health_ok", True))
-    else:
-        shell._post_health_ok = True
+    shell._post_health_ok = True if skip_post else bool(run_boot_post(shell.cv).get("health_ok", True))
 
     mode = cfg.get("boot_mode", "launcher")
     if mode == "repl":

@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -31,6 +32,12 @@ typedef struct {
     char name[12];
 } hal_sdcard_info_t;
 
+#ifndef PYLOTOS_HAS_SDCARD
+#define PYLOTOS_HAS_SDCARD 1
+#endif
+
+#if PYLOTOS_HAS_SDCARD
+
 /** Initialize and probe the board's SPI microSD card slot (`freq_khz <= 0` defaults to 16000). */
 esp_err_t hal_sdcard_init(int freq_khz);
 
@@ -45,6 +52,40 @@ esp_err_t hal_sdcard_readblocks(uint32_t block_num, uint8_t *buf, size_t buf_len
 
 /** Write one or more whole sectors (`buf_len` must be a multiple of `sector_size`). */
 esp_err_t hal_sdcard_writeblocks(uint32_t block_num, const uint8_t *buf, size_t buf_len);
+
+#else /* !PYLOTOS_HAS_SDCARD */
+
+static inline esp_err_t hal_sdcard_init(int freq_khz) {
+    (void)freq_khz;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+static inline void hal_sdcard_deinit(void) {
+}
+
+static inline void hal_sdcard_get_info(hal_sdcard_info_t *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->cs_gpio = -1;
+    }
+}
+
+static inline esp_err_t hal_sdcard_readblocks(uint32_t block_num, uint8_t *buf, size_t buf_len) {
+    (void)block_num;
+    (void)buf;
+    (void)buf_len;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+static inline esp_err_t hal_sdcard_writeblocks(uint32_t block_num, const uint8_t *buf,
+                                               size_t buf_len) {
+    (void)block_num;
+    (void)buf;
+    (void)buf_len;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+#endif /* PYLOTOS_HAS_SDCARD */
 
 #ifdef __cplusplus
 }

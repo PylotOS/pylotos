@@ -32,14 +32,29 @@
 #endif
 #endif
 
+#if (defined(PYLOTOS_ENABLE_RF_SX1262) && PYLOTOS_ENABLE_RF_SX1262) || \
+    (defined(PYLOTOS_ENABLE_RF_CC1101) && PYLOTOS_ENABLE_RF_CC1101)
+#define PYLOTOS_HAS_RF_CORE 1
+#else
+#define PYLOTOS_HAS_RF_CORE 0
+#endif
+
+#if defined(PYLOTOS_ENABLE_NFC) && PYLOTOS_ENABLE_NFC
+#define PYLOTOS_HAS_NFC_CORE 1
+#else
+#define PYLOTOS_HAS_NFC_CORE 0
+#endif
+
+#if PYLOTOS_HAS_RF_CORE
 static const char *TAG = "hal_wireless";
+#endif
 
 static hal_wireless_board_cfg_t s_board_cfg;
 static bool s_board_cfg_set = false;
 static hal_pin_guard_t s_pin_guard;
 static hal_rf_reg_state_t s_rf_reg;
 static bool s_core_inited = false;
-static hal_wdev_t s_slots[HAL_PIN_GUARD_MAX_SLOTS];
+static hal_wdev_t s_slots[HAL_PIN_GUARD_WIRELESS_SLOTS];
 static bool s_ble_coded_phy = false;
 
 /* Weak platform wakeup hook implemented in MicroPython binding (`mod_hal_wireless.c`). */
@@ -55,7 +70,7 @@ static void ensure_core_init(void) {
     hal_pin_guard_init(&s_pin_guard, 0ULL, 0ULL);
     hal_rf_reg_init(&s_rf_reg, HAL_RF_REGION_EU868);
     memset(s_slots, 0, sizeof(s_slots));
-    for (int i = 0; i < HAL_PIN_GUARD_MAX_SLOTS; ++i) {
+    for (int i = 0; i < HAL_PIN_GUARD_WIRELESS_SLOTS; ++i) {
         s_slots[i].slot_id = i;
     }
 }
@@ -103,7 +118,7 @@ void hal_wireless_notify_poll(hal_wdev_t *dev, uint32_t flags) {
 
 hal_wdev_t *hal_wireless_get_slot(int slot_id) {
     ensure_core_init();
-    if (slot_id < 0 || slot_id >= HAL_PIN_GUARD_MAX_SLOTS) {
+    if (slot_id < 0 || slot_id >= HAL_PIN_GUARD_WIRELESS_SLOTS) {
         return NULL;
     }
     return &s_slots[slot_id];
@@ -111,7 +126,7 @@ hal_wdev_t *hal_wireless_get_slot(int slot_id) {
 
 int hal_wireless_find_by_class(hal_wdev_class_t wclass) {
     ensure_core_init();
-    for (int i = 0; i < HAL_PIN_GUARD_MAX_SLOTS; ++i) {
+    for (int i = 0; i < HAL_PIN_GUARD_WIRELESS_SLOTS; ++i) {
         if (s_slots[i].active && s_slots[i].wclass == wclass) {
             return i;
         }
@@ -121,7 +136,7 @@ int hal_wireless_find_by_class(hal_wdev_class_t wclass) {
 
 static hal_wdev_t *alloc_slot(hal_wdev_class_t wclass, hal_wdev_owner_t owner) {
     ensure_core_init();
-    for (int i = 0; i < HAL_PIN_GUARD_MAX_SLOTS; ++i) {
+    for (int i = 0; i < HAL_PIN_GUARD_WIRELESS_SLOTS; ++i) {
         if (!s_slots[i].active) {
             memset(&s_slots[i], 0, sizeof(s_slots[i]));
             s_slots[i].slot_id = i;
@@ -152,6 +167,7 @@ static void release_slot(hal_wdev_t *dev) {
     dev->poll_flags = 0;
 }
 
+#if PYLOTOS_HAS_RF_CORE || PYLOTOS_HAS_NFC_CORE
 static const hal_exp_port_t *find_exp_port(const char *port_name) {
     if (!port_name || !port_name[0] || !s_board_cfg_set || !s_board_cfg.exp_ports) {
         return NULL;
@@ -163,6 +179,7 @@ static const hal_exp_port_t *find_exp_port(const char *port_name) {
     }
     return NULL;
 }
+#endif
 
 /* --------------------------------------------------------------------------
  * `hal.net` (Coexistence + Wi-Fi 6 iTWT) & `hal.ble` (Coded PHY)
@@ -399,6 +416,7 @@ hal_wdev_t *hal_espnow_dev(void) {
  * `hal.rf` — Sub-GHz / LoRa registry & runtime `attach` with pin guard + ISM check
  * -------------------------------------------------------------------------- */
 
+#if PYLOTOS_HAS_RF_CORE
 static const hal_rf_ops_t *resolve_rf_ops(const char *driver_name) {
     if (!driver_name) {
         return NULL;
@@ -554,23 +572,44 @@ int32_t hal_rf_recv_into(hal_wdev_t *dev, uint8_t *dst, size_t dst_cap, hal_wpkt
     }
     return n;
 }
+#else /* !PYLOTOS_HAS_RF_CORE */
+esp_err_t hal_rf_open_onboard(hal_wdev_owner_t owner, hal_wdev_t **out_dev) {
+    (void)owner; (void)out_dev;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_rf_attach(const hal_rf_hw_cfg_t *hw, const char *port_name, hal_wdev_t **out_dev) {
+    (void)hw; (void)port_name; (void)out_dev;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_rf_detach(hal_wdev_t *dev) {
+    (void)dev;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_rf_send(hal_wdev_t *dev, const uint8_t *payload, size_t len, uint32_t timeout_ms) {
+    (void)dev; (void)payload; (void)len; (void)timeout_ms;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+int32_t hal_rf_recv_into(hal_wdev_t *dev, uint8_t *dst, size_t dst_cap, hal_wpkt_meta_t *meta) {
+    (void)dev; (void)dst; (void)dst_cap; (void)meta;
+    return -1;
+}
+#endif /* PYLOTOS_HAS_RF_CORE */
 
 /* --------------------------------------------------------------------------
  * `hal.nfc` — WS1850S / MFRC522 / PN532 dispatcher & runtime attach
  * -------------------------------------------------------------------------- */
 
+#if PYLOTOS_HAS_NFC_CORE
 static const hal_nfc_ops_t *resolve_nfc_ops(const char *driver_name) {
     if (!driver_name) {
         return NULL;
     }
-#if PYLOTOS_ENABLE_NFC
     if (strcmp(driver_name, "ws1850s") == 0 || strcmp(driver_name, "mfrc522") == 0) {
         return &g_hal_nfc_mfrc522_ops;
     }
     if (strcmp(driver_name, "pn532") == 0) {
         return &g_hal_nfc_pn532_ops;
     }
-#endif
     return NULL;
 }
 
@@ -657,15 +696,34 @@ esp_err_t hal_nfc_poll_tag(
     const hal_nfc_ops_t *ops = (const hal_nfc_ops_t *)dev->ops;
     return ops->poll_tag(dev, uid_out, uid_cap, uid_len, sak_out);
 }
+#else /* !PYLOTOS_HAS_NFC_CORE */
+esp_err_t hal_nfc_open_onboard(hal_wdev_owner_t owner, hal_wdev_t **out_dev) {
+    (void)owner; (void)out_dev;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_nfc_attach(const hal_nfc_hw_cfg_t *hw, const char *port_name, hal_wdev_t **out_dev) {
+    (void)hw; (void)port_name; (void)out_dev;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_nfc_detach(hal_wdev_t *dev) {
+    (void)dev;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_nfc_poll_tag(
+    hal_wdev_t *dev, uint8_t *uid_out, size_t uid_cap, size_t *uid_len, uint8_t *sak_out) {
+    (void)dev; (void)uid_out; (void)uid_cap; (void)uid_len; (void)sak_out;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+#endif /* PYLOTOS_HAS_NFC_CORE */
 
 /* --------------------------------------------------------------------------
- * Deterministic Soft-Reset & `stop_app()` Cleanup (Preserves `HAL_OWNER_OS`!)
+ * Deterministic Soft-Reset & `stop_app()` Cleanup (Preserves `HAL_OWNER_OS` & Wired Slots!)
  * -------------------------------------------------------------------------- */
 
 size_t hal_wireless_reset_app_handles(void) {
     ensure_core_init();
     size_t cleaned = 0;
-    for (int i = 0; i < HAL_PIN_GUARD_MAX_SLOTS; ++i) {
+    for (int i = 0; i < HAL_PIN_GUARD_WIRELESS_SLOTS; ++i) {
         hal_wdev_t *dev = &s_slots[i];
         if (!dev->active || dev->owner != HAL_OWNER_APP) {
             continue;
@@ -674,27 +732,39 @@ size_t hal_wireless_reset_app_handles(void) {
             case HAL_WCLASS_ESPNOW:
                 (void)hal_espnow_close();
                 break;
+#if PYLOTOS_HAS_RF_CORE
             case HAL_WCLASS_RF:
                 (void)hal_rf_detach(dev);
                 break;
+#endif
+#if PYLOTOS_HAS_NFC_CORE
             case HAL_WCLASS_NFC:
                 (void)hal_nfc_detach(dev);
                 break;
+#endif
             case HAL_WCLASS_IR:
                 (void)hal_ir_close();
                 break;
+#if defined(PYLOTOS_ENABLE_GNSS) && PYLOTOS_ENABLE_GNSS
             case HAL_WCLASS_GNSS:
                 (void)hal_gnss_close();
                 break;
+#endif
+#if CONFIG_IEEE802154_ENABLED
             case HAL_WCLASS_IEEE802154:
                 (void)hal_802154_close();
                 break;
+#endif
             default:
                 release_slot(dev);
                 break;
         }
         cleaned++;
     }
-    hal_pin_guard_release_all_app(&s_pin_guard);
+    /* Release ONLY wireless pin-guard slots [0..HAL_PIN_GUARD_WIRELESS_SLOTS-1];
+     * wired CAN/RS-485 slots are managed independently by hal_wired_reset_app_handles(). */
+    for (int i = 0; i < HAL_PIN_GUARD_WIRELESS_SLOTS; ++i) {
+        hal_pin_guard_release(&s_pin_guard, i);
+    }
     return cleaned;
 }

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "hal_pmic.h"
 
@@ -43,18 +44,56 @@ typedef struct {
     uint16_t bat_divider_den;  /**< Voltage divider denominator (e.g., `1`) */
 } hal_power_cfg_t;
 
+#ifndef PYLOTOS_HAS_AXP_PMIC
+#define PYLOTOS_HAS_AXP_PMIC 1
+#endif
+#ifndef PYLOTOS_HAS_AXP192
+#define PYLOTOS_HAS_AXP192 PYLOTOS_HAS_AXP_PMIC
+#endif
+#ifndef PYLOTOS_HAS_AXP2101
+#define PYLOTOS_HAS_AXP2101 PYLOTOS_HAS_AXP_PMIC
+#endif
+#ifndef PYLOTOS_HAS_POWER_DRIVER
+#define PYLOTOS_HAS_POWER_DRIVER 1
+#endif
+
+#if PYLOTOS_HAS_AXP_PMIC && PYLOTOS_HAS_AXP192
 /** Probe whether an `AXP192` PMIC responds at `addr` (`(reg[0x03] & 0xCF) == 0x03`). */
 bool hal_axp192_probe(int i2c_port, uint8_t addr);
 
 /** Bind the `AXP192` driver (`drivers/pmic/axp192.c`). */
 const hal_pmic_ops_t *hal_axp192_bind(const hal_power_cfg_t *cfg);
+#else
+static inline bool hal_axp192_probe(int i2c_port, uint8_t addr) {
+    (void)i2c_port;
+    (void)addr;
+    return false;
+}
+static inline const hal_pmic_ops_t *hal_axp192_bind(const hal_power_cfg_t *cfg) {
+    (void)cfg;
+    return NULL;
+}
+#endif
 
+#if PYLOTOS_HAS_AXP_PMIC && PYLOTOS_HAS_AXP2101
 /** Probe whether an `AXP2101` PMIC responds at `addr` (`(reg[0x03] & 0xCF) == 0x4A`). */
 bool hal_axp2101_probe(int i2c_port, uint8_t addr);
 
 /** Bind the `AXP2101` driver (`drivers/pmic/axp2101.c`). */
 const hal_pmic_ops_t *hal_axp2101_bind(const hal_power_cfg_t *cfg);
+#else
+static inline bool hal_axp2101_probe(int i2c_port, uint8_t addr) {
+    (void)i2c_port;
+    (void)addr;
+    return false;
+}
+static inline const hal_pmic_ops_t *hal_axp2101_bind(const hal_power_cfg_t *cfg) {
+    (void)cfg;
+    return NULL;
+}
+#endif
 
+#if PYLOTOS_HAS_POWER_DRIVER
 /**
  * @brief Configure, initialize, and return the active @ref hal_pmic_ops_t vtable.
  *
@@ -62,6 +101,14 @@ const hal_pmic_ops_t *hal_axp2101_bind(const hal_power_cfg_t *cfg);
  * (`AXP192`) or `"v1.1"` (`AXP2101`) into `out_hw_rev` when non-NULL.
  */
 const hal_pmic_ops_t *hal_power_bind(const hal_power_cfg_t *cfg, const char **out_hw_rev);
+#else
+static inline const hal_pmic_ops_t *hal_power_bind(const hal_power_cfg_t *cfg,
+                                                   const char **out_hw_rev) {
+    (void)cfg;
+    (void)out_hw_rev;
+    return NULL;
+}
+#endif
 
 #ifdef __cplusplus
 }

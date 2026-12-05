@@ -43,12 +43,13 @@ CMD_GET_CURRENT_STATE = 0x02
 CMD_GET_DEVICE_INFO = 0x03
 CMD_GET_WIFI_NETWORKS = 0x04
 
-BLE_SERVICE_UUID = "00467768-6228-2272-4663-277478268000"
-BLE_CHAR_STATUS_UUID = "00467768-6228-2272-4663-277478268001"
-BLE_CHAR_ERROR_UUID = "00467768-6228-2272-4663-277478268002"
-BLE_CHAR_RPC_CMD_UUID = "00467768-6228-2272-4663-277478268003"
-BLE_CHAR_RPC_RES_UUID = "00467768-6228-2272-4663-277478268004"
-BLE_CHAR_CAPS_UUID = "00467768-6228-2272-4663-277478268005"
+_UUID_PFX = "00467768-6228-2272-4663-27747826800"
+BLE_SERVICE_UUID = _UUID_PFX + "0"
+BLE_CHAR_STATUS_UUID = _UUID_PFX + "1"
+BLE_CHAR_ERROR_UUID = _UUID_PFX + "2"
+BLE_CHAR_RPC_CMD_UUID = _UUID_PFX + "3"
+BLE_CHAR_RPC_RES_UUID = _UUID_PFX + "4"
+BLE_CHAR_CAPS_UUID = _UUID_PFX + "5"
 
 _IRQ_CENTRAL_CONNECT = 1
 _IRQ_CENTRAL_DISCONNECT = 2
@@ -56,19 +57,14 @@ _IRQ_GATTS_WRITE = 3
 
 
 def _checksum(data):
-    total = 0
-    for b in data:
-        total = (total + b) & 0xFF
-    return total
+    return sum(data) & 0xFF
 
 
 def encode_serial_packet(pkt_type, payload=b""):
     """Encode a single Improv Serial v1 packet with header, version, length, and checksum."""
-    body = bytes(payload)
-    if len(body) > 255:
-        body = body[:255]
-    frame = IMPROV_HEADER + bytes([IMPROV_VERSION, int(pkt_type) & 0xFF, len(body)]) + body
-    return frame + bytes([_checksum(frame)]) + b"\n"
+    body = bytes(payload)[:255]
+    frame = IMPROV_HEADER + bytes((IMPROV_VERSION, int(pkt_type) & 0xFF, len(body))) + body
+    return frame + bytes((_checksum(frame), 0x0A))
 
 
 def decode_serial_packets(buf):
@@ -86,23 +82,20 @@ def decode_serial_packets(buf):
         idx = raw.find(IMPROV_HEADER, pos)
         if idx < 0:
             # Keep possible partial header suffix (up to 5 bytes)
-            keep = min(len(IMPROV_HEADER) - 1, n - pos)
-            tail = raw[n - keep :]
-            if any(IMPROV_HEADER.startswith(tail[i:]) for i in range(len(tail))):
-                return (packets, tail)
+            tail = raw[n - min(5, n - pos) :]
+            for i in range(len(tail)):
+                if IMPROV_HEADER.startswith(tail[i:]):
+                    return (packets, tail)
             return (packets, b"")
         if idx + 10 > n:
             return (packets, raw[idx:])
-        ver = raw[idx + 6]
-        pkt_type = raw[idx + 7]
         plen = raw[idx + 8]
-        total_len = 9 + plen + 1
+        total_len = 10 + plen
         if idx + total_len > n:
             return (packets, raw[idx:])
         frame = raw[idx : idx + total_len]
-        payload = frame[9 : 9 + plen]
-        cs_ok = (ver == IMPROV_VERSION) and (_checksum(frame[:-1]) == frame[-1])
-        packets.append((pkt_type, payload, cs_ok))
+        cs_ok = (raw[idx + 6] == IMPROV_VERSION) and (_checksum(frame[:-1]) == frame[-1])
+        packets.append((raw[idx + 7], frame[9 : 9 + plen], cs_ok))
         pos = idx + total_len
         if pos < n and raw[pos] in (0x0A, 0x0D):
             pos += 1
@@ -116,20 +109,18 @@ def encode_rpc_strings(cmd, strings):
         enc = str(s or "").encode("utf-8")[:250]
         body.append(len(enc))
         body.extend(enc)
-    return bytes([int(cmd) & 0xFF, len(body) & 0xFF]) + bytes(body)
+    return bytes((int(cmd) & 0xFF, len(body) & 0xFF)) + bytes(body)
 
 
 def decode_rpc_strings(payload):
     """Decode an Improv RPC payload into `(cmd, list[str])` or `(None, [])` on error."""
     if not payload or len(payload) < 2:
         return (None, [])
-    cmd = payload[0]
-    dlen = payload[1]
-    if 2 + dlen > len(payload):
+    end = 2 + payload[1]
+    if end > len(payload):
         return (None, [])
     strings = []
     idx = 2
-    end = 2 + dlen
     while idx < end:
         slen = payload[idx]
         idx += 1
@@ -137,7 +128,7 @@ def decode_rpc_strings(payload):
             return (None, [])
         strings.append(payload[idx : idx + slen].decode("utf-8", "ignore"))
         idx += slen
-    return (cmd, strings)
+    return (payload[0], strings)
 
 
 class ImprovHandler:
@@ -153,9 +144,7 @@ class ImprovHandler:
         """Return active Improv state (`STATE_PROVISIONED` if Wi-Fi connected, else `AUTHORIZED`)."""
         if self._state == STATE_PROVISIONING:
             return STATE_PROVISIONING
-        if self.wifi.is_connected():
-            return STATE_PROVISIONED
-        return STATE_AUTHORIZED
+        return STATE_PROVISIONED if self.wifi.is_connected() else STATE_AUTHORIZED
 
     def device_info_strings(self):
         """Return standard 4-tuple `[firmware, version, chip, device_name]`."""
@@ -168,13 +157,10 @@ class ImprovHandler:
         ]
 
     def _provision_redirect_url(self):
-        st = self.wifi.status()
-        ip = st.get("ip", "")
+        ip = self.wifi.status().get("ip", "")
         port = int(self.cfg.get("admin_http_port", 8080) or 8080)
-        if ip:
-            return "http://{}:{}/".format(ip, port)
-        host = str(self.cfg.get("hostname", "pylotos") or "pylotos")
-        return "http://{}.local:{}/".format(host, port)
+        host = ip or (str(self.cfg.get("hostname", "pylotos") or "pylotos") + ".local")
+        return "http://{}:{}/".format(host, port)
 
     def handle_rpc(self, payload):
         """Process an Improv RPC command bytes payload.
@@ -193,33 +179,28 @@ class ImprovHandler:
             return (self.current_state(), ERR_NONE, [])
 
         if cmd == CMD_GET_DEVICE_INFO:
-            res = encode_rpc_strings(CMD_GET_DEVICE_INFO, self.device_info_strings())
-            return (self.current_state(), ERR_NONE, [res])
+            return (self.current_state(), ERR_NONE, [encode_rpc_strings(cmd, self.device_info_strings())])
 
         if cmd == CMD_GET_WIFI_NETWORKS:
             results = []
             try:
-                nets = self.wifi.scan() or []
+                nets = self.wifi.scan() or ()
             except Exception:
-                nets = []
+                nets = ()
             for net in nets[:12]:
                 if not isinstance(net, dict):
                     continue
                 ssid = str(net.get("ssid", "") or "")
                 if not ssid:
                     continue
-                rssi = str(net.get("rssi", 0))
-                if "open" in net:
-                    sec = "NO" if net.get("open") else "YES"
-                else:
-                    sec = "YES" if int(net.get("authmode", 0) or 0) > 0 else "NO"
-                results.append(encode_rpc_strings(CMD_GET_WIFI_NETWORKS, [ssid, rssi, sec]))
+                is_open = bool(net["open"]) if "open" in net else (int(net.get("authmode", 0) or 0) <= 0)
+                results.append(encode_rpc_strings(cmd, [ssid, str(net.get("rssi", 0)), "NO" if is_open else "YES"]))
             # Empty result signals end of scan list per Improv specification
-            results.append(encode_rpc_strings(CMD_GET_WIFI_NETWORKS, []))
+            results.append(encode_rpc_strings(cmd, []))
             return (self.current_state(), ERR_NONE, results)
 
         if cmd == CMD_WIFI_SETTINGS:
-            if len(args) < 1 or not args[0].strip():
+            if not args or not args[0].strip():
                 self.last_error = ERR_INVALID_RPC
                 return (self.current_state(), ERR_INVALID_RPC, [])
             ssid = args[0].strip()
@@ -239,9 +220,7 @@ class ImprovHandler:
                 self.last_error = ERR_UNABLE_TO_CONNECT
                 return (STATE_AUTHORIZED, ERR_UNABLE_TO_CONNECT, [])
             self._state = None
-            url = self._provision_redirect_url()
-            res = encode_rpc_strings(CMD_WIFI_SETTINGS, [url])
-            return (STATE_PROVISIONED, ERR_NONE, [res])
+            return (STATE_PROVISIONED, ERR_NONE, [encode_rpc_strings(cmd, [self._provision_redirect_url()])])
 
         self.last_error = ERR_UNKNOWN_RPC
         return (self.current_state(), ERR_UNKNOWN_RPC, [])
@@ -251,24 +230,23 @@ class ImprovHandler:
         packets, remainder = decode_serial_packets(raw_bytes)
         for pkt_type, payload, cs_ok in packets:
             if not cs_ok:
-                write_fn(encode_serial_packet(TYPE_ERROR_STATE, bytes([ERR_INVALID_RPC])))
+                write_fn(encode_serial_packet(TYPE_ERROR_STATE, bytes((ERR_INVALID_RPC,))))
                 continue
             if pkt_type == TYPE_RPC_COMMAND:
                 state, err, results = self.handle_rpc(payload)
-                write_fn(encode_serial_packet(TYPE_ERROR_STATE, bytes([err])))
-                write_fn(encode_serial_packet(TYPE_CURRENT_STATE, bytes([state])))
+                write_fn(encode_serial_packet(TYPE_ERROR_STATE, bytes((err,))))
+                write_fn(encode_serial_packet(TYPE_CURRENT_STATE, bytes((state,))))
                 for res in results:
                     write_fn(encode_serial_packet(TYPE_RPC_RESULT, res))
             else:
-                write_fn(encode_serial_packet(TYPE_CURRENT_STATE, bytes([self.current_state()])))
+                write_fn(encode_serial_packet(TYPE_CURRENT_STATE, bytes((self.current_state(),))))
         return remainder
 
 
 def _build_ble_adv_payload(name, service_uuid_bytes=None):
     """Build a compact BLE Legacy Advertising payload (flags + complete local name)."""
-    adv = bytearray()
     # Flags: LE General Discoverable + BR/EDR Not Supported
-    adv.extend(b"\x02\x01\x06")
+    adv = bytearray(b"\x02\x01\x06")
     if name:
         nb = str(name).encode("utf-8")[:18]
         adv.append(len(nb) + 1)
@@ -295,36 +273,38 @@ class ImprovBleService:
     def is_running(self):
         return self._running
 
+    def _advertise(self, ble, device_name=None):
+        name = device_name or (cfg.get("hostname", "PylotOS") or "PylotOS")
+        ble.gap_advertise(250000, adv_data=_build_ble_adv_payload(name))
+
     def start(self, device_name=None):
         """Activate NimBLE GATT server and advertise the Improv Wi-Fi service."""
         if self._running:
             return True
-        if bluetooth is None:
-            return False
-        if hasattr(hal, "has_cap") and not hal.has_cap("ble"):
+        if bluetooth is None or (hasattr(hal, "has_cap") and not hal.has_cap("ble")):
             return False
         try:
             ble = bluetooth.BLE()
             ble.active(True)
             ble.irq(self._on_irq)
-            svc = (
-                bluetooth.UUID(BLE_SERVICE_UUID),
-                (
-                    (bluetooth.UUID(BLE_CHAR_STATUS_UUID), bluetooth.FLAG_READ | bluetooth.FLAG_NOTIFY),
-                    (bluetooth.UUID(BLE_CHAR_ERROR_UUID), bluetooth.FLAG_READ | bluetooth.FLAG_NOTIFY),
-                    (bluetooth.UUID(BLE_CHAR_RPC_CMD_UUID), bluetooth.FLAG_WRITE),
-                    (bluetooth.UUID(BLE_CHAR_RPC_RES_UUID), bluetooth.FLAG_READ | bluetooth.FLAG_NOTIFY),
-                    (bluetooth.UUID(BLE_CHAR_CAPS_UUID), bluetooth.FLAG_READ),
-                ),
+            rn = bluetooth.FLAG_READ | bluetooth.FLAG_NOTIFY
+            chars = []
+            for uuid, flg in (
+                (BLE_CHAR_STATUS_UUID, rn),
+                (BLE_CHAR_ERROR_UUID, rn),
+                (BLE_CHAR_RPC_CMD_UUID, bluetooth.FLAG_WRITE),
+                (BLE_CHAR_RPC_RES_UUID, rn),
+                (BLE_CHAR_CAPS_UUID, bluetooth.FLAG_READ),
+            ):
+                chars.append((bluetooth.UUID(uuid), flg))
+            ((h_st, h_err, h_cmd, h_res, h_cap),) = ble.gatts_register_services(
+                ((bluetooth.UUID(BLE_SERVICE_UUID), tuple(chars)),)
             )
-            ((h_st, h_err, h_cmd, h_res, h_cap),) = ble.gatts_register_services((svc,))
             self._handles = (h_st, h_err, h_cmd, h_res, h_cap)
-            ble.gatts_write(h_st, bytes([self.handler.current_state()]))
-            ble.gatts_write(h_err, bytes([ERR_NONE]))
-            ble.gatts_write(h_cap, bytes([0x01]))  # Identify capability
-            name = device_name or (cfg.get("hostname", "PylotOS") or "PylotOS")
-            adv = _build_ble_adv_payload(name)
-            ble.gap_advertise(250000, adv_data=adv)
+            ble.gatts_write(h_st, bytes((self.handler.current_state(),)))
+            ble.gatts_write(h_err, bytes((ERR_NONE,)))
+            ble.gatts_write(h_cap, b"\x01")  # Identify capability
+            self._advertise(ble, device_name)
             self._ble = ble
             self._running = True
             return True
@@ -361,18 +341,15 @@ class ImprovBleService:
             self._conn_handle = None
             if self._running and self._ble is not None:
                 try:
-                    name = cfg.get("hostname", "PylotOS") or "PylotOS"
-                    self._ble.gap_advertise(250000, adv_data=_build_ble_adv_payload(name))
+                    self._advertise(self._ble)
                 except Exception:
                     pass
         elif event == _IRQ_GATTS_WRITE and len(self._handles) == 5:
-            _conn, attr_handle = data[0], data[1]
             h_st, h_err, h_cmd, h_res, _h_cap = self._handles
-            if attr_handle == h_cmd and self._ble is not None:
-                raw = self._ble.gatts_read(h_cmd)
-                state, err, results = self.handler.handle_rpc(raw)
-                self._notify(h_err, bytes([err]))
-                self._notify(h_st, bytes([state]))
+            if data[1] == h_cmd and self._ble is not None:
+                state, err, results = self.handler.handle_rpc(self._ble.gatts_read(h_cmd))
+                self._notify(h_err, bytes((err,)))
+                self._notify(h_st, bytes((state,)))
                 for res in results:
                     self._notify(h_res, res)
 

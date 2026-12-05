@@ -14,13 +14,23 @@
 #include "hal_can.h"
 #include "sdkconfig.h"
 
+#if (defined(PYLOTOS_ENABLE_CAN) && PYLOTOS_ENABLE_CAN) || \
+    (defined(PYLOTOS_ENABLE_CAN_SPI) && PYLOTOS_ENABLE_CAN_SPI)
+#define PYLOTOS_HAS_CAN_BUS 1
+#else
+#define PYLOTOS_HAS_CAN_BUS 0
+#endif
+
 #if defined(PYLOTOS_ENABLE_CAN) && PYLOTOS_ENABLE_CAN && defined(SOC_TWAI_SUPPORTED) && SOC_TWAI_SUPPORTED && __has_include("driver/twai.h")
 #include "driver/twai.h"
 #include "freertos/FreeRTOS.h"
 #define PYLOTOS_HAS_TWAI_BUS 1
 #endif
 
+#if PYLOTOS_HAS_CAN_BUS
+
 #define HAL_CAN_RING_SLOTS 16u
+#define CAN_PIN_SLOT       HAL_PIN_GUARD_CAN_SLOT
 
 static bool s_bus_active = false;
 static char s_driver[16] = "none";
@@ -29,7 +39,6 @@ static hal_can_ring_t s_ring;
 static hal_can_msg_t *s_ring_storage = NULL;
 static uint32_t s_tx_count = 0u;
 static uint32_t s_bus_off_count = 0u;
-static int s_pin_slot = HAL_PIN_GUARD_MAX_SLOTS - 2; /* Dedicated app pin-guard slot for CAN */
 
 static esp_err_t ensure_ring(void) {
     if (!s_ring_storage) {
@@ -42,52 +51,68 @@ static esp_err_t ensure_ring(void) {
     return ESP_OK;
 }
 
+static void release_ring(void) {
+    if (s_ring_storage) {
+        free(s_ring_storage);
+        s_ring_storage = NULL;
+    }
+    memset(&s_ring, 0, sizeof(s_ring));
+}
+
 esp_err_t hal_can_bus_open(const hal_can_hw_cfg_t *hw, const char *port_name) {
     (void)port_name;
     if (!hw) {
         return ESP_ERR_INVALID_ARG;
     }
     const char *drv = (hw->driver_name && hw->driver_name[0]) ? hw->driver_name : "twai";
+    bool is_twai = (strcmp(drv, "twai") == 0);
+    bool is_spi_can = (strcmp(drv, "mcp2515") == 0 || strcmp(drv, "mcp2518fd") == 0);
+    if (!is_twai && !is_spi_can) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (is_twai && (hw->tx_gpio < 0 || hw->rx_gpio < 0)) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
-    /* Pin-guard check before touching hardware */
+    /* Tear down any prior active CAN session BEFORE claiming new pins (prevents leak/self-conflict) */
+    if (s_bus_active) {
+        (void)hal_can_bus_close();
+    }
+
     hal_pin_guard_t *guard = hal_wireless_pin_guard();
     uint64_t claim = 0ULL;
-    if (strcmp(drv, "twai") == 0) {
-        if (hw->tx_gpio < 0 || hw->rx_gpio < 0) {
-            return ESP_ERR_INVALID_ARG;
-        }
+    if (is_twai) {
         claim = hal_gpio_bit(hw->tx_gpio) | hal_gpio_bit(hw->rx_gpio);
     } else {
         if (hw->cs_gpio >= 0) claim |= hal_gpio_bit(hw->cs_gpio);
         if (hw->irq_gpio >= 0) claim |= hal_gpio_bit(hw->irq_gpio);
     }
-    if (claim != 0ULL && !hal_pin_guard_claim(guard, s_pin_slot, claim, false)) {
+    if (claim != 0ULL && !hal_pin_guard_claim(guard, CAN_PIN_SLOT, claim, false)) {
         return HAL_ERR_PIN_CONFLICT;
     }
 
     esp_err_t err = ensure_ring();
     if (err != ESP_OK) {
-        hal_pin_guard_release(guard, s_pin_slot);
+        hal_pin_guard_release(guard, CAN_PIN_SLOT);
         return err;
     }
 
-    if (strcmp(drv, "twai") == 0) {
+    if (is_twai) {
         err = hal_can_init(hw->tx_gpio, hw->rx_gpio, hw->bitrate_bps ? hw->bitrate_bps : 500000UL,
                            hw->listen_only);
         if (err != ESP_OK) {
-            hal_pin_guard_release(guard, s_pin_slot);
+            release_ring();
+            hal_pin_guard_release(guard, CAN_PIN_SLOT);
             return err;
         }
-    } else if (strcmp(drv, "mcp2515") == 0 || strcmp(drv, "mcp2518fd") == 0) {
+    } else {
 #if defined(PYLOTOS_ENABLE_CAN_SPI) && PYLOTOS_ENABLE_CAN_SPI
         /* External SPI CAN controller initialized on demand behind shared SPI bus lock */
 #else
-        hal_pin_guard_release(guard, s_pin_slot);
+        release_ring();
+        hal_pin_guard_release(guard, CAN_PIN_SLOT);
         return ESP_ERR_NOT_SUPPORTED;
 #endif
-    } else {
-        hal_pin_guard_release(guard, s_pin_slot);
-        return ESP_ERR_INVALID_ARG;
     }
 
     s_cfg = *hw;
@@ -101,12 +126,8 @@ esp_err_t hal_can_bus_close(void) {
     if (s_bus_active && strcmp(s_driver, "twai") == 0) {
         (void)hal_can_deinit();
     }
-    hal_pin_guard_release(hal_wireless_pin_guard(), s_pin_slot);
-    if (s_ring_storage) {
-        free(s_ring_storage);
-        s_ring_storage = NULL;
-    }
-    memset(&s_ring, 0, sizeof(s_ring));
+    hal_pin_guard_release(hal_wireless_pin_guard(), CAN_PIN_SLOT);
+    release_ring();
     s_bus_active = false;
     strcpy(s_driver, "none");
     return ESP_OK;
@@ -195,43 +216,38 @@ esp_err_t hal_can_bus_recover(void) {
 #endif
 }
 
-esp_err_t hal_can_bus_set_param(hal_can_param_id_t key, int32_t val) {
-    if (!s_bus_active) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    switch (key) {
-        case HAL_CAN_PARAM_BITRATE:
-            s_cfg.bitrate_bps = (uint32_t)val;
-            return ESP_OK;
-        case HAL_CAN_PARAM_DATA_BITRATE:
-            s_cfg.data_bitrate_bps = (uint32_t)val;
-            return ESP_OK;
-        case HAL_CAN_PARAM_LISTEN_ONLY:
-            s_cfg.listen_only = (val != 0);
-            return ESP_OK;
-        case HAL_CAN_PARAM_AUTO_RECOVER:
-            s_cfg.auto_recover = (val != 0);
-            return ESP_OK;
-        default:
-            return ESP_ERR_INVALID_ARG;
-    }
-}
-
-esp_err_t hal_can_bus_get_param(hal_can_param_id_t key, int32_t *out_val) {
-    if (!s_bus_active || !out_val) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    switch (key) {
-        case HAL_CAN_PARAM_BITRATE:      *out_val = (int32_t)s_cfg.bitrate_bps; return ESP_OK;
-        case HAL_CAN_PARAM_DATA_BITRATE: *out_val = (int32_t)s_cfg.data_bitrate_bps; return ESP_OK;
-        case HAL_CAN_PARAM_LISTEN_ONLY:  *out_val = s_cfg.listen_only ? 1 : 0; return ESP_OK;
-        case HAL_CAN_PARAM_AUTO_RECOVER: *out_val = s_cfg.auto_recover ? 1 : 0; return ESP_OK;
-        default:                         return ESP_ERR_INVALID_ARG;
-    }
-}
-
 const hal_can_ring_t *hal_can_bus_ring(void) { return &s_ring; }
 bool hal_can_bus_active(void) { return s_bus_active; }
 const char *hal_can_bus_driver(void) { return s_driver; }
 uint32_t hal_can_bus_off_count(void) { return s_bus_off_count; }
 uint32_t hal_can_bus_tx_count(void) { return s_tx_count; }
+
+#else /* !PYLOTOS_HAS_CAN_BUS */
+
+static const hal_can_ring_t s_empty_can_ring;
+
+esp_err_t hal_can_bus_open(const hal_can_hw_cfg_t *hw, const char *port_name) {
+    (void)hw; (void)port_name;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_can_bus_close(void) { return ESP_OK; }
+esp_err_t hal_can_bus_set_filter(uint32_t accept_id, uint32_t accept_mask) {
+    (void)accept_id; (void)accept_mask;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_can_bus_send(const hal_can_msg_t *msg, uint32_t timeout_ms) {
+    (void)msg; (void)timeout_ms;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_can_bus_recv(hal_can_msg_t *out_msg, uint32_t timeout_ms) {
+    (void)out_msg; (void)timeout_ms;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t hal_can_bus_recover(void) { return ESP_ERR_NOT_SUPPORTED; }
+const hal_can_ring_t *hal_can_bus_ring(void) { return &s_empty_can_ring; }
+bool hal_can_bus_active(void) { return false; }
+const char *hal_can_bus_driver(void) { return "none"; }
+uint32_t hal_can_bus_off_count(void) { return 0u; }
+uint32_t hal_can_bus_tx_count(void) { return 0u; }
+
+#endif /* PYLOTOS_HAS_CAN_BUS */

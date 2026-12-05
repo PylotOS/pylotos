@@ -12,23 +12,25 @@
 
 #include <stdlib.h>
 #include <string.h>
+#if PYLOTOS_HAS_BUZZER
 #include "driver/ledc.h"
-#include "esp_heap_caps.h"
+#endif
 #include "freertos/FreeRTOS.h"
-#include "freertos/ringbuf.h"
 #include "freertos/task.h"
-#include "hal_bus.h"
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
-#if SOC_I2S_SUPPORTED
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO
 #include "driver/i2s_std.h"
+#include "esp_heap_caps.h"
+#include "freertos/ringbuf.h"
+#include "hal_bus.h"
 #endif
 
 static hal_audio_cfg_t s_acfg;
 static hal_audio_status_t s_astat;
 
-#if SOC_I2S_SUPPORTED
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO
 static bool s_codec_ready = false;
 
 /** Bring up ES8311 (`0x18`) full-duplex DAC + ADC (Cardputer ADV) or AW88298 (`0x36`). */
@@ -74,7 +76,7 @@ static void ensure_codec_init(bool enable_rx, uint8_t volume_pct) {
 }
 #endif
 
-#if SOC_I2S_SUPPORTED && PYLOTOS_ENABLE_AUDIO_STREAM
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO && PYLOTOS_ENABLE_AUDIO_STREAM
 static i2s_chan_handle_t s_tx_chan = NULL;
 static i2s_chan_handle_t s_rx_chan = NULL;
 static RingbufHandle_t s_tx_rb = NULL;
@@ -138,14 +140,14 @@ esp_err_t hal_audio_init(const hal_audio_cfg_t *cfg) {
     memset(&s_astat, 0, sizeof(s_astat));
     s_astat.kind = cfg->kind;
     s_astat.volume_pct = 80;
-#if SOC_I2S_SUPPORTED
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO
     s_codec_ready = false;
 #endif
     return ESP_OK;
 }
 
 esp_err_t hal_audio_open(uint32_t sample_rate_hz, uint8_t channels, bool enable_rx, uint8_t volume_pct) {
-#if SOC_I2S_SUPPORTED && PYLOTOS_ENABLE_AUDIO_STREAM
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO && PYLOTOS_ENABLE_AUDIO_STREAM
     if (s_acfg.kind == HAL_AUDIO_NONE || s_acfg.kind == HAL_AUDIO_PWM_BUZZER) {
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -165,7 +167,7 @@ esp_err_t hal_audio_open(uint32_t sample_rate_hz, uint8_t channels, bool enable_
         (void)hal_audio_close();
     }
 
-    bool do_rx = enable_rx && (s_acfg.i2s_din_gpio > 0);
+    bool do_rx = enable_rx && (s_acfg.i2s_din_gpio >= 0);
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     chan_cfg.dma_desc_num = 6;
     chan_cfg.dma_frame_num = 256;
@@ -180,7 +182,7 @@ esp_err_t hal_audio_open(uint32_t sample_rate_hz, uint8_t channels, bool enable_
             I2S_DATA_BIT_WIDTH_16BIT,
             (channels == 1) ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
-            .mclk = (s_acfg.i2s_mclk_gpio > 0) ? (gpio_num_t)s_acfg.i2s_mclk_gpio : I2S_GPIO_UNUSED,
+            .mclk = (s_acfg.i2s_mclk_gpio >= 0) ? (gpio_num_t)s_acfg.i2s_mclk_gpio : I2S_GPIO_UNUSED,
             .bclk = (gpio_num_t)s_acfg.i2s_bclk_gpio,
             .ws = (gpio_num_t)s_acfg.i2s_ws_gpio,
             .dout = (gpio_num_t)s_acfg.i2s_dout_gpio,
@@ -237,7 +239,7 @@ esp_err_t hal_audio_open(uint32_t sample_rate_hz, uint8_t channels, bool enable_
 }
 
 int32_t hal_audio_write(const uint8_t *pcm, size_t len, uint32_t timeout_ms) {
-#if SOC_I2S_SUPPORTED && PYLOTOS_ENABLE_AUDIO_STREAM
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO && PYLOTOS_ENABLE_AUDIO_STREAM
     if (!s_astat.open || !s_tx_rb || !pcm || len == 0) {
         return -1;
     }
@@ -254,7 +256,7 @@ int32_t hal_audio_write(const uint8_t *pcm, size_t len, uint32_t timeout_ms) {
 }
 
 int32_t hal_audio_read_into(uint8_t *dst, size_t max_len, uint32_t timeout_ms) {
-#if SOC_I2S_SUPPORTED && PYLOTOS_ENABLE_AUDIO_STREAM
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO && PYLOTOS_ENABLE_AUDIO_STREAM
     if (!s_astat.open || !s_rx_rb || !dst || max_len == 0) {
         return -1;
     }
@@ -280,7 +282,7 @@ esp_err_t hal_audio_set_volume(uint8_t volume_pct) {
         volume_pct = 100;
     }
     s_astat.volume_pct = volume_pct;
-#if SOC_I2S_SUPPORTED
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO
     if (s_acfg.kind == HAL_AUDIO_I2S_ES8311 && s_codec_ready && hal_i2c_bus_is_ready(s_acfg.i2c_port)) {
         uint8_t dac_vol = (uint8_t)((uint32_t)volume_pct * 0xBFu / 100u);
         (void)hal_i2c_write_reg8(s_acfg.i2c_port, s_acfg.codec_i2c_addr, 0x32, dac_vol);
@@ -290,7 +292,7 @@ esp_err_t hal_audio_set_volume(uint8_t volume_pct) {
 }
 
 esp_err_t hal_audio_close(void) {
-#if SOC_I2S_SUPPORTED && PYLOTOS_ENABLE_AUDIO_STREAM
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO && PYLOTOS_ENABLE_AUDIO_STREAM
     s_audio_run = false;
     for (int i = 0; i < 30 && s_audio_task != NULL; ++i) {
         vTaskDelay(pdMS_TO_TICKS(5));
@@ -336,6 +338,7 @@ esp_err_t hal_audio_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume_
         volume_pct = 100;
     }
 
+#if PYLOTOS_HAS_BUZZER
     if (s_acfg.kind == HAL_AUDIO_PWM_BUZZER && s_acfg.buzzer_gpio >= 0) {
         ledc_timer_config_t tcfg = {
             .speed_mode = LEDC_LOW_SPEED_MODE,
@@ -358,8 +361,9 @@ esp_err_t hal_audio_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume_
         (void)ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_5, 0);
         return ESP_OK;
     }
+#endif
 
-#if SOC_I2S_SUPPORTED
+#if SOC_I2S_SUPPORTED && PYLOTOS_HAS_I2S_AUDIO
     if ((s_acfg.kind == HAL_AUDIO_I2S_ES8311 || s_acfg.kind == HAL_AUDIO_I2S_SIMPLE ||
          s_acfg.kind == HAL_AUDIO_I2S_AW88298) &&
         s_acfg.i2s_bclk_gpio >= 0 && s_acfg.i2s_ws_gpio >= 0 && s_acfg.i2s_dout_gpio >= 0) {

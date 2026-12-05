@@ -6,10 +6,7 @@ for zero-polling `wait_for()` and supports exact topics, prefix wildcards
 callback to disrupt core OS subsystems.
 """
 
-try:
-    import asyncio
-except ImportError:
-    import uasyncio as asyncio  # type: ignore
+from pylotos._compat import asyncio, create_task, is_coro
 
 TOPIC_WIFI_CHANGED = "wifi.changed"
 TOPIC_POWER_BATTERY = "power.battery"
@@ -21,16 +18,9 @@ TOPIC_APP_STOPPED = "app.stopped"
 TOPIC_SERVICE_STATE = "service.state"
 
 
-def _is_coro(obj):
-    return obj is not None and (hasattr(obj, "send") or hasattr(obj, "__next__"))
-
-
 def _schedule_coro(coro):
     try:
-        if hasattr(asyncio, "create_task"):
-            asyncio.create_task(coro)
-        else:
-            asyncio.get_event_loop().create_task(coro)
+        create_task(coro)
     except Exception:
         if hasattr(coro, "close"):
             try:
@@ -40,12 +30,11 @@ def _schedule_coro(coro):
 
 
 def _topic_matches(pattern, topic):
-    if pattern == "*" or pattern == topic:
-        return True
-    if pattern.endswith(".*"):
-        prefix = pattern[:-1]
-        return topic.startswith(prefix)
-    return False
+    return (
+        pattern == "*"
+        or pattern == topic
+        or (pattern.endswith(".*") and topic.startswith(pattern[:-1]))
+    )
 
 
 class Subscription:
@@ -68,7 +57,7 @@ class EventBus:
 
     def __init__(self, max_last=32):
         self._subs = {}      # topic_pattern -> list[handler]
-        self._waiters = {}   # topic_pattern -> list[[asyncio.Event, box]]
+        self._waiters = {}   # topic_pattern -> list[(asyncio.Event, box)]
         self._last = {}      # exact_topic -> last payload
         self._max_last = max(8, int(max_last))
         self._published = 0
@@ -80,10 +69,7 @@ class EventBus:
         pat = str(topic or "").strip()
         if not pat or not callable(handler):
             raise ValueError("topic and callable handler required")
-        lst = self._subs.get(pat)
-        if lst is None:
-            lst = []
-            self._subs[pat] = lst
+        lst = self._subs.setdefault(pat, [])
         if handler not in lst:
             lst.append(handler)
         return Subscription(self, pat, handler)
@@ -106,8 +92,7 @@ class EventBus:
             return 0
         self._published += 1
         if t not in self._last and len(self._last) >= self._max_last:
-            oldest = next(iter(self._last))
-            self._last.pop(oldest, None)
+            self._last.pop(next(iter(self._last)), None)
         self._last[t] = payload
 
         count = 0
@@ -117,7 +102,7 @@ class EventBus:
             for fn in list(self._subs.get(pat, ())):
                 try:
                     res = fn(t, payload)
-                    if _is_coro(res):
+                    if is_coro(res):
                         _schedule_coro(res)
                     count += 1
                     self._delivered += 1
@@ -127,8 +112,7 @@ class EventBus:
         for pat in list(self._waiters):
             if not _topic_matches(pat, t):
                 continue
-            wlist = self._waiters.pop(pat, None) or []
-            for entry in wlist:
+            for entry in self._waiters.pop(pat, None) or ():
                 entry[1][0] = (t, payload)
                 entry[0].set()
                 count += 1
@@ -142,11 +126,7 @@ class EventBus:
         evt = asyncio.Event()
         box = [None]
         entry = (evt, box)
-        lst = self._waiters.get(pat)
-        if lst is None:
-            lst = []
-            self._waiters[pat] = lst
-        lst.append(entry)
+        self._waiters.setdefault(pat, []).append(entry)
         try:
             ms = int(timeout_ms or 0)
             if ms > 0:

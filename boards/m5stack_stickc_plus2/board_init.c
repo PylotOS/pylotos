@@ -76,6 +76,8 @@ static const hal_audio_cfg_t s_audio_cfg = {
     .i2s_ws_gpio = -1,
     .i2s_dout_gpio = -1,
     .buzzer_gpio = STICKC_P2_BUZZER_GPIO,
+    .i2s_din_gpio = -1,
+    .i2s_mclk_gpio = -1,
 };
 
 esp_err_t hal_board_init(void) {

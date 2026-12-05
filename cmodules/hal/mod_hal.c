@@ -62,6 +62,20 @@
 #ifndef PYLOTOS_VERSION
 #define PYLOTOS_VERSION "0.1.0-dev"
 #endif
+#ifndef PYLOTOS_HAS_DISPLAY
+#define PYLOTOS_HAS_DISPLAY 1
+#endif
+#ifndef PYLOTOS_HAS_SDCARD
+#define PYLOTOS_HAS_SDCARD 1
+#endif
+
+mp_obj_t hal_str(const char *s) {
+    return mp_obj_new_str(s, strlen(s));
+}
+
+void hal_dict_put_cstr(mp_obj_t d, const char *key, mp_obj_t val) {
+    mp_obj_dict_store(d, hal_str(key), val);
+}
 
 extern const mp_obj_module_t hal_submod_net;
 extern const mp_obj_module_t hal_submod_ble;
@@ -126,27 +140,24 @@ static mp_obj_t caps_to_py_list(uint32_t caps) {
     mp_obj_t list = mp_obj_new_list(0, NULL);
     for (size_t i = 0; i < sizeof(s_cap_table) / sizeof(s_cap_table[0]); ++i) {
         if ((caps & s_cap_table[i].flag) != 0) {
-            mp_obj_list_append(
-                list, mp_obj_new_str(s_cap_table[i].name, strlen(s_cap_table[i].name)));
+            mp_obj_list_append(list, hal_str(s_cap_table[i].name));
         }
     }
     return list;
 }
 
-static mp_obj_t hal_py_board_info(void) {
-    const hal_board_desc_t *desc = hal_board_get_desc();
-    mp_obj_t d = mp_obj_new_dict(6);
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_board_id),
-        mp_obj_new_str(desc->board_id, strlen(desc->board_id)));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_board_name),
-        mp_obj_new_str(desc->board_name, strlen(desc->board_name)));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_chip),
-        mp_obj_new_str(desc->chip_name, strlen(desc->chip_name)));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_hw_revision),
-        mp_obj_new_str(desc->hw_revision, strlen(desc->hw_revision)));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_kernel_version),
-        mp_obj_new_str(PYLOTOS_VERSION, strlen(PYLOTOS_VERSION)));
+static void hal_fill_board_fields(mp_obj_t d, const hal_board_desc_t *desc) {
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_board_id), hal_str(desc->board_id));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_board_name), hal_str(desc->board_name));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_chip), hal_str(desc->chip_name));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_hw_revision), hal_str(desc->hw_revision));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_kernel_version), hal_str(PYLOTOS_VERSION));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_caps), caps_to_py_list(desc->capabilities));
+}
+
+static mp_obj_t hal_py_board_info(void) {
+    mp_obj_t d = mp_obj_new_dict(6);
+    hal_fill_board_fields(d, hal_board_get_desc());
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_board_info_obj, hal_py_board_info);
@@ -335,31 +346,20 @@ static mp_obj_t hal_py_describe(void) {
         rollback_pending = (ota_state == ESP_OTA_IMG_PENDING_VERIFY);
     }
 
-    mp_obj_t root = mp_obj_new_dict(13);
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_kernel_version),
-        mp_obj_new_str(PYLOTOS_VERSION, strlen(PYLOTOS_VERSION)));
+    mp_obj_t root = mp_obj_new_dict(14);
+    hal_fill_board_fields(root, desc);
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_api_version), MP_OBJ_NEW_SMALL_INT(4));
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_board_id),
-        mp_obj_new_str(desc->board_id, strlen(desc->board_id)));
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_board_name),
-        mp_obj_new_str(desc->board_name, strlen(desc->board_name)));
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_hw_revision),
-        mp_obj_new_str(desc->hw_revision, strlen(desc->hw_revision)));
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_chip),
-        mp_obj_new_str(desc->chip_name, strlen(desc->chip_name)));
-    mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_caps), caps_to_py_list(desc->capabilities));
 
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_memory), hal_build_mem_dict());
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_buses), hal_build_bus_dict(desc));
-    mp_obj_dict_store(root, mp_obj_new_str("wireless", 8), hal_build_wireless_dict());
-    mp_obj_dict_store(root, mp_obj_new_str("wired", 5), hal_build_wired_dict());
-    mp_obj_dict_store(root, mp_obj_new_str("expansion_ports", 15), hal_build_exp_ports_list());
-    mp_obj_dict_store(root, mp_obj_new_str("usb", 3), hal_build_usb_dict());
+    hal_dict_put_cstr(root, "wireless", hal_build_wireless_dict());
+    hal_dict_put_cstr(root, "wired", hal_build_wired_dict());
+    hal_dict_put_cstr(root, "expansion_ports", hal_build_exp_ports_list());
+    hal_dict_put_cstr(root, "usb", hal_build_usb_dict());
 
     mp_obj_t ota = mp_obj_new_dict(2);
     const char *slot = (running != NULL) ? running->label : "unknown";
-    mp_obj_dict_store(ota, MP_OBJ_NEW_QSTR(MP_QSTR_running_slot),
-        mp_obj_new_str(slot, strlen(slot)));
+    mp_obj_dict_store(ota, MP_OBJ_NEW_QSTR(MP_QSTR_running_slot), hal_str(slot));
     mp_obj_dict_store(ota, MP_OBJ_NEW_QSTR(MP_QSTR_rollback_pending),
         mp_obj_new_bool(rollback_pending));
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_ota), ota);
@@ -378,27 +378,57 @@ static mp_obj_t hal_py_display_info(void) {
     const char *color_mode = !present ? "none" : (strcmp(ctrl, "SSD1306") == 0 ? "mono" : "rgb565");
     const char *shape = (present && strcmp(ctrl, "GC9A01") == 0) ? "round" : "rect";
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(present));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_controller), mp_obj_new_str(ctrl, strlen(ctrl)));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_controller), hal_str(ctrl));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_width), MP_OBJ_NEW_SMALL_INT(desc->display_width));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_height), MP_OBJ_NEW_SMALL_INT(desc->display_height));
-    mp_obj_dict_store(d, mp_obj_new_str("color_mode", 10),
-        mp_obj_new_str(color_mode, strlen(color_mode)));
-    mp_obj_dict_store(d, mp_obj_new_str("shape", 5), mp_obj_new_str(shape, strlen(shape)));
+    hal_dict_put_cstr(d, "color_mode", hal_str(color_mode));
+    hal_dict_put_cstr(d, "shape", hal_str(shape));
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_display_info_obj, hal_py_display_info);
 
+#if PYLOTOS_HAS_DISPLAY
 static uint8_t s_last_backlight_pct = 80;
 static bool s_display_sleeping = false;
+
+static const uint16_t *hal_parse_rgb565_rect(const mp_obj_t *args, int *x, int *y, int *w, int *h) {
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[0], &bufinfo, MP_BUFFER_READ);
+    *x = mp_obj_get_int(args[1]);
+    *y = mp_obj_get_int(args[2]);
+    *w = mp_obj_get_int(args[3]);
+    *h = mp_obj_get_int(args[4]);
+    if (*w <= 0 || *h <= 0 || bufinfo.len < (size_t)(*w) * (size_t)(*h) * 2u) {
+        mp_raise_ValueError(MP_ERROR_TEXT("buffer smaller than w*h*2"));
+    }
+    return (const uint16_t *)bufinfo.buf;
+}
+
+static void hal_usb_stream_tx(const char *data, size_t len) {
+    if (data != NULL && len > 0) {
+        mp_hal_stdout_tx_strn(data, len);
+    }
+}
+
+static vstr_t *s_encode_vstr = NULL;
+
+static void hal_vstr_stream_tx(const char *data, size_t len) {
+    if (s_encode_vstr != NULL && data != NULL && len > 0) {
+        vstr_add_strn(s_encode_vstr, data, len);
+    }
+}
+#endif /* PYLOTOS_HAS_DISPLAY */
 
 static mp_obj_t hal_py_display_backlight(mp_obj_t pct_obj) {
     const hal_board_desc_t *desc = hal_board_get_desc();
     int pct = mp_obj_get_int(pct_obj);
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
+#if PYLOTOS_HAS_DISPLAY
     if (pct > 0) {
         s_last_backlight_pct = (uint8_t)pct;
     }
+#endif
     if (desc->pmic != NULL && desc->pmic->set_backlight != NULL) {
         (void)desc->pmic->set_backlight((uint8_t)pct);
     }
@@ -407,6 +437,7 @@ static mp_obj_t hal_py_display_backlight(mp_obj_t pct_obj) {
 static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_display_backlight_obj, hal_py_display_backlight);
 
 static mp_obj_t hal_py_display_sleep(mp_obj_t enable_obj) {
+#if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
     bool enable = mp_obj_is_true(enable_obj);
     if (desc->display == NULL) {
@@ -430,45 +461,46 @@ static mp_obj_t hal_py_display_sleep(mp_obj_t enable_obj) {
         s_display_sleeping = false;
     }
     return mp_const_true;
+#else
+    (void)enable_obj;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_display_sleep_obj, hal_py_display_sleep);
 
 static mp_obj_t hal_py_display_fill(mp_obj_t col_obj) {
+#if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
     if (desc->display != NULL && desc->display->fill != NULL) {
         (void)desc->display->fill((uint16_t)mp_obj_get_int(col_obj));
     }
+#else
+    (void)col_obj;
+#endif
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_display_fill_obj, hal_py_display_fill);
 
 static mp_obj_t hal_py_display_blit(size_t n_args, const mp_obj_t *args) {
     /* args: (buf, x, y, w, h) */
+    (void)n_args;
+#if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
     if (desc->display == NULL) {
         return mp_const_none;
     }
-    mp_buffer_info_t bufinfo;
-    mp_get_buffer_raise(args[0], &bufinfo, MP_BUFFER_READ);
-    int x = mp_obj_get_int(args[1]);
-    int y = mp_obj_get_int(args[2]);
-    int w = mp_obj_get_int(args[3]);
-    int h = mp_obj_get_int(args[4]);
-    if (w <= 0 || h <= 0 || bufinfo.len < (size_t)w * (size_t)h * 2) {
-        mp_raise_ValueError(MP_ERROR_TEXT("buffer smaller than w*h*2"));
-    }
-    (void)hal_panel_blit_rgb565_le(x, y, w, h, (const uint16_t *)bufinfo.buf);
+    int x, y, w, h;
+    const uint16_t *px = hal_parse_rgb565_rect(args, &x, &y, &w, &h);
+    (void)hal_panel_blit_rgb565_le(x, y, w, h, px);
+#else
+    (void)args;
+#endif
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_blit_obj, 5, 5, hal_py_display_blit);
 
-static void hal_usb_stream_tx(const char *data, size_t len) {
-    if (data != NULL && len > 0) {
-        mp_hal_stdout_tx_strn(data, len);
-    }
-}
-
 static mp_obj_t hal_py_display_stream(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
     if (desc->display == NULL) {
         hal_panel_set_stream_sink(NULL);
@@ -478,84 +510,85 @@ static mp_obj_t hal_py_display_stream(size_t n_args, const mp_obj_t *args) {
         hal_panel_set_stream_sink(mp_obj_is_true(args[0]) ? hal_usb_stream_tx : NULL);
     }
     return mp_obj_new_bool(hal_panel_stream_enabled());
+#else
+    (void)n_args;
+    (void)args;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_stream_obj, 0, 1, hal_py_display_stream);
 
 static mp_obj_t hal_py_display_emit_frame(size_t n_args, const mp_obj_t *args) {
     /* args: (buf, x, y, w, h) */
+    (void)n_args;
+#if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
     if (desc->display == NULL) {
         return mp_const_false;
     }
-    mp_buffer_info_t bufinfo;
-    mp_get_buffer_raise(args[0], &bufinfo, MP_BUFFER_READ);
-    int x = mp_obj_get_int(args[1]);
-    int y = mp_obj_get_int(args[2]);
-    int w = mp_obj_get_int(args[3]);
-    int h = mp_obj_get_int(args[4]);
-    if (w <= 0 || h <= 0 || bufinfo.len < (size_t)w * (size_t)h * 2) {
-        mp_raise_ValueError(MP_ERROR_TEXT("buffer smaller than w*h*2"));
-    }
-    hal_panel_stream_emit_rect_to(hal_usb_stream_tx, x, y, w, h, (const uint16_t *)bufinfo.buf);
+    int x, y, w, h;
+    const uint16_t *px = hal_parse_rgb565_rect(args, &x, &y, &w, &h);
+    hal_panel_stream_emit_rect_to(hal_usb_stream_tx, x, y, w, h, px);
     return mp_const_true;
+#else
+    (void)args;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_emit_frame_obj, 5, 5,
                                            hal_py_display_emit_frame);
 
 static mp_obj_t hal_py_display_emit_snap(void) {
+#if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
     if (desc->display == NULL) {
         return mp_const_false;
     }
     hal_panel_stream_emit_snap_to(hal_usb_stream_tx);
     return mp_const_true;
+#else
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_display_emit_snap_obj, hal_py_display_emit_snap);
-
-static vstr_t *s_encode_vstr = NULL;
-
-static void hal_vstr_stream_tx(const char *data, size_t len) {
-    if (s_encode_vstr != NULL && data != NULL && len > 0) {
-        vstr_add_strn(s_encode_vstr, data, len);
-    }
-}
 
 static mp_obj_t hal_py_display_encode_rle(size_t n_args, const mp_obj_t *args) {
     /* args: (buf, x, y, w, h) -> bytes (`@@PYFB:R,...\r\n`) */
     (void)n_args;
+#if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
     if (desc->display == NULL) {
         return mp_const_empty_bytes;
     }
-    mp_buffer_info_t bufinfo;
-    mp_get_buffer_raise(args[0], &bufinfo, MP_BUFFER_READ);
-    int x = mp_obj_get_int(args[1]);
-    int y = mp_obj_get_int(args[2]);
-    int w = mp_obj_get_int(args[3]);
-    int h = mp_obj_get_int(args[4]);
-    if (w <= 0 || h <= 0 || bufinfo.len < (size_t)w * (size_t)h * 2) {
-        mp_raise_ValueError(MP_ERROR_TEXT("buffer smaller than w*h*2"));
-    }
+    int x, y, w, h;
+    const uint16_t *px = hal_parse_rgb565_rect(args, &x, &y, &w, &h);
     vstr_t vstr;
     vstr_init(&vstr, 256);
     s_encode_vstr = &vstr;
-    hal_panel_stream_emit_rect_to(hal_vstr_stream_tx, x, y, w, h, (const uint16_t *)bufinfo.buf);
+    hal_panel_stream_emit_rect_to(hal_vstr_stream_tx, x, y, w, h, px);
     s_encode_vstr = NULL;
     mp_obj_t res = mp_obj_new_bytes((const byte *)vstr.buf, vstr.len);
     vstr_clear(&vstr);
     return res;
+#else
+    (void)args;
+    return mp_const_empty_bytes;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_encode_rle_obj, 5, 5,
                                            hal_py_display_encode_rle);
 
 static mp_obj_t hal_py_boot_splash(void) {
+#if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
     hal_boot_splash_render(desc->display, desc->board_name, PYLOTOS_VERSION);
+#endif
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_boot_splash_obj, hal_py_boot_splash);
 
 static mp_obj_t hal_py_boot_splash_progress(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
     const char *step = mp_obj_str_get_str(args[0]);
     const char *detail = mp_obj_str_get_str(args[1]);
@@ -564,6 +597,10 @@ static mp_obj_t hal_py_boot_splash_progress(size_t n_args, const mp_obj_t *args)
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
     hal_boot_splash_progress(desc->display, step, detail, (uint8_t)pct, ok);
+#else
+    (void)n_args;
+    (void)args;
+#endif
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_boot_splash_progress_obj, 3, 4,
@@ -596,7 +633,7 @@ static mp_obj_t hal_py_power_status(void) {
     }
 
     mp_obj_t d = mp_obj_new_dict(9);
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_pmic), mp_obj_new_str(name, strlen(name)));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_pmic), hal_str(name));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(tel.battery_present));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_battery_mv),
         MP_OBJ_NEW_SMALL_INT(tel.battery_mv));
@@ -742,10 +779,22 @@ static mp_obj_t hal_py_i2c_writeto(mp_obj_t port_obj, mp_obj_t addr_obj, mp_obj_
 }
 static MP_DEFINE_CONST_FUN_OBJ_3(hal_py_i2c_writeto_obj, hal_py_i2c_writeto);
 
-static mp_obj_t hal_py_i2c_readfrom(mp_obj_t port_obj, mp_obj_t addr_obj, mp_obj_t nbytes_obj) {
-    int port = mp_obj_get_int(port_obj);
-    uint8_t addr = hal_check_i2c_addr(mp_obj_get_int(addr_obj));
-    mp_int_t nbytes = mp_obj_get_int(nbytes_obj);
+static uint8_t hal_parse_i2c_reg(mp_obj_t reg_obj, size_t n_args, const mp_obj_t *args,
+                                 size_t addrsize_idx, uint16_t *reg_out) {
+    mp_int_t reg = mp_obj_get_int(reg_obj);
+    int addrsize = (n_args > addrsize_idx) ? mp_obj_get_int(args[addrsize_idx]) : 8;
+    if (addrsize != 8 && addrsize != 16) {
+        mp_raise_ValueError(MP_ERROR_TEXT("addrsize must be 8 or 16"));
+    }
+    if (reg < 0 || (addrsize == 8 && reg > 0xFF) || reg > 0xFFFF) {
+        mp_raise_ValueError(MP_ERROR_TEXT("reg out of range"));
+    }
+    *reg_out = (uint16_t)reg;
+    return (uint8_t)addrsize;
+}
+
+static mp_obj_t hal_i2c_read_common(int port, uint8_t addr, bool has_mem, uint16_t reg,
+                                    uint8_t addrsize, mp_int_t nbytes) {
     if (nbytes < 0 || nbytes > 4096) {
         mp_raise_ValueError(MP_ERROR_TEXT("invalid length"));
     }
@@ -754,7 +803,9 @@ static mp_obj_t hal_py_i2c_readfrom(mp_obj_t port_obj, mp_obj_t addr_obj, mp_obj
     }
     vstr_t vstr;
     vstr_init_len(&vstr, (size_t)nbytes);
-    esp_err_t err = hal_i2c_readfrom(port, addr, (uint8_t *)vstr.buf, (size_t)nbytes);
+    esp_err_t err = has_mem
+        ? hal_i2c_read_mem(port, addr, reg, addrsize, (uint8_t *)vstr.buf, (size_t)nbytes)
+        : hal_i2c_readfrom(port, addr, (uint8_t *)vstr.buf, (size_t)nbytes);
     if (err != ESP_OK) {
         vstr_clear(&vstr);
         hal_raise_i2c_err(err);
@@ -763,23 +814,23 @@ static mp_obj_t hal_py_i2c_readfrom(mp_obj_t port_obj, mp_obj_t addr_obj, mp_obj
     vstr_clear(&vstr);
     return res;
 }
+
+static mp_obj_t hal_py_i2c_readfrom(mp_obj_t port_obj, mp_obj_t addr_obj, mp_obj_t nbytes_obj) {
+    int port = mp_obj_get_int(port_obj);
+    uint8_t addr = hal_check_i2c_addr(mp_obj_get_int(addr_obj));
+    return hal_i2c_read_common(port, addr, false, 0, 8, mp_obj_get_int(nbytes_obj));
+}
 static MP_DEFINE_CONST_FUN_OBJ_3(hal_py_i2c_readfrom_obj, hal_py_i2c_readfrom);
 
 static mp_obj_t hal_py_i2c_writeto_mem(size_t n_args, const mp_obj_t *args) {
     /* args: (port, addr, reg, buf[, addrsize=8]) -> None */
     int port = mp_obj_get_int(args[0]);
     uint8_t addr = hal_check_i2c_addr(mp_obj_get_int(args[1]));
-    mp_int_t reg = mp_obj_get_int(args[2]);
     mp_buffer_info_t bufinfo;
     mp_get_buffer_raise(args[3], &bufinfo, MP_BUFFER_READ);
-    int addrsize = (n_args >= 5) ? mp_obj_get_int(args[4]) : 8;
-    if (addrsize != 8 && addrsize != 16) {
-        mp_raise_ValueError(MP_ERROR_TEXT("addrsize must be 8 or 16"));
-    }
-    if (reg < 0 || (addrsize == 8 && reg > 0xFF) || reg > 0xFFFF) {
-        mp_raise_ValueError(MP_ERROR_TEXT("reg out of range"));
-    }
-    esp_err_t err = hal_i2c_write_mem(port, addr, (uint16_t)reg, (uint8_t)addrsize,
+    uint16_t reg = 0;
+    uint8_t addrsize = hal_parse_i2c_reg(args[2], n_args, args, 4, &reg);
+    esp_err_t err = hal_i2c_write_mem(port, addr, reg, addrsize,
                                       (const uint8_t *)bufinfo.buf, bufinfo.len);
     if (err != ESP_OK) {
         hal_raise_i2c_err(err);
@@ -793,32 +844,9 @@ static mp_obj_t hal_py_i2c_readfrom_mem(size_t n_args, const mp_obj_t *args) {
     /* args: (port, addr, reg, nbytes[, addrsize=8]) -> bytes */
     int port = mp_obj_get_int(args[0]);
     uint8_t addr = hal_check_i2c_addr(mp_obj_get_int(args[1]));
-    mp_int_t reg = mp_obj_get_int(args[2]);
-    mp_int_t nbytes = mp_obj_get_int(args[3]);
-    int addrsize = (n_args >= 5) ? mp_obj_get_int(args[4]) : 8;
-    if (addrsize != 8 && addrsize != 16) {
-        mp_raise_ValueError(MP_ERROR_TEXT("addrsize must be 8 or 16"));
-    }
-    if (reg < 0 || (addrsize == 8 && reg > 0xFF) || reg > 0xFFFF) {
-        mp_raise_ValueError(MP_ERROR_TEXT("reg out of range"));
-    }
-    if (nbytes < 0 || nbytes > 4096) {
-        mp_raise_ValueError(MP_ERROR_TEXT("invalid length"));
-    }
-    if (nbytes == 0) {
-        return mp_const_empty_bytes;
-    }
-    vstr_t vstr;
-    vstr_init_len(&vstr, (size_t)nbytes);
-    esp_err_t err = hal_i2c_read_mem(port, addr, (uint16_t)reg, (uint8_t)addrsize,
-                                     (uint8_t *)vstr.buf, (size_t)nbytes);
-    if (err != ESP_OK) {
-        vstr_clear(&vstr);
-        hal_raise_i2c_err(err);
-    }
-    mp_obj_t res = mp_obj_new_bytes((const byte *)vstr.buf, vstr.len);
-    vstr_clear(&vstr);
-    return res;
+    uint16_t reg = 0;
+    uint8_t addrsize = hal_parse_i2c_reg(args[2], n_args, args, 4, &reg);
+    return hal_i2c_read_common(port, addr, true, reg, addrsize, mp_obj_get_int(args[3]));
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_i2c_readfrom_mem_obj, 4, 5,
                                            hal_py_i2c_readfrom_mem);
@@ -852,12 +880,12 @@ static mp_obj_t hal_py_input_info(void) {
     hal_input_caps_t caps;
     hal_input_get_caps(&caps);
     mp_obj_t d = mp_obj_new_dict(6);
-    mp_obj_dict_store(d, mp_obj_new_str("keyboard", 8), mp_obj_new_bool(caps.keyboard));
-    mp_obj_dict_store(d, mp_obj_new_str("touch", 5), mp_obj_new_bool(caps.touch));
-    mp_obj_dict_store(d, mp_obj_new_str("encoder", 7), mp_obj_new_bool(caps.encoder));
-    mp_obj_dict_store(d, mp_obj_new_str("trackball", 9), mp_obj_new_bool(caps.trackball));
-    mp_obj_dict_store(d, mp_obj_new_str("buttons", 7), MP_OBJ_NEW_SMALL_INT(caps.buttons));
-    mp_obj_dict_store(d, mp_obj_new_str("single_btn", 10), mp_obj_new_bool(caps.single_btn));
+    hal_dict_put_cstr(d, "keyboard", mp_obj_new_bool(caps.keyboard));
+    hal_dict_put_cstr(d, "touch", mp_obj_new_bool(caps.touch));
+    hal_dict_put_cstr(d, "encoder", mp_obj_new_bool(caps.encoder));
+    hal_dict_put_cstr(d, "trackball", mp_obj_new_bool(caps.trackball));
+    hal_dict_put_cstr(d, "buttons", MP_OBJ_NEW_SMALL_INT(caps.buttons));
+    hal_dict_put_cstr(d, "single_btn", mp_obj_new_bool(caps.single_btn));
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_input_info_obj, hal_py_input_info);
@@ -878,20 +906,24 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_beep_obj, 0, 3, hal_py_beep);
 
 /* --- ESP-IDF NVS String Helpers (compatible with Web Flasher NVS_TYPE_STR) --- */
 
+static esp_err_t hal_nvs_open_ensure(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
+    esp_err_t err = nvs_open(ns, mode, h);
+    if (err == ESP_ERR_NVS_NOT_INITIALIZED) {
+        (void)nvs_flash_init();
+        err = nvs_open(ns, mode, h);
+    }
+    return err;
+}
+
 static mp_obj_t hal_py_nvs_get_str(mp_obj_t ns_obj, mp_obj_t key_obj) {
     const char *ns = mp_obj_str_get_str(ns_obj);
     const char *key = mp_obj_str_get_str(key_obj);
     nvs_handle_t h;
-    esp_err_t err = nvs_open(ns, NVS_READONLY, &h);
-    if (err == ESP_ERR_NVS_NOT_INITIALIZED) {
-        (void)nvs_flash_init();
-        err = nvs_open(ns, NVS_READONLY, &h);
-    }
-    if (err != ESP_OK) {
+    if (hal_nvs_open_ensure(ns, NVS_READONLY, &h) != ESP_OK) {
         return mp_const_none;
     }
     size_t req = 0;
-    err = nvs_get_str(h, key, NULL, &req);
+    esp_err_t err = nvs_get_str(h, key, NULL, &req);
     if (err != ESP_OK || req == 0) {
         nvs_close(h);
         return mp_const_none;
@@ -914,15 +946,10 @@ static mp_obj_t hal_py_nvs_set_str(mp_obj_t ns_obj, mp_obj_t key_obj, mp_obj_t v
     const char *key = mp_obj_str_get_str(key_obj);
     const char *val = mp_obj_str_get_str(val_obj);
     nvs_handle_t h;
-    esp_err_t err = nvs_open(ns, NVS_READWRITE, &h);
-    if (err == ESP_ERR_NVS_NOT_INITIALIZED) {
-        (void)nvs_flash_init();
-        err = nvs_open(ns, NVS_READWRITE, &h);
-    }
-    if (err != ESP_OK) {
+    if (hal_nvs_open_ensure(ns, NVS_READWRITE, &h) != ESP_OK) {
         return mp_const_false;
     }
-    err = nvs_set_str(h, key, val);
+    esp_err_t err = nvs_set_str(h, key, val);
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
@@ -961,12 +988,12 @@ static mp_obj_t hal_sd_info_to_dict(const hal_sdcard_info_t *info) {
         mp_obj_new_int_from_uint(info->sector_count));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_size_mb),
         mp_obj_new_int_from_uint(info->size_mb));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_name),
-        mp_obj_new_str(info->name, strlen(info->name)));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_name), hal_str(info->name));
     return d;
 }
 
 static mp_obj_t hal_py_sd_init(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_SDCARD
     int freq_khz = (n_args >= 1) ? mp_obj_get_int(args[0]) : 16000;
     esp_err_t err = hal_sdcard_init(freq_khz);
     if (err == ESP_ERR_NOT_SUPPORTED) {
@@ -978,11 +1005,18 @@ static mp_obj_t hal_py_sd_init(size_t n_args, const mp_obj_t *args) {
     hal_sdcard_info_t info;
     hal_sdcard_get_info(&info);
     return hal_sd_info_to_dict(&info);
+#else
+    (void)n_args;
+    (void)args;
+    mp_raise_OSError(MP_ENODEV);
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_sd_init_obj, 0, 1, hal_py_sd_init);
 
 static mp_obj_t hal_py_sd_deinit(void) {
+#if PYLOTOS_HAS_SDCARD
     hal_sdcard_deinit();
+#endif
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_sd_deinit_obj, hal_py_sd_deinit);
@@ -994,14 +1028,17 @@ static mp_obj_t hal_py_sd_info(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_sd_info_obj, hal_py_sd_info);
 
-static mp_obj_t hal_py_sd_readblocks(mp_obj_t blk_obj, mp_obj_t buf_obj) {
+static mp_obj_t hal_sd_rw_common(mp_obj_t blk_obj, mp_obj_t buf_obj, bool is_write) {
     mp_int_t blk = mp_obj_get_int(blk_obj);
     if (blk < 0) {
         mp_raise_ValueError(MP_ERROR_TEXT("block_num < 0"));
     }
     mp_buffer_info_t bufinfo;
-    mp_get_buffer_raise(buf_obj, &bufinfo, MP_BUFFER_WRITE);
-    esp_err_t err = hal_sdcard_readblocks((uint32_t)blk, (uint8_t *)bufinfo.buf, bufinfo.len);
+    mp_get_buffer_raise(buf_obj, &bufinfo, is_write ? MP_BUFFER_READ : MP_BUFFER_WRITE);
+#if PYLOTOS_HAS_SDCARD
+    esp_err_t err = is_write
+        ? hal_sdcard_writeblocks((uint32_t)blk, (const uint8_t *)bufinfo.buf, bufinfo.len)
+        : hal_sdcard_readblocks((uint32_t)blk, (uint8_t *)bufinfo.buf, bufinfo.len);
     if (err == ESP_ERR_INVALID_ARG) {
         mp_raise_ValueError(MP_ERROR_TEXT("buffer not multiple of sector size"));
     }
@@ -1009,24 +1046,18 @@ static mp_obj_t hal_py_sd_readblocks(mp_obj_t blk_obj, mp_obj_t buf_obj) {
         mp_raise_OSError(MP_EIO);
     }
     return mp_const_none;
+#else
+    mp_raise_OSError(MP_EIO);
+#endif
+}
+
+static mp_obj_t hal_py_sd_readblocks(mp_obj_t blk_obj, mp_obj_t buf_obj) {
+    return hal_sd_rw_common(blk_obj, buf_obj, false);
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(hal_py_sd_readblocks_obj, hal_py_sd_readblocks);
 
 static mp_obj_t hal_py_sd_writeblocks(mp_obj_t blk_obj, mp_obj_t buf_obj) {
-    mp_int_t blk = mp_obj_get_int(blk_obj);
-    if (blk < 0) {
-        mp_raise_ValueError(MP_ERROR_TEXT("block_num < 0"));
-    }
-    mp_buffer_info_t bufinfo;
-    mp_get_buffer_raise(buf_obj, &bufinfo, MP_BUFFER_READ);
-    esp_err_t err = hal_sdcard_writeblocks((uint32_t)blk, (const uint8_t *)bufinfo.buf, bufinfo.len);
-    if (err == ESP_ERR_INVALID_ARG) {
-        mp_raise_ValueError(MP_ERROR_TEXT("buffer not multiple of sector size"));
-    }
-    if (err != ESP_OK) {
-        mp_raise_OSError(MP_EIO);
-    }
-    return mp_const_none;
+    return hal_sd_rw_common(blk_obj, buf_obj, true);
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(hal_py_sd_writeblocks_obj, hal_py_sd_writeblocks);
 
@@ -1116,21 +1147,17 @@ static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_mdns_stop_obj, hal_py_mdns_stop);
 
 /* --- Flash ELF Core Dump Diagnostics (`coredump` partition @ 0x13000) --- */
 
-static void hal_cd_dict_put(mp_obj_t d, const char *key, mp_obj_t val) {
-    mp_obj_dict_store(d, mp_obj_new_str(key, strlen(key)), val);
-}
-
 static mp_obj_t hal_py_coredump_info(void) {
     mp_obj_t d = mp_obj_new_dict(9);
     mp_obj_t bt_list = mp_obj_new_list(0, NULL);
 #if defined(PYLOTOS_HAS_COREDUMP)
-    hal_cd_dict_put(d, "enabled", mp_const_true);
+    hal_dict_put_cstr(d, "enabled", mp_const_true);
     size_t cd_addr = 0;
     size_t cd_size = 0;
     bool present = (esp_core_dump_image_check() == ESP_OK &&
                     esp_core_dump_image_get(&cd_addr, &cd_size) == ESP_OK && cd_size > 0);
-    hal_cd_dict_put(d, "present", mp_obj_new_bool(present));
-    hal_cd_dict_put(d, "size", mp_obj_new_int_from_uint(present ? cd_size : 0));
+    hal_dict_put_cstr(d, "present", mp_obj_new_bool(present));
+    hal_dict_put_cstr(d, "size", mp_obj_new_int_from_uint(present ? cd_size : 0));
 
     char task_buf[20] = { 0 };
     char pc_buf[16] = { 0 };
@@ -1178,7 +1205,7 @@ static mp_obj_t hal_py_coredump_info(void) {
 #elif CONFIG_IDF_TARGET_ARCH_RISCV
                 cause = (mp_int_t)summary->ex_info.mcause;
                 if (summary->exc_pc != 0) {
-                    mp_obj_list_append(bt_list, mp_obj_new_str(pc_buf, strlen(pc_buf)));
+                    mp_obj_list_append(bt_list, hal_str(pc_buf));
                 }
                 if (summary->ex_info.ra != 0 && summary->ex_info.ra != summary->exc_pc) {
                     char ra_s[16];
@@ -1198,22 +1225,22 @@ static mp_obj_t hal_py_coredump_info(void) {
     }
 #endif
 
-    hal_cd_dict_put(d, "task", mp_obj_new_str(task_buf, strlen(task_buf)));
-    hal_cd_dict_put(d, "pc", mp_obj_new_str(pc_buf, strlen(pc_buf)));
-    hal_cd_dict_put(d, "cause", mp_obj_new_int(cause));
-    hal_cd_dict_put(d, "reason", mp_obj_new_str(reason_buf, strlen(reason_buf)));
-    hal_cd_dict_put(d, "sha256", mp_obj_new_str(sha_buf, strlen(sha_buf)));
-    hal_cd_dict_put(d, "backtrace", bt_list);
+    hal_dict_put_cstr(d, "task", hal_str(task_buf));
+    hal_dict_put_cstr(d, "pc", hal_str(pc_buf));
+    hal_dict_put_cstr(d, "cause", mp_obj_new_int(cause));
+    hal_dict_put_cstr(d, "reason", hal_str(reason_buf));
+    hal_dict_put_cstr(d, "sha256", hal_str(sha_buf));
+    hal_dict_put_cstr(d, "backtrace", bt_list);
 #else
-    hal_cd_dict_put(d, "enabled", mp_const_false);
-    hal_cd_dict_put(d, "present", mp_const_false);
-    hal_cd_dict_put(d, "size", MP_OBJ_NEW_SMALL_INT(0));
-    hal_cd_dict_put(d, "task", mp_obj_new_str("", 0));
-    hal_cd_dict_put(d, "pc", mp_obj_new_str("", 0));
-    hal_cd_dict_put(d, "cause", MP_OBJ_NEW_SMALL_INT(0));
-    hal_cd_dict_put(d, "reason", mp_obj_new_str("", 0));
-    hal_cd_dict_put(d, "sha256", mp_obj_new_str("", 0));
-    hal_cd_dict_put(d, "backtrace", bt_list);
+    hal_dict_put_cstr(d, "enabled", mp_const_false);
+    hal_dict_put_cstr(d, "present", mp_const_false);
+    hal_dict_put_cstr(d, "size", MP_OBJ_NEW_SMALL_INT(0));
+    hal_dict_put_cstr(d, "task", mp_obj_new_str("", 0));
+    hal_dict_put_cstr(d, "pc", mp_obj_new_str("", 0));
+    hal_dict_put_cstr(d, "cause", MP_OBJ_NEW_SMALL_INT(0));
+    hal_dict_put_cstr(d, "reason", mp_obj_new_str("", 0));
+    hal_dict_put_cstr(d, "sha256", mp_obj_new_str("", 0));
+    hal_dict_put_cstr(d, "backtrace", bt_list);
 #endif
     return d;
 }
@@ -1290,9 +1317,17 @@ static int hal_pm_default_max_mhz(void) {
 #endif
 }
 
+static void hal_pm_fill_dict(mp_obj_t d, bool enabled, int max_mhz, int min_mhz, bool ls) {
+    hal_dict_put_cstr(d, "enabled", mp_obj_new_bool(enabled));
+    hal_dict_put_cstr(d, "max_mhz", mp_obj_new_int(max_mhz));
+    hal_dict_put_cstr(d, "min_mhz", mp_obj_new_int(min_mhz));
+    hal_dict_put_cstr(d, "light_sleep", mp_obj_new_bool(ls));
+}
+
 static mp_obj_t hal_py_pm_configure(size_t n_args, const mp_obj_t *args) {
     /* args: ([max_mhz[, min_mhz[, light_sleep]]]) -> dict */
     mp_obj_t d = mp_obj_new_dict(4);
+    int def_mhz = hal_pm_default_max_mhz();
 #if defined(PYLOTOS_HAS_PM)
     esp_pm_config_t pm_cfg;
     memset(&pm_cfg, 0, sizeof(pm_cfg));
@@ -1301,7 +1336,7 @@ static mp_obj_t hal_py_pm_configure(size_t n_args, const mp_obj_t *args) {
         int min_mhz = (n_args >= 2 && args[1] != mp_const_none) ? mp_obj_get_int(args[1]) : 0;
         bool ls = (n_args >= 3) ? mp_obj_is_true(args[2]) : false;
         if (max_mhz <= 0) {
-            max_mhz = hal_pm_default_max_mhz();
+            max_mhz = def_mhz;
         }
         if (min_mhz <= 0) {
             min_mhz = 40;
@@ -1318,22 +1353,15 @@ static mp_obj_t hal_py_pm_configure(size_t n_args, const mp_obj_t *args) {
         }
     }
     if (esp_pm_get_configuration(&pm_cfg) != ESP_OK) {
-        pm_cfg.max_freq_mhz = hal_pm_default_max_mhz();
-        pm_cfg.min_freq_mhz = hal_pm_default_max_mhz();
+        pm_cfg.max_freq_mhz = def_mhz;
+        pm_cfg.min_freq_mhz = def_mhz;
         pm_cfg.light_sleep_enable = false;
     }
-    hal_cd_dict_put(d, "enabled", mp_const_true);
-    hal_cd_dict_put(d, "max_mhz", mp_obj_new_int(pm_cfg.max_freq_mhz));
-    hal_cd_dict_put(d, "min_mhz", mp_obj_new_int(pm_cfg.min_freq_mhz));
-    hal_cd_dict_put(d, "light_sleep", mp_obj_new_bool(pm_cfg.light_sleep_enable));
+    hal_pm_fill_dict(d, true, pm_cfg.max_freq_mhz, pm_cfg.min_freq_mhz, pm_cfg.light_sleep_enable);
 #else
     (void)n_args;
     (void)args;
-    int def_mhz = hal_pm_default_max_mhz();
-    hal_cd_dict_put(d, "enabled", mp_const_false);
-    hal_cd_dict_put(d, "max_mhz", mp_obj_new_int(def_mhz));
-    hal_cd_dict_put(d, "min_mhz", mp_obj_new_int(def_mhz));
-    hal_cd_dict_put(d, "light_sleep", mp_const_false);
+    hal_pm_fill_dict(d, false, def_mhz, def_mhz, false);
 #endif
     return d;
 }
@@ -1343,6 +1371,7 @@ static mp_obj_t hal_py_pm_locks(size_t n_args, const mp_obj_t *args) {
     /* args: ([dump=False]) -> dict */
     bool dump = (n_args >= 1) ? mp_obj_is_true(args[0]) : false;
     mp_obj_t d = mp_obj_new_dict(6);
+    int def_mhz = hal_pm_default_max_mhz();
 #if defined(PYLOTOS_HAS_PM)
     esp_pm_config_t pm_cfg;
     memset(&pm_cfg, 0, sizeof(pm_cfg));
@@ -1350,20 +1379,21 @@ static mp_obj_t hal_py_pm_locks(size_t n_args, const mp_obj_t *args) {
     if (dump) {
         (void)esp_pm_dump_locks(stdout);
     }
-    hal_cd_dict_put(d, "enabled", mp_const_true);
-    hal_cd_dict_put(d, "configured", mp_obj_new_bool(configured));
-    hal_cd_dict_put(d, "max_mhz", mp_obj_new_int(configured ? pm_cfg.max_freq_mhz : hal_pm_default_max_mhz()));
-    hal_cd_dict_put(d, "min_mhz", mp_obj_new_int(configured ? pm_cfg.min_freq_mhz : hal_pm_default_max_mhz()));
-    hal_cd_dict_put(d, "light_sleep", mp_obj_new_bool(configured && pm_cfg.light_sleep_enable));
+    hal_dict_put_cstr(d, "configured", mp_obj_new_bool(configured));
+    hal_pm_fill_dict(d, true,
+                     configured ? pm_cfg.max_freq_mhz : def_mhz,
+                     configured ? pm_cfg.min_freq_mhz : def_mhz,
+                     configured && pm_cfg.light_sleep_enable);
 #else
     (void)dump;
-    hal_cd_dict_put(d, "enabled", mp_const_false);
-    hal_cd_dict_put(d, "configured", mp_const_false);
-    hal_cd_dict_put(d, "max_mhz", mp_obj_new_int(hal_pm_default_max_mhz()));
-    hal_cd_dict_put(d, "min_mhz", mp_obj_new_int(hal_pm_default_max_mhz()));
-    hal_cd_dict_put(d, "light_sleep", mp_const_false);
+    hal_dict_put_cstr(d, "configured", mp_const_false);
+    hal_pm_fill_dict(d, false, def_mhz, def_mhz, false);
 #endif
-    hal_cd_dict_put(d, "display_sleeping", mp_obj_new_bool(s_display_sleeping));
+#if PYLOTOS_HAS_DISPLAY
+    hal_dict_put_cstr(d, "display_sleeping", mp_obj_new_bool(s_display_sleeping));
+#else
+    hal_dict_put_cstr(d, "display_sleeping", mp_const_false);
+#endif
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_pm_locks_obj, 0, 1, hal_py_pm_locks);

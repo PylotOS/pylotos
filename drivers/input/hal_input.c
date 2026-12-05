@@ -12,13 +12,49 @@
 
 #include "hal_input.h"
 
+#ifndef PYLOTOS_HAS_KBD_TCA8418
+#define PYLOTOS_HAS_KBD_TCA8418 1
+#endif
+#ifndef PYLOTOS_HAS_KBD_74HC138
+#define PYLOTOS_HAS_KBD_74HC138 1
+#endif
+#ifndef PYLOTOS_HAS_KBD_TDECK
+#define PYLOTOS_HAS_KBD_TDECK 1
+#endif
+#ifndef PYLOTOS_HAS_TOUCH
+#define PYLOTOS_HAS_TOUCH 1
+#endif
+#ifndef PYLOTOS_HAS_TOUCH_XPT2046
+#define PYLOTOS_HAS_TOUCH_XPT2046 1
+#endif
+#ifndef PYLOTOS_HAS_TOUCH_GT911
+#define PYLOTOS_HAS_TOUCH_GT911 1
+#endif
+#ifndef PYLOTOS_HAS_TOUCH_FT_CST
+#define PYLOTOS_HAS_TOUCH_FT_CST 1
+#endif
+#ifndef PYLOTOS_HAS_ENCODER
+#define PYLOTOS_HAS_ENCODER 1
+#endif
+#ifndef PYLOTOS_HAS_TRACKBALL
+#define PYLOTOS_HAS_TRACKBALL 1
+#endif
+
+#define PYLOTOS_HAS_KBD_MATRIX (PYLOTOS_HAS_KBD_TCA8418 || PYLOTOS_HAS_KBD_74HC138)
+
 #include <string.h>
 #include "driver/gpio.h"
+#if PYLOTOS_HAS_KBD_74HC138 || (PYLOTOS_HAS_TOUCH && PYLOTOS_HAS_TOUCH_XPT2046)
 #include "esp_rom_sys.h"
+#endif
 #include "esp_timer.h"
+#if PYLOTOS_HAS_KBD_TCA8418 || PYLOTOS_HAS_KBD_TDECK || \
+    (PYLOTOS_HAS_TOUCH && (PYLOTOS_HAS_TOUCH_GT911 || PYLOTOS_HAS_TOUCH_FT_CST))
 #include "hal_bus.h"
+#endif
 #include "sdkconfig.h"
 
+#if PYLOTOS_HAS_KBD_TCA8418
 /* TCA8418 Register Map (`0x34` on Cardputer ADV I2C0) */
 #define TCA8418_REG_CFG         0x01
 #define TCA8418_REG_INT_STAT    0x02
@@ -30,9 +66,15 @@
 #define TCA8418_REG_DEBOUNCE_1  0x29
 #define TCA8418_REG_DEBOUNCE_2  0x2A
 #define TCA8418_REG_DEBOUNCE_3  0x2B
+#endif
 
+#if PYLOTOS_HAS_KBD_MATRIX || PYLOTOS_HAS_KBD_TDECK || PYLOTOS_HAS_TOUCH
 #define EVT_QUEUE_SIZE 32
+#else
+#define EVT_QUEUE_SIZE 8
+#endif
 
+#if PYLOTOS_HAS_KBD_MATRIX
 /* Special sentinel codes inside the 4x14 keymap table */
 #define KM_NONE  0x00
 #define KM_BS    0x08
@@ -95,18 +137,23 @@ static const keymap_cell_t s_cardputer_map[4][14] = {
         { '/', '?', KM_RIGHT },        { ' ', ' ', KM_NONE },
     },
 };
+#endif /* PYLOTOS_HAS_KBD_MATRIX */
 
 static hal_input_cfg_t s_cfg;
 static bool s_inited = false;
+#if PYLOTOS_HAS_KBD_TCA8418
 static bool s_tca_ready = false;
+#endif
 
 static hal_input_event_t s_queue[EVT_QUEUE_SIZE];
 static uint8_t s_q_head = 0;
 static uint8_t s_q_tail = 0;
 
+#if PYLOTOS_HAS_KBD_MATRIX
 static uint64_t s_matrix_bits = 0;
 static uint8_t s_modifiers = 0; /* bit0=Shift, bit1=Ctrl, bit2=Alt, bit3=Fn, bit4=Opt */
 static bool s_caps_lock = false;
+#endif
 
 /* Button debounce, long-press, and 1-button multi-click state */
 static bool s_btn_prev[3] = { false, false, false };
@@ -115,19 +162,25 @@ static bool s_btn_long_fired[3] = { false, false, false };
 static uint8_t s_sbtn_clicks = 0;
 static int64_t s_sbtn_last_up_us = 0;
 
+#if PYLOTOS_HAS_TOUCH
 /* Touch state (tap, drag >= 4 px, swipe >= 24 px) */
 static bool s_touch_down = false;
 static int16_t s_touch_start_x = 0;
 static int16_t s_touch_start_y = 0;
 static int16_t s_touch_last_x = 0;
 static int16_t s_touch_last_y = 0;
+#endif
 
+#if PYLOTOS_HAS_ENCODER
 /* Rotary encoder previous AB state */
 static uint8_t s_enc_prev = 0x03;
+static int8_t s_enc_accum = 0;
+#endif
 
+#if PYLOTOS_HAS_TRACKBALL
 /* 4-way trackball previous GPIO levels (`UP, DOWN, LEFT, RIGHT`) */
 static uint8_t s_tb_prev[4] = { 1, 1, 1, 1 };
-static int8_t s_enc_accum = 0;
+#endif
 
 static void push_event(const hal_input_event_t *evt) {
     uint8_t next = (uint8_t)((s_q_head + 1) % EVT_QUEUE_SIZE);
@@ -138,6 +191,7 @@ static void push_event(const hal_input_event_t *evt) {
     s_q_head = next;
 }
 
+#if PYLOTOS_HAS_KBD_MATRIX
 static void handle_matrix_transition(uint8_t row, uint8_t col, bool pressed) {
     if (row >= 4 || col >= 14) {
         return;
@@ -228,7 +282,9 @@ static void handle_matrix_transition(uint8_t row, uint8_t col, bool pressed) {
 
     push_event(&evt);
 }
+#endif /* PYLOTOS_HAS_KBD_MATRIX */
 
+#if PYLOTOS_HAS_KBD_TCA8418
 /** Initialize TI `TCA8418` (`0x34`) 7x8 keypad matrix controller on Cardputer ADV. */
 static void init_tca8418(void) {
     if (!hal_i2c_bus_is_ready(s_cfg.i2c_port) ||
@@ -295,7 +351,9 @@ static void poll_tca8418(void) {
     }
     (void)hal_i2c_write_reg8(p, a, TCA8418_REG_INT_STAT, 0x01);
 }
+#endif /* PYLOTOS_HAS_KBD_TCA8418 */
 
+#if PYLOTOS_HAS_KBD_74HC138
 /* Original Cardputer 74HC138 column remap table matching IOMatrix.cpp */
 static const uint8_t s_hc138_x1[7] = { 1, 3, 5, 7, 9, 11, 13 };
 static const uint8_t s_hc138_x2[7] = { 0, 2, 4, 6, 8, 10, 12 };
@@ -330,6 +388,7 @@ static void poll_74hc138(void) {
         }
     }
 }
+#endif /* PYLOTOS_HAS_KBD_74HC138 */
 
 static void poll_gpio_buttons(void) {
     int64_t now_us = esp_timer_get_time();
@@ -395,6 +454,7 @@ static void poll_gpio_buttons(void) {
     }
 }
 
+#if PYLOTOS_HAS_ENCODER
 static void poll_encoder(void) {
     if (s_cfg.enc_a_gpio < 0 || s_cfg.enc_b_gpio < 0) {
         return;
@@ -419,7 +479,9 @@ static void poll_encoder(void) {
         }
     }
 }
+#endif /* PYLOTOS_HAS_ENCODER */
 
+#if PYLOTOS_HAS_KBD_TDECK
 static void poll_tdeck_kbd(void) {
     if (s_cfg.kbd_i2c_addr == 0 || !hal_i2c_bus_is_ready(s_cfg.i2c_port)) {
         return;
@@ -447,7 +509,9 @@ static void poll_tdeck_kbd(void) {
         push_event(&evt);
     }
 }
+#endif /* PYLOTOS_HAS_KBD_TDECK */
 
+#if PYLOTOS_HAS_TRACKBALL
 static void poll_trackball(void) {
     if (!s_cfg.trackball_enabled) {
         return;
@@ -468,7 +532,10 @@ static void poll_trackball(void) {
         }
     }
 }
+#endif /* PYLOTOS_HAS_TRACKBALL */
 
+#if PYLOTOS_HAS_TOUCH
+#if PYLOTOS_HAS_TOUCH_XPT2046
 static uint16_t xpt2046_xfer12(uint8_t cmd) {
     gpio_set_level((gpio_num_t)s_cfg.xpt_cs_gpio, 0);
     for (int bit = 7; bit >= 0; --bit) {
@@ -489,6 +556,7 @@ static uint16_t xpt2046_xfer12(uint8_t cmd) {
     gpio_set_level((gpio_num_t)s_cfg.xpt_cs_gpio, 1);
     return (uint16_t)((val >> 3) & 0x0FFFu);
 }
+#endif /* PYLOTOS_HAS_TOUCH_XPT2046 */
 
 static void touch_emit_point(int16_t tx, int16_t ty) {
     if (!s_touch_down) {
@@ -538,6 +606,7 @@ static void touch_emit_release(void) {
     push_event(&uevt);
 }
 
+#if PYLOTOS_HAS_TOUCH_XPT2046
 static void poll_touch_xpt2046(void) {
     if (s_cfg.xpt_cs_gpio < 0 || s_cfg.xpt_sclk_gpio < 0 ||
         s_cfg.xpt_mosi_gpio < 0 || s_cfg.xpt_miso_gpio < 0) {
@@ -564,16 +633,21 @@ static void poll_touch_xpt2046(void) {
     if (ty >= h) ty = h - 1;
     touch_emit_point((int16_t)tx, (int16_t)ty);
 }
+#endif /* PYLOTOS_HAS_TOUCH_XPT2046 */
 
 static void poll_touch(void) {
+#if PYLOTOS_HAS_TOUCH_XPT2046
     if (s_cfg.touch_kind == HAL_TOUCH_XPT2046) {
         poll_touch_xpt2046();
         return;
     }
+#endif
+#if PYLOTOS_HAS_TOUCH_GT911 || PYLOTOS_HAS_TOUCH_FT_CST
     if (s_cfg.touch_i2c_addr == 0 || !hal_i2c_bus_is_ready(s_cfg.i2c_port)) {
         return;
     }
-
+#endif
+#if PYLOTOS_HAS_TOUCH_GT911
     if (s_cfg.touch_kind == HAL_TOUCH_GT911) {
         uint8_t status = 0;
         if (hal_i2c_read_mem(s_cfg.i2c_port, s_cfg.touch_i2c_addr, 0x814E, 16, &status, 1) != ESP_OK) {
@@ -597,7 +671,8 @@ static void poll_touch(void) {
         (void)hal_i2c_write_mem(s_cfg.i2c_port, s_cfg.touch_i2c_addr, 0x814E, 16, &clr, 1);
         return;
     }
-
+#endif
+#if PYLOTOS_HAS_TOUCH_FT_CST
     /* FT6336U / FT3267 (`0x38`) and CST816S/D (`0x15`) share regs 0x02..0x06 layout */
     uint8_t buf[5] = { 0 };
     if (hal_i2c_read_regs(s_cfg.i2c_port, s_cfg.touch_i2c_addr, 0x02, buf, 5) != ESP_OK) {
@@ -623,7 +698,9 @@ static void poll_touch(void) {
     } else {
         touch_emit_release();
     }
+#endif
 }
+#endif /* PYLOTOS_HAS_TOUCH */
 
 esp_err_t hal_input_init(const hal_input_cfg_t *cfg) {
     if (cfg == NULL) {
@@ -631,13 +708,18 @@ esp_err_t hal_input_init(const hal_input_cfg_t *cfg) {
     }
     s_cfg = *cfg;
     s_q_head = s_q_tail = 0;
+#if PYLOTOS_HAS_KBD_MATRIX
     s_matrix_bits = 0;
     s_modifiers = 0;
+#endif
+#if PYLOTOS_HAS_KBD_TCA8418
     s_tca_ready = false;
-
     if (cfg->kbd_kind == HAL_KBD_TCA8418) {
         init_tca8418();
-    } else if (cfg->kbd_kind == HAL_KBD_74HC138) {
+    }
+#endif
+#if PYLOTOS_HAS_KBD_74HC138
+    if (cfg->kbd_kind == HAL_KBD_74HC138) {
         const int outs[3] = { cfg->dec_a0_gpio, cfg->dec_a1_gpio, cfg->dec_a2_gpio };
         for (int i = 0; i < 3; ++i) {
             gpio_reset_pin((gpio_num_t)outs[i]);
@@ -650,6 +732,7 @@ esp_err_t hal_input_init(const hal_input_cfg_t *cfg) {
             gpio_set_pull_mode((gpio_num_t)cfg->col_gpios[j], GPIO_PULLUP_ONLY);
         }
     }
+#endif
 
     for (int i = 0; i < 3; ++i) {
         int pin = cfg->btn_gpios[i];
@@ -667,6 +750,7 @@ esp_err_t hal_input_init(const hal_input_cfg_t *cfg) {
         }
     }
 
+#if PYLOTOS_HAS_ENCODER
     if (cfg->enc_a_gpio >= 0 && cfg->enc_b_gpio >= 0) {
         gpio_reset_pin((gpio_num_t)cfg->enc_a_gpio);
         gpio_set_direction((gpio_num_t)cfg->enc_a_gpio, GPIO_MODE_INPUT);
@@ -675,7 +759,9 @@ esp_err_t hal_input_init(const hal_input_cfg_t *cfg) {
         gpio_set_direction((gpio_num_t)cfg->enc_b_gpio, GPIO_MODE_INPUT);
         gpio_set_pull_mode((gpio_num_t)cfg->enc_b_gpio, GPIO_PULLUP_ONLY);
     }
+#endif
 
+#if PYLOTOS_HAS_TRACKBALL
     if (cfg->trackball_enabled) {
         const int tb_pins[4] = {
             cfg->tb_up_gpio, cfg->tb_down_gpio, cfg->tb_left_gpio, cfg->tb_right_gpio
@@ -689,7 +775,9 @@ esp_err_t hal_input_init(const hal_input_cfg_t *cfg) {
             }
         }
     }
+#endif
 
+#if PYLOTOS_HAS_TOUCH && PYLOTOS_HAS_TOUCH_XPT2046
     if (cfg->touch_kind == HAL_TOUCH_XPT2046) {
         if (cfg->xpt_cs_gpio >= 0) {
             gpio_reset_pin((gpio_num_t)cfg->xpt_cs_gpio);
@@ -715,6 +803,7 @@ esp_err_t hal_input_init(const hal_input_cfg_t *cfg) {
             gpio_set_direction((gpio_num_t)cfg->touch_irq_gpio, GPIO_MODE_INPUT);
         }
     }
+#endif
 
     s_inited = true;
     return ESP_OK;
@@ -725,17 +814,31 @@ bool hal_input_poll(hal_input_event_t *out_evt) {
         return false;
     }
 
+#if PYLOTOS_HAS_KBD_TCA8418
     if (s_cfg.kbd_kind == HAL_KBD_TCA8418) {
         poll_tca8418();
-    } else if (s_cfg.kbd_kind == HAL_KBD_74HC138) {
+    }
+#endif
+#if PYLOTOS_HAS_KBD_74HC138
+    if (s_cfg.kbd_kind == HAL_KBD_74HC138) {
         poll_74hc138();
-    } else if (s_cfg.kbd_kind == HAL_KBD_TDECK_I2C) {
+    }
+#endif
+#if PYLOTOS_HAS_KBD_TDECK
+    if (s_cfg.kbd_kind == HAL_KBD_TDECK_I2C) {
         poll_tdeck_kbd();
     }
+#endif
     poll_gpio_buttons();
+#if PYLOTOS_HAS_ENCODER
     poll_encoder();
+#endif
+#if PYLOTOS_HAS_TRACKBALL
     poll_trackball();
+#endif
+#if PYLOTOS_HAS_TOUCH
     poll_touch();
+#endif
 
     if (s_q_head == s_q_tail) {
         return false;
@@ -746,14 +849,23 @@ bool hal_input_poll(hal_input_event_t *out_evt) {
 }
 
 uint64_t hal_input_get_matrix_state(void) {
+#if PYLOTOS_HAS_KBD_MATRIX
     if (s_inited) {
+#if PYLOTOS_HAS_KBD_TCA8418
         if (s_cfg.kbd_kind == HAL_KBD_TCA8418) {
             poll_tca8418();
-        } else if (s_cfg.kbd_kind == HAL_KBD_74HC138) {
+        }
+#endif
+#if PYLOTOS_HAS_KBD_74HC138
+        if (s_cfg.kbd_kind == HAL_KBD_74HC138) {
             poll_74hc138();
         }
+#endif
     }
     return s_matrix_bits;
+#else
+    return 0ULL;
+#endif
 }
 
 void hal_input_get_caps(hal_input_caps_t *out) {

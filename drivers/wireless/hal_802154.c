@@ -18,10 +18,10 @@
 #define PYLOTOS_HAS_802154 1
 #endif
 
+#if PYLOTOS_HAS_802154
 static hal_wdev_t s_z_dev;
 static bool s_z_open = false;
 
-#if PYLOTOS_HAS_802154
 void esp_ieee802154_receive_done(uint8_t *frame, esp_ieee802154_frame_info_t *frame_info) {
     if (!s_z_open || !frame) {
         return;
@@ -97,9 +97,9 @@ esp_err_t hal_802154_close(void) {
         free(s_z_dev.rx_storage);
         s_z_dev.rx_storage = NULL;
     }
-#endif
     s_z_open = false;
     s_z_dev.active = false;
+#endif
     return ESP_OK;
 }
 
@@ -124,6 +124,7 @@ esp_err_t hal_802154_send(const uint8_t *frame, size_t len) {
 }
 
 int32_t hal_802154_recv_into(uint8_t *dst, size_t dst_cap, hal_wpkt_meta_t *meta) {
+#if PYLOTOS_HAS_802154
     if (!s_z_open) {
         return -1;
     }
@@ -132,8 +133,16 @@ int32_t hal_802154_recv_into(uint8_t *dst, size_t dst_cap, hal_wpkt_meta_t *meta
         __sync_fetch_and_and(&s_z_dev.poll_flags, ~0x0001u);
     }
     return n;
+#else
+    (void)dst; (void)dst_cap; (void)meta;
+    return -1;
+#endif
 }
 
 hal_wdev_t *hal_802154_dev(void) {
+#if PYLOTOS_HAS_802154
     return s_z_open ? &s_z_dev : NULL;
+#else
+    return NULL;
+#endif
 }

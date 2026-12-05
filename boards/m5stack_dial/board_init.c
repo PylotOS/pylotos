@@ -77,6 +77,8 @@ static const hal_audio_cfg_t s_audio_cfg = {
     .i2s_ws_gpio = -1,
     .i2s_dout_gpio = -1,
     .buzzer_gpio = DIAL_BUZZER_GPIO,
+    .i2s_din_gpio = -1,
+    .i2s_mclk_gpio = -1,
 };
 
 static const hal_nfc_hw_cfg_t s_nfc_cfg = {
