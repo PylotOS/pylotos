@@ -40,7 +40,9 @@ typedef struct {
 } strip_ctx_t;
 
 /* Compact 5x7 uppercase + digit + punctuation ROM bitmap table (columns packed LSB=top) */
-static const char s_punct_5x7[12] = ".,:-_+/%!()&";
+static const char s_punct_5x7[12] = {
+    '.', ',', ':', '-', '_', '+', '/', '%', '!', '(', ')', '&'
+};
 
 static const uint8_t s_font_5x7[48][5] = {
     { 0x7E, 0x11, 0x11, 0x11, 0x7E }, /* [ 0] 'A' */
