@@ -586,7 +586,7 @@ class PylotOSShell:
         if wifi.is_ap_active():
             if captive_dns is not None:
                 captive_dns.start()
-            if improv_ble is not None:
+            if improv_ble is not None and cfg.get("improv_ble_auto", False):
                 improv_ble.start()
 
         boot_held = bool(_safe_hal("boot_btn_pressed"))
@@ -703,7 +703,11 @@ class PylotOSShell:
                     if wifi.is_ap_active():
                         if captive_dns is not None and not captive_dns.is_running:
                             captive_dns.start()
-                        if improv_ble is not None and not improv_ble.is_running:
+                        if (
+                            improv_ble is not None
+                            and not improv_ble.is_running
+                            and cfg.get("improv_ble_auto", False)
+                        ):
                             improv_ble.start()
                     else:
                         if captive_dns is not None and captive_dns.is_running:
