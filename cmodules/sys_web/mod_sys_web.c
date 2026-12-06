@@ -115,6 +115,7 @@ static void dict_pack(mp_obj_t dict, const void *src, const dict_field_t *fields
     }
 }
 
+#if PYLOT_HAS_HTTPD
 static const dict_field_t k_web_cfg_fields[] = {
     DF_B(sys_web_cfg_t, http_enabled),
     DF_U16F(sys_web_cfg_t, http_port),
@@ -124,6 +125,7 @@ static const dict_field_t k_web_cfg_fields[] = {
     DF_B(sys_web_cfg_t, allow_self_signed),
     DF_S(sys_web_cfg_t, auth_token),
 };
+#endif
 
 static const dict_field_t k_web_status_fields[] = {
     DF_B(sys_web_status_t, http_running),
@@ -142,6 +144,7 @@ static const dict_field_t k_web_status_fields[] = {
     DF_U32F(sys_web_status_t, req_count),
 };
 
+#if PYLOTOS_MOD_SSHD
 static const dict_field_t k_ssh_cfg_fields[] = {
     DF_B(sys_ssh_cfg_t, enabled),
     DF_U16F(sys_ssh_cfg_t, port),
@@ -149,6 +152,7 @@ static const dict_field_t k_ssh_cfg_fields[] = {
     DF_S(sys_ssh_cfg_t, password),
     DF_S(sys_ssh_cfg_t, pubkey),
 };
+#endif
 
 static const dict_field_t k_ssh_status_fields[] = {
     DF_B(sys_ssh_status_t, enabled),
@@ -159,6 +163,7 @@ static const dict_field_t k_ssh_status_fields[] = {
     DF_U32F(sys_ssh_status_t, auth_failures),
 };
 
+#if PYLOTOS_MOD_ACME
 static const dict_field_t k_acme_cfg_fields[] = {
     DF_B(sys_acme_cfg_t, enabled),
     DF_B(sys_acme_cfg_t, staging),
@@ -170,6 +175,7 @@ static const dict_field_t k_acme_cfg_fields[] = {
     DF_S(sys_acme_cfg_t, dns_zone_id),
     DF_S(sys_acme_cfg_t, dns_webhook),
 };
+#endif
 
 static const dict_field_t k_acme_status_fields[] = {
     DF_B(sys_acme_status_t, enabled),

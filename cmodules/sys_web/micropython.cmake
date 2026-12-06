@@ -28,6 +28,7 @@ target_include_directories(usermod_pylotos_web INTERFACE
 )
 
 if(ESP_PLATFORM)
+    target_compile_options(usermod_pylotos_web INTERFACE -Wno-stringop-truncation)
     target_link_libraries(usermod_pylotos_web INTERFACE
         $<LINK_ONLY:idf::esp_http_server>
         $<LINK_ONLY:idf::esp_https_server>
