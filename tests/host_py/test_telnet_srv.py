@@ -110,3 +110,72 @@ def test_telnet_server_refuses_when_no_password(monkeypatch) -> None:
             await srv.stop()
 
     asyncio.run(_run())
+
+
+def test_telnet_server_launches_and_exits_tui(monkeypatch) -> None:
+    from pylotos import telnet_srv, tui
+    from pylotos.config import cfg
+
+    monkeypatch.setattr(cfg, "effective_admin_pass", lambda: "s3cr3t")
+    monkeypatch.setattr(
+        telnet_srv,
+        "execute_command",
+        lambda line, shell=None: ("", "tui") if line in ("admin", "mc", "setup") else (f"OK:{line}", None),
+    )
+
+    class _FakeTUI:
+        def __init__(self, shell=None, write_fn=None, transport="telnet"):
+            self._write = write_fn
+            self.active = False
+
+        def open(self):
+            self.active = True
+            self._write("\x1b[?1049hFAKE_TUI_SCREEN")
+
+        def feed(self, data):
+            if b"q" in data:
+                self.close()
+                return "exit"
+            return None
+
+        def flush_esc(self):
+            return None
+
+        def close(self):
+            if self.active:
+                self.active = False
+                self._write("\x1b[?1049l")
+
+    monkeypatch.setattr(tui, "AdminTUI", _FakeTUI)
+
+    async def _run() -> None:
+        srv = telnet_srv.TelnetServer(shell=None)
+        await srv.start(host="127.0.0.1", port=0)
+        port = srv._server.sockets[0].getsockname()[1]
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            await asyncio.wait_for(reader.readuntil(b"Password: "), timeout=3)
+            writer.write(b"s3cr3t\r\n")
+            await writer.drain()
+            await asyncio.wait_for(reader.readuntil(b"pylot> "), timeout=3)
+
+            writer.write(b"mc\r\n")
+            await writer.drain()
+            tui_frame = await asyncio.wait_for(reader.readuntil(b"FAKE_TUI_SCREEN"), timeout=3)
+            assert b"\xff\xfb\x01\xff\xfb\x03" in tui_frame
+            assert b"\x1b[?1049h" in tui_frame
+
+            writer.write(b"q")
+            await writer.drain()
+            back = await asyncio.wait_for(reader.readuntil(b"pylot> "), timeout=3)
+            assert b"\x1b[?1049l" in back
+            assert b"\xff\xfc\x01\xff\xfc\x03" in back
+
+            writer.write(b"quit\r\n")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await srv.stop()
+
+    asyncio.run(_run())

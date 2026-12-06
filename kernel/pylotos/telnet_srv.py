@@ -169,6 +169,11 @@ class TelnetServer:
                     out, action = res[0], res[1]
                     if out:
                         await self._send(writer, str(out) + "\n")
+                    if action == "tui":
+                        if await self._run_tui(reader, writer):
+                            need_reboot = True
+                            break
+                        continue
                     if action == "reboot":
                         need_reboot = True
                         break
@@ -182,6 +187,69 @@ class TelnetServer:
             if need_reboot:
                 await asyncio.sleep(0.2)
                 hard_reset()
+
+    async def _run_tui(self, reader, writer):
+        """Run full-screen ANSI `AdminTUI` over Telnet in character-at-a-time mode."""
+        try:
+            from pylotos.tui import AdminTUI
+        except ImportError:
+            await self._send(writer, "AdminTUI module is not compiled in this firmware.\n")
+            return False
+
+        tx = []
+
+        def _write(chunk):
+            if chunk:
+                tx.append(chunk.encode("utf-8") if isinstance(chunk, str) else bytes(chunk))
+
+        async def _flush():
+            if not tx:
+                return
+            writer.write(b"".join(tx))
+            tx[:] = []
+            await writer.drain()
+
+        # Switch Telnet client (PuTTY / telnet) to raw character mode (WILL ECHO + WILL SGA)
+        writer.write(b"\xff\xfb\x01\xff\xfb\x03")
+        await writer.drain()
+
+        tui = AdminTUI(self.shell, write_fn=_write, transport="telnet")
+        want_reboot = False
+        try:
+            tui.open()
+            await _flush()
+            while tui.active:
+                try:
+                    raw = await asyncio.wait_for(reader.read(64), 0.15)
+                except Exception:
+                    if tui.flush_esc() in ("cli", "exit"):
+                        await _flush()
+                        break
+                    await _flush()
+                    continue
+                if not raw:
+                    break
+                cleaned = strip_telnet_iac(raw)
+                if not cleaned:
+                    continue
+                act = tui.feed(cleaned)
+                await _flush()
+                if act == "reboot":
+                    want_reboot = True
+                    break
+                if act in ("cli", "exit", "raw_repl"):
+                    break
+        finally:
+            if tui.active:
+                tui.close()
+            try:
+                await _flush()
+                # Restore line-buffered local-echo mode for `pylot>` CLI
+                writer.write(b"\xff\xfc\x01\xff\xfc\x03")
+                await writer.drain()
+            except Exception:
+                pass
+        return want_reboot
 
     async def _close_writer(self, writer):
         try:
