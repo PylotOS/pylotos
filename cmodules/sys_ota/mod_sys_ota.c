@@ -897,6 +897,49 @@ static mp_obj_t sys_ota_http_get(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_http_get_obj, 1, 3, sys_ota_http_get);
 
+static mp_obj_t sys_ota_get_channel(void) {
+    char raw[12] = { 0 };
+    char norm[8] = "stable";
+    nvs_handle_t h = 0;
+    if (nvs_open(PYLOT_OTA_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_OTA_CHANNEL, raw, sizeof(raw));
+        nvs_close(h);
+    }
+    (void)pylot_ota_normalize_channel(raw, norm);
+    return mp_obj_new_str(norm, strlen(norm));
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(sys_ota_get_channel_obj, sys_ota_get_channel);
+
+static mp_obj_t sys_ota_set_channel(mp_obj_t ch_obj) {
+    const char *raw = mp_obj_str_get_str(ch_obj);
+    char norm[8] = { 0 };
+    if (!pylot_ota_normalize_channel(raw, norm)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("channel must be stable, beta, or devel"));
+    }
+    nvs_handle_t h = 0;
+    esp_err_t err = nvs_open(PYLOT_OTA_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        mp_raise_OSError(err);
+    }
+    err = nvs_set_str(h, PYLOT_NVS_KEY_OTA_CHANNEL, norm);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err != ESP_OK) {
+        mp_raise_OSError(err);
+    }
+    return mp_obj_new_str(norm, strlen(norm));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(sys_ota_set_channel_obj, sys_ota_set_channel);
+
+static mp_obj_t sys_ota_compare_versions(mp_obj_t a_obj, mp_obj_t b_obj) {
+    const char *a = mp_obj_str_get_str(a_obj);
+    const char *b = mp_obj_str_get_str(b_obj);
+    return MP_OBJ_NEW_SMALL_INT(pylot_calver_compare(a, b));
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(sys_ota_compare_versions_obj, sys_ota_compare_versions);
+
 static const mp_rom_map_elem_t sys_ota_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),       MP_ROM_QSTR(MP_QSTR_sys_ota) },
     { MP_ROM_QSTR(MP_QSTR_status),         MP_ROM_PTR(&sys_ota_status_obj) },
@@ -913,6 +956,9 @@ static const mp_rom_map_elem_t sys_ota_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_flash_recovery_abort),  MP_ROM_PTR(&sys_ota_flash_recovery_abort_obj) },
     { MP_ROM_QSTR(MP_QSTR_http_get),              MP_ROM_PTR(&sys_ota_http_get_obj) },
     { MP_ROM_QSTR(MP_QSTR_verify_ecdsa),          MP_ROM_PTR(&sys_ota_verify_ecdsa_obj) },
+    { MP_ROM_QSTR(MP_QSTR_get_channel),           MP_ROM_PTR(&sys_ota_get_channel_obj) },
+    { MP_ROM_QSTR(MP_QSTR_set_channel),           MP_ROM_PTR(&sys_ota_set_channel_obj) },
+    { MP_ROM_QSTR(MP_QSTR_compare_versions),      MP_ROM_PTR(&sys_ota_compare_versions_obj) },
 };
 static MP_DEFINE_CONST_DICT(sys_ota_module_globals, sys_ota_module_globals_table);
 

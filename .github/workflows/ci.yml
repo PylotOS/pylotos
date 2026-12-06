@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [devel, beta, stable, main]
     paths-ignore:
       - "docs/**"
       - "**.md"
   pull_request:
-    branches: [main]
+    branches: [devel, beta, stable, main]
   workflow_dispatch:
 
 concurrency:
@@ -47,6 +47,23 @@ jobs:
 
       - name: Install lint & test tools
         run: python -m pip install --upgrade pip ruff pytest
+
+      - name: Verify SECURE_VER unchanged on devel/beta (RFC §5.3)
+        if: ${{ github.ref_name == 'devel' || github.ref_name == 'beta' || github.base_ref == 'devel' || github.base_ref == 'beta' }}
+        run: |
+          python3 -c '
+          import re, pathlib, sys
+          bad = []
+          for p in pathlib.Path("boards").rglob("sdkconfig*"):
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              m = re.search(r"^CONFIG_BOOTLOADER_APP_SECURE_VER=(\d+)", txt, re.M)
+              if m and int(m.group(1)) > 0:
+                  bad.append(f"{p}: SECURE_VER={m.group(1)}")
+          if bad:
+              print("ERROR: CONFIG_BOOTLOADER_APP_SECURE_VER must not be bumped on devel/beta:", bad)
+              sys.exit(1)
+          print("SECURE_VER guard OK on devel/beta.")
+          '
 
       - name: Run Ruff lint check
         run: ruff check tools kernel tests examples

@@ -3,22 +3,25 @@ name: Release
 on:
   push:
     tags:
+      - "[0-9][0-9][0-9][0-9].*"
       - "v*.*.*"
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (e.g. v0.1.0-alpha.1)"
+        description: "CalVer tag/version (e.g. 2026.12.0, 2026.12.0b0, or 'devel')"
         required: true
         type: string
       channel:
-        description: "OTA release channel (stable, beta, dev)"
+        description: "OTA release channel (stable, beta, devel)"
         required: true
         default: "beta"
         type: choice
         options:
           - stable
           - beta
-          - dev
+          - devel
 
 permissions:
   contents: write
@@ -39,20 +42,26 @@ jobs:
 
       - id: meta
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            CHANNEL="devel"
+            TAG="devel"
+            VER="$(python3 -c 'import sys; sys.path.insert(0, "tools"); from calver import read_repo_version; print(read_repo_version())')"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.version }}"
             CHANNEL="${{ inputs.channel }}"
+            if [ "$CHANNEL" = "devel" ]; then
+              TAG="devel"
+              VER="$(python3 -c 'import sys; sys.path.insert(0, "tools"); from calver import read_repo_version; print(read_repo_version())')"
+            else
+              VER="${TAG#v}"
+            fi
           else
             TAG="${GITHUB_REF_NAME}"
-            if [[ "$TAG" == *-* ]]; then
-              CHANNEL="beta"
-            else
-              CHANNEL="stable"
-            fi
+            VER="${TAG#v}"
+            CHANNEL="$(python3 -c 'import sys; sys.path.insert(0, "tools"); from calver import channel_from_version; print(channel_from_version(sys.argv[1]))' "$VER")"
           fi
-          VER="${TAG#v}"
           PRERELEASE="false"
-          if [[ "$VER" == *-* ]] || [ "$CHANNEL" != "stable" ]; then
+          if [ "$CHANNEL" != "stable" ]; then
             PRERELEASE="true"
           fi
           BOARDS_JSON=$(python3 -c 'import json; from pathlib import Path; print(json.dumps(sorted(p.parent.name for p in Path("boards").glob("*/board.json"))))')
@@ -167,15 +176,25 @@ jobs:
           path: dist/recovery
           merge-multiple: true
 
-      - name: Generate unified manifest.json and SHA256SUMS.txt
+      - name: Generate unified manifest.json, channel JSON, and SHA256SUMS.txt
         run: |
+          SHORT_SHA="$(printf '%.7s' "$GITHUB_SHA")"
+          CH="${{ needs.prepare.outputs.channel }}"
           python3 tools/gen_manifest.py \
             --dist-dir dist \
             --version "${{ needs.prepare.outputs.version }}" \
-            --channel "${{ needs.prepare.outputs.channel }}"
-          mkdir -p release_assets
-          find dist -type f -name '*.bin' -exec cp {} release_assets/ \;
-          cp dist/manifest.json dist/SHA256SUMS.txt release_assets/
+            --channel "$CH"
+          mkdir -p dist/channels release_assets
+          python3 tools/gen_channel_manifest.py \
+            --dist-dir dist \
+            --channel "$CH" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --commit "$SHORT_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "${{ needs.prepare.outputs.tag }}" \
+            --out "dist/channels/${CH}.json"
+          find dist -maxdepth 3 -type f -name '*.bin' -exec cp {} release_assets/ \;
+          cp dist/manifest.json dist/SHA256SUMS.txt "dist/channels/${CH}.json" release_assets/
           ls -lh release_assets/
 
       - name: Create or update GitHub Release

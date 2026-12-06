@@ -51,8 +51,10 @@
 #define PYLOT_NVS_KEY_IP_MODE    "ip_mode"
 #define PYLOT_NVS_KEY_IP_ADDR    "ip_addr"
 #define PYLOT_NVS_KEY_IP_MASK    "ip_mask"
-#define PYLOT_NVS_KEY_IP_GW      "ip_gw"
-#define PYLOT_NVS_KEY_IP_DNS1    "ip_dns1"
+#define PYLOT_NVS_KEY_IP_GW       "ip_gw"
+#define PYLOT_NVS_KEY_IP_DNS1     "ip_dns1"
+#define PYLOT_NVS_KEY_OTA_CHANNEL "ota_channel"
+#define PYLOT_NVS_KEY_APP_BRANCH  "app_branch"
 
 /* ESP-IDF application image header invariants */
 #define PYLOT_ESP_IMAGE_MAGIC    0xE9u
@@ -790,4 +792,151 @@ static inline void pylot_ota_stream_abort(pylot_ota_stream_t *s) {
     pylot_ota_stream_free_sha(s);
 }
 #endif /* defined(ESP_PLATFORM) || defined(CONFIG_IDF_TARGET) */
+
+/* =========================================================================
+ * Release Channel & CalVer (YYYY.M.P) Numeric Comparison Helpers (RFC §3.3)
+ * ========================================================================= */
+
+typedef struct {
+    uint16_t year;
+    uint8_t month;
+    uint16_t patch;
+    uint8_t channel_rank; /* 0 = devel, 1 = beta, 2 = stable */
+    uint32_t pre_num;     /* YYYYMMDD for devel, N for beta, 0 for stable */
+} pylot_calver_key_t;
+
+static inline bool pylot_ota_normalize_channel(const char *raw, char out[8]) {
+    if (out == NULL) {
+        return false;
+    }
+    if (raw == NULL || raw[0] == '\0') {
+        memcpy(out, "stable", 7u);
+        return true;
+    }
+    char tmp[12];
+    size_t n = 0;
+    while (raw[n] != '\0' && n + 1u < sizeof(tmp)) {
+        tmp[n] = (char)tolower((unsigned char)raw[n]);
+        ++n;
+    }
+    tmp[n] = '\0';
+    if (strcmp(tmp, "stable") == 0) {
+        memcpy(out, "stable", 7u);
+        return true;
+    }
+    if (strcmp(tmp, "beta") == 0) {
+        memcpy(out, "beta", 5u);
+        return true;
+    }
+    if (strcmp(tmp, "devel") == 0 || strcmp(tmp, "dev") == 0) {
+        memcpy(out, "devel", 6u);
+        return true;
+    }
+    return false;
+}
+
+static inline bool pylot_calver_parse_u32(const char **p, uint32_t *out, bool reject_leading_zero) {
+    const char *s = *p;
+    if (s == NULL || !isdigit((unsigned char)*s)) {
+        return false;
+    }
+    if (reject_leading_zero && s[0] == '0' && isdigit((unsigned char)s[1])) {
+        return false;
+    }
+    uint32_t val = 0;
+    while (isdigit((unsigned char)*s)) {
+        val = (val * 10u) + (uint32_t)(*s - '0');
+        ++s;
+    }
+    *p = s;
+    *out = val;
+    return true;
+}
+
+static inline bool pylot_calver_parse(const char *ver, pylot_calver_key_t *out) {
+    if (ver == NULL || out == NULL) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    const char *p = ver;
+    bool legacy_v = false;
+    if (*p == 'v' || *p == 'V') {
+        legacy_v = true;
+        ++p;
+    }
+    uint32_t y = 0, m = 0, pat = 0;
+    if (!pylot_calver_parse_u32(&p, &y, false) || *p != '.') {
+        return false;
+    }
+    ++p;
+    if (!pylot_calver_parse_u32(&p, &m, y >= 2000u) || *p != '.') {
+        return false;
+    }
+    ++p;
+    if (!pylot_calver_parse_u32(&p, &pat, false)) {
+        return false;
+    }
+    if (y >= 2000u && (legacy_v || m < 1u || m > 12u)) {
+        return false;
+    }
+    out->year = (uint16_t)y;
+    out->month = (uint8_t)m;
+    out->patch = (uint16_t)pat;
+
+    if (*p == '\0' || *p == '+') {
+        out->channel_rank = 2u;
+        out->pre_num = 0u;
+        return true;
+    }
+    if (p[0] == 'b' && isdigit((unsigned char)p[1])) {
+        ++p;
+        uint32_t bn = 0;
+        if (!pylot_calver_parse_u32(&p, &bn, false)) {
+            return false;
+        }
+        out->channel_rank = 1u;
+        out->pre_num = bn;
+        return (*p == '\0' || *p == '+');
+    }
+    if (strncmp(p, ".dev", 4u) == 0 && isdigit((unsigned char)p[4])) {
+        p += 4;
+        uint32_t dn = 0;
+        if (!pylot_calver_parse_u32(&p, &dn, false)) {
+            return false;
+        }
+        out->channel_rank = 0u;
+        out->pre_num = dn;
+        return (*p == '\0' || *p == '+');
+    }
+    if (*p == '-') {
+        ++p;
+        out->channel_rank = (strstr(p, "beta") != NULL) ? 1u : 0u;
+        while (*p != '\0' && !isdigit((unsigned char)*p)) {
+            ++p;
+        }
+        uint32_t ln = 0;
+        if (isdigit((unsigned char)*p)) {
+            (void)pylot_calver_parse_u32(&p, &ln, false);
+        }
+        out->pre_num = ln;
+        return true;
+    }
+    return false;
+}
+
+static inline int pylot_calver_compare(const char *a, const char *b) {
+    pylot_calver_key_t ka, kb;
+    bool oka = pylot_calver_parse(a, &ka);
+    bool okb = pylot_calver_parse(b, &kb);
+    if (!oka || !okb) {
+        int sc = strcmp(a ? a : "", b ? b : "");
+        return (sc < 0) ? -1 : (sc > 0 ? 1 : 0);
+    }
+    if (ka.year != kb.year) return (ka.year < kb.year) ? -1 : 1;
+    if (ka.month != kb.month) return (ka.month < kb.month) ? -1 : 1;
+    if (ka.patch != kb.patch) return (ka.patch < kb.patch) ? -1 : 1;
+    if (ka.channel_rank != kb.channel_rank) return (ka.channel_rank < kb.channel_rank) ? -1 : 1;
+    if (ka.pre_num != kb.pre_num) return (ka.pre_num < kb.pre_num) ? -1 : 1;
+    return 0;
+}
 

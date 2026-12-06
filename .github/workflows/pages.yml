@@ -2,7 +2,7 @@ name: Deploy GitHub Pages
 
 on:
   push:
-    branches: [main]
+    branches: [stable, main]
     paths:
       - "website/**"
       - "docs/**"
@@ -14,7 +14,7 @@ on:
   workflow_run:
     workflows: ["Release", "CI"]
     types: [completed]
-    branches: [main]
+    branches: [stable, devel, main]
   workflow_dispatch:
 
 permissions:
@@ -47,12 +47,12 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Fetch latest firmware binaries for Web Flasher (Release or main CI)
+      - name: Fetch latest firmware binaries and channel manifests
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p firmware_bundle
+          mkdir -p firmware_bundle channels_bundle
           LATEST_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName // empty')"
           if [ -n "$LATEST_TAG" ]; then
             echo "Downloading firmware bundle from GitHub Release: $LATEST_TAG"
@@ -64,8 +64,11 @@ jobs:
               --pattern 'SHA256SUMS.txt' \
               --dir firmware_bundle || true
           else
-            echo "No GitHub Release published yet; falling back to latest green main CI build..."
-            RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            echo "No GitHub Release published yet; falling back to latest green devel/main CI build..."
+            RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --branch devel --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            if [ -z "$RUN_ID" ]; then
+              RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            fi
             if [ -n "$RUN_ID" ]; then
               echo "Downloading firmware artifacts from CI run $RUN_ID"
               gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --dir firmware_bundle || true
@@ -73,10 +76,29 @@ jobs:
               echo "::warning::No green CI firmware artifacts found yet; building Web Flasher without staged binaries."
             fi
           fi
-          find firmware_bundle -maxdepth 3 -type f | sort || true
+          # Fetch per-channel manifests (RFC §4) from their respective releases
+          STABLE_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
+          if [ -n "$STABLE_TAG" ]; then
+            gh release download "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'stable.json' --dir channels_bundle || true
+          fi
+          BETA_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease and (.tagName | test("b[0-9]+$")))] | .[0].tagName // empty')"
+          if [ -n "$BETA_TAG" ]; then
+            gh release download "$BETA_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'beta.json' --dir channels_bundle || true
+          fi
+          gh release download "devel" --repo "$GITHUB_REPOSITORY" --pattern 'devel.json' --dir channels_bundle 2>/dev/null || true
+          find firmware_bundle channels_bundle -maxdepth 3 -type f | sort || true
 
       - name: Build static site and ESP Web Tools manifests
-        run: python3 tools/build_site.py --out _site --firmware-dir firmware_bundle
+        run: |
+          python3 tools/build_site.py --out _site --firmware-dir firmware_bundle
+          mkdir -p _site/channels
+          for ch in stable beta devel; do
+            if [ -f "channels_bundle/${ch}.json" ]; then
+              cp "channels_bundle/${ch}.json" "_site/channels/${ch}.json"
+            elif [ -f "firmware_bundle/${ch}.json" ]; then
+              cp "firmware_bundle/${ch}.json" "_site/channels/${ch}.json"
+            fi
+          done
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

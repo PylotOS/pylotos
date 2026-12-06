@@ -109,51 +109,131 @@ def compute_module_diff(current_modules, target_modules, check_apps=True):
     }
 
 
+VALID_CHANNELS = ("stable", "beta", "devel")
+CHANNEL_MANIFEST_BASE = "https://pylotos.org/channels"
+
+
+def normalize_channel(channel):
+    """Normalize channel name (`dev` -> `devel`) and validate against 3 channels."""
+    raw = str(channel or "stable").strip().lower()
+    if raw == "dev":
+        raw = "devel"
+    if raw not in VALID_CHANNELS:
+        raise ValueError("Invalid OTA channel {!r}; expected stable, beta, or devel".format(channel))
+    return raw
+
+
+def parse_calver(version):
+    """Parse CalVer (`YYYY.M.P`, `YYYY.M.0bN`, `YYYY.M.0.devYYYYMMDD`) or legacy SemVer."""
+    s = str(version or "").strip()
+    if not s:
+        raise ValueError("Empty version string")
+    if "+" in s:
+        s = s.split("+", 1)[0]
+    legacy_v = False
+    if s.startswith("v") or s.startswith("V"):
+        legacy_v = True
+        s = s[1:]
+    if "-" in s:
+        core, pre = s.split("-", 1)
+        parts = core.split(".")
+        if len(parts) != 3 or not (parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit()):
+            raise ValueError("Invalid version: {!r}".format(version))
+        rank = 1 if "beta" in pre.lower() else 0
+        pnum = 0
+        digits = ""
+        for ch in pre:
+            if ch.isdigit():
+                digits += ch
+            elif digits:
+                break
+        if digits:
+            pnum = int(digits)
+        return (int(parts[0]), int(parts[1]), int(parts[2]), rank, pnum)
+
+    dev_num = None
+    beta_num = None
+    if ".dev" in s:
+        core, dpart = s.split(".dev", 1)
+        if not dpart.isdigit():
+            raise ValueError("Invalid devel version: {!r}".format(version))
+        dev_num = int(dpart)
+    else:
+        core = s
+        b_idx = core.find("b")
+        if b_idx > 0:
+            bpart = core[b_idx + 1 :]
+            if not bpart.isdigit():
+                raise ValueError("Invalid beta version: {!r}".format(version))
+            beta_num = int(bpart)
+            core = core[:b_idx]
+
+    parts = core.split(".")
+    if len(parts) != 3 or not (parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit()):
+        raise ValueError("Invalid version: {!r}".format(version))
+    y, m, pat = int(parts[0]), int(parts[1]), int(parts[2])
+    if y >= 2000:
+        if legacy_v or (len(parts[1]) > 1 and parts[1][0] == "0") or m < 1 or m > 12:
+            raise ValueError("Invalid CalVer month/prefix: {!r}".format(version))
+    if dev_num is not None:
+        return (y, m, pat, 0, dev_num)
+    if beta_num is not None:
+        return (y, m, pat, 1, beta_num)
+    return (y, m, pat, 2, 0)
+
+
+def channel_from_version(version):
+    """Infer channel (`devel` | `beta` | `stable`) from a CalVer/legacy version string."""
+    try:
+        rank = parse_calver(version)[3]
+        return ("devel", "beta", "stable")[rank]
+    except ValueError:
+        return "stable"
+
+
+def compare_versions(a, b):
+    """Compare two versions numerically (`-1` if `a < b`, `0` if eq, `1` if `a > b`)."""
+    cmp_fn = getattr(sys_ota, "compare_versions", None)
+    if cmp_fn is not None:
+        try:
+            return int(cmp_fn(str(a), str(b)))
+        except Exception:
+            pass
+    ka = parse_calver(a)
+    kb = parse_calver(b)
+    if ka < kb:
+        return -1
+    if ka > kb:
+        return 1
+    return 0
+
+
 def parse_semver(version):
-    """Parse a SemVer string with optional leading `'v'` and prerelease suffix."""
+    """Parse a SemVer/CalVer string into `(major_or_year, minor_or_month, patch, pre)`."""
     clean = str(version or "").strip()
     if clean.startswith("v"):
         clean = clean[1:]
-    core, pre = clean.split("-", 1) if "-" in clean else (clean, "")
+    if "+" in clean:
+        clean = clean.split("+", 1)[0]
+    if "-" in clean:
+        core, pre = clean.split("-", 1)
+    elif ".dev" in clean:
+        core, dpart = clean.split(".dev", 1)
+        pre = "dev." + dpart
+    elif "b" in clean:
+        idx = clean.find("b")
+        core, pre = clean[:idx], "beta." + clean[idx + 1 :]
+    else:
+        core, pre = clean, ""
     parts = core.split(".")
     if len(parts) != 3 or not (parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit()):
         raise ValueError("Invalid semantic version: {!r}".format(version))
     return (int(parts[0]), int(parts[1]), int(parts[2]), pre)
 
 
-def _compare_prerelease(a, b):
-    """Compare two SemVer 2.0.0 prerelease strings (`1` if `a > b`, `-1` if `a < b`, `0` if eq)."""
-    if a == b:
-        return 0
-    parts_a = a.split(".") if a else ()
-    parts_b = b.split(".") if b else ()
-    for i in range(min(len(parts_a), len(parts_b))):
-        pa, pb = parts_a[i], parts_b[i]
-        if pa == pb:
-            continue
-        na, nb = pa.isdigit(), pb.isdigit()
-        if na and nb:
-            ia, ib = int(pa), int(pb)
-            if ia != ib:
-                return 1 if ia > ib else -1
-        elif na != nb:
-            return -1 if na else 1
-        else:
-            return 1 if pa > pb else -1
-    return 0 if len(parts_a) == len(parts_b) else (1 if len(parts_a) > len(parts_b) else -1)
-
-
 def is_newer_version(candidate, current):
-    """Return True if `candidate` SemVer is strictly newer than `current`."""
-    c_maj, c_min, c_pat, c_pre = parse_semver(candidate)
-    cur_maj, cur_min, cur_pat, cur_pre = parse_semver(current)
-    if (c_maj, c_min, c_pat) != (cur_maj, cur_min, cur_pat):
-        return (c_maj, c_min, c_pat) > (cur_maj, cur_min, cur_pat)
-    if cur_pre and not c_pre:
-        return True
-    if not cur_pre and c_pre:
-        return False
-    return _compare_prerelease(c_pre, cur_pre) > 0
+    """Return True if `candidate` CalVer/SemVer is strictly newer than `current`."""
+    return compare_versions(candidate, current) > 0
 
 
 def validate_app_header(data):
@@ -236,8 +316,13 @@ def select_release_from_manifest(
     preferred_profile=None,
     allow_module_loss=False,
 ):
-    """Match a schema v1 GitHub `manifest.json` against the running board/chip/slot/modules."""
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+    """Match a schema v1/v2 channel manifest against the running board/chip/slot/modules."""
+    if not isinstance(manifest, dict):
+        raise ValueError("Unsupported OTA manifest schema")
+    sver = manifest.get("schema_version")
+    if sver is not None and sver not in (1, 2):
+        raise ValueError("Unsupported OTA manifest schema")
+    if sver is None and not (manifest.get("version") and isinstance(manifest.get("boards"), dict)):
         raise ValueError("Unsupported OTA manifest schema")
 
     desc = hal.describe()
@@ -269,7 +354,7 @@ def select_release_from_manifest(
         entry.update(variants[cur_profile])
         selected_variant = cur_profile
 
-    entry_chip = str(entry.get("chip", "")).lower()
+    entry_chip = str(entry.get("chip") or entry.get("mcu") or "").lower()
     if chip and entry_chip and entry_chip != str(chip).lower():
         raise ValueError("Chip mismatch: manifest has {}, device is {}".format(entry_chip, chip))
 
@@ -281,14 +366,14 @@ def select_release_from_manifest(
             )
         )
 
-    ota_size = int(entry.get("ota_size", 0) or 0)
+    ota_size = int(entry.get("ota_size", entry.get("size", 0)) or 0)
     if slot_size > 0 and ota_size > slot_size:
         raise ValueError("OTA image ({} B) exceeds slot size ({} B)".format(ota_size, slot_size))
 
-    rel_ver = str(manifest.get("release_version", "0.0.0")).lstrip("v")
+    rel_ver = str(manifest.get("version") or manifest.get("release_version") or "0.0.0").lstrip("v")
     min_ver = str(entry.get("min_kernel_version", "0.0.0"))
     try:
-        if parse_semver(cur_ver)[:3] < parse_semver(min_ver)[:3]:
+        if parse_calver(cur_ver)[:3] < parse_calver(min_ver)[:3]:
             raise ValueError("Requires kernel >= {} before upgrading to {}".format(min_ver, rel_ver))
     except ValueError as exc:
         if "Requires kernel" in str(exc):
@@ -307,25 +392,38 @@ def select_release_from_manifest(
                 added_modules=diff["added_modules"],
                 affected_apps=diff["affected_apps"],
             )
+
+    target_ch = normalize_channel(manifest.get("channel") or channel_from_version(rel_ver))
+    running_ch = channel_from_version(cur_ver)
+    cross_channel = target_ch != running_ch
+    man_commit = str(manifest.get("commit", "") or "").strip()
     try:
-        update_avail = is_newer_version(rel_ver, cur_ver)
+        if cross_channel:
+            # RFC §5.3: allow cross-channel switches including downgrades (e.g. devel -> stable)
+            update_avail = True
+        elif target_ch == "devel" and man_commit and man_commit not in str(cur_ver):
+            update_avail = True
+        else:
+            update_avail = is_newer_version(rel_ver, cur_ver)
     except ValueError:
         update_avail = rel_ver != str(cur_ver).lstrip("v")
 
     ota_bin = entry.get("ota_bin", "")
+    ota_sha = str(entry.get("ota_sha256") or entry.get("sha256") or "")
     target_repo = repo or cfg.get("ota_repo", "PylotOS/pylotos")
     url = entry.get("ota_url") or _gh_dl_url(target_repo, rel_ver, ota_bin)
 
     rec_map = manifest.get("recovery") or {}
     rec_entry = rec_map.get(str(chip).lower()) if isinstance(rec_map, dict) else None
     rec_info = None
-    if isinstance(rec_entry, dict) and rec_entry.get("bin"):
+    if isinstance(rec_entry, dict) and (rec_entry.get("bin") or rec_entry.get("url")):
+        rbin = rec_entry.get("bin") or "recovery-{}.bin".format(str(chip).lower())
         rec_info = {
-            "bin": rec_entry["bin"],
+            "bin": rbin,
             "size": int(rec_entry.get("size", 0) or 0),
             "sha256": str(rec_entry.get("sha256", "") or ""),
             "sig": str(rec_entry.get("sig", "") or ""),
-            "url": rec_entry.get("url") or _gh_dl_url(target_repo, rel_ver, rec_entry["bin"]),
+            "url": rec_entry.get("url") or _gh_dl_url(target_repo, rel_ver, rbin),
         }
 
     return {
@@ -333,7 +431,11 @@ def select_release_from_manifest(
         "chip": chip,
         "current_version": cur_ver,
         "release_version": rel_ver,
-        "channel": manifest.get("channel", "stable"),
+        "version": rel_ver,
+        "commit": man_commit,
+        "running_channel": running_ch,
+        "cross_channel": cross_channel,
+        "channel": target_ch,
         "ota_schema": man_schema or dev_schema or "legacy",
         "build_profile": selected_variant,
         "modules": list(target_modules) if target_modules is not None else None,
@@ -341,7 +443,7 @@ def select_release_from_manifest(
         "update_available": update_avail,
         "ota_bin": ota_bin,
         "ota_size": ota_size,
-        "ota_sha256": entry.get("ota_sha256", ""),
+        "ota_sha256": ota_sha,
         "ota_sig": str(entry.get("ota_sig", "") or ""),
         "url": url,
         "recovery": rec_info,
@@ -579,10 +681,38 @@ class OtaManager:
             self.busy = False
             self.stage = "idle"
 
+    def get_channel(self):
+        """Return the active OTA release channel (`stable` | `beta` | `devel`)."""
+        fn = getattr(sys_ota, "get_channel", None)
+        if fn is not None:
+            try:
+                return normalize_channel(fn())
+            except Exception:
+                pass
+        return normalize_channel(cfg.get("ota_channel", "stable"))
+
+    def set_channel(self, channel):
+        """Validate and persist `channel` (`stable` | `beta` | `devel`) to NVS."""
+        ch = normalize_channel(channel)
+        cfg.set("ota_channel", ch, save=True)
+        fn = getattr(sys_ota, "set_channel", None)
+        if fn is not None:
+            try:
+                fn(ch)
+            except Exception:
+                pass
+        return ch
+
     def fetch_manifest(self, repo=None, channel=None):
-        """Download the multi-board `manifest.json` for `repo` and `channel`."""
+        """Download the static channel manifest (`pylotos.org/channels/<ch>.json`) with GitHub fallback."""
         target_repo = repo or cfg.get("ota_repo", "PylotOS/pylotos")
-        ch = channel or cfg.get("ota_channel", "stable")
+        ch = normalize_channel(channel or self.get_channel())
+        if target_repo == "PylotOS/pylotos":
+            try:
+                return _http_get_json("{}/{}.json".format(CHANNEL_MANIFEST_BASE, ch))
+            except Exception:
+                pass
+
         if ch == "stable":
             return _http_get_json("https://github.com/{}/releases/latest/download/manifest.json".format(target_repo))
 
@@ -592,7 +722,7 @@ class OtaManager:
             for asset in rel.get("assets", ()):
                 if asset.get("name") == "manifest.json":
                     manifest = _http_get_json(asset["browser_download_url"])
-                    if ch == "dev" or manifest.get("channel") in (ch, "stable"):
+                    if ch == "devel" or manifest.get("channel") in (ch, "stable"):
                         return manifest
         raise RuntimeError("No matching {} release manifest found".format(ch))
 

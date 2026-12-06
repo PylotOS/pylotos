@@ -89,7 +89,7 @@ _HELP_SPEC = (
     "ip [status|dhcp|static <ip> <mask> <gw> [dns]]|Configure DHCP or Static IPv4\n"
     "wired [status|net|can|rs485|reset]|Inspect Ethernet/USB-NCM routing, CAN & RS-485\n"
     "ssh [status|on|off|port <n>|user <u>|pubkey <key|clear>]|Manage Core 0 SSHv2 (:22)\n"
-    "ota [status|check|update|rollback]|Inspect or trigger OS Dual-OTA firmware updates\n"
+    "ota [status|channel [stable|beta|devel]|check|update|rollback]|Inspect or trigger OS Dual-OTA firmware updates\n"
     "beep [freq_hz]|Play a short diagnostic tone\n"
     "reboot|Soft-reboot the microcontroller\n"
     "repl|Exit `pylot>` shell to standard MicroPython `>>>` REPL"
@@ -541,7 +541,17 @@ def _exec_cmd(cmd, sub, parts, shell):
         if sub == "status":
             info = ota_mgr.info()
             info["lan_port"] = 8266 if info.get("lan_ota") else None
+            info["ota_channel"] = ota_mgr.get_channel()
             return info
+        if sub == "channel":
+            if len(parts) >= 3:
+                try:
+                    ch = ota_mgr.set_channel(parts[2])
+                    return "OTA channel set to {} (run 'ota check' or 'ota update').".format(ch)
+                except ValueError as exc:
+                    return str(exc)
+            ver = hal.board_info().get("kernel_version", "0.0.0")
+            return "{} [{}]".format(ver, ota_mgr.get_channel())
         if sub == "check":
             try:
                 return ota_mgr.check_github_update()

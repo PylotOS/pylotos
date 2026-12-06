@@ -34,7 +34,8 @@ DEFAULTS = {
     "boot_app": "",
     "post_mode": "quick",     # "quick" | "full"
     "ota_repo": "PylotOS/pylotos",
-    "ota_channel": "stable",  # "stable" | "beta" | "dev"
+    "ota_channel": "stable",  # "stable" | "beta" | "devel"
+    "app_branch": "",         # Optional Git Auto-Pull branch override (empty = ota_channel)
     "lan_ota": True,
     "ota_key": "",
     "gh_token": "",

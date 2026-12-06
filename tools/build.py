@@ -29,6 +29,7 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
+from calver import read_repo_version, validate_project_ver  # noqa: E402
 from module_tui import run_interactive_tui  # noqa: E402
 from modules_registry import (  # noqa: E402
     BUILD_PROFILES,
@@ -463,7 +464,9 @@ def build_board(
 
 
 def default_dev_version() -> str:
-    """Return a local dev SemVer stamped with the short git commit SHA when available."""
+    """Return the CalVer version from root `VERSION` (expanding `.dev0` -> `.devYYYYMMDD`)."""
+    if (REPO_ROOT / "VERSION").is_file():
+        return read_repo_version(REPO_ROOT)
     try:
         sha = subprocess.check_output(
             ["git", "rev-parse", "--short=7", "HEAD"],
@@ -696,7 +699,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.configure:
             return 0
 
-    version = args.version or default_dev_version()
+    version = validate_project_ver(args.version or default_dev_version())
 
     if args.build_recovery:
         chips = SUPPORTED_RECOVERY_CHIPS if args.build_recovery == "all" else (args.build_recovery,)

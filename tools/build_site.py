@@ -1076,6 +1076,13 @@ def write_web_flasher(
         <h2 id="sel-name">{html.escape(str(default_entry["name"]))}</h2>
         <div class="board-card-meta" id="sel-board-id"><code>{html.escape(str(default_entry["board_id"]))}</code></div>
 
+        <div class="filter-bar" id="channel-selector" role="group" aria-label="Firmware release channel" style="margin:10px 0 6px 0;">
+          <button type="button" class="filter-chip active" data-channel="stable">Stable</button>
+          <button type="button" class="filter-chip" data-channel="beta">Beta</button>
+          <button type="button" class="filter-chip" data-channel="devel">Devel</button>
+        </div>
+        <div id="channel-warning" class="boot-hint" style="display:none;border-color:#f59e0b;color:#fde68a;margin-bottom:8px;"></div>
+
         <div class="spec-grid">
           <div class="spec-box">
             <span>Version</span>
@@ -1618,7 +1625,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
                   <option value="">(Keep Existing)</option>
                   <option value="stable">stable</option>
                   <option value="beta">beta</option>
-                  <option value="dev">dev</option>
+                  <option value="devel">devel</option>
                 </select>
               </label>
               <label class="prov-field">
@@ -1828,6 +1835,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       acme_enabled: Boolean(acmeDom),
       acme_domain: acmeDom,
       acme_dns_token: acmeTok,
+      ota_channel: activeChannel || 'stable',
     }};
     return raw;
   }}
@@ -2077,6 +2085,58 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     }};
     el.addEventListener('input', sched);
     el.addEventListener('change', sched);
+  }});
+
+  let activeChannel = 'stable';
+  const channelCache = new Map();
+
+  async function selectReleaseChannel(ch) {{
+    const norm = (ch === 'beta' || ch === 'devel') ? ch : 'stable';
+    activeChannel = norm;
+    document.querySelectorAll('#channel-selector [data-channel]').forEach((btn) => {{
+      btn.classList.toggle('active', btn.dataset.channel === norm);
+    }});
+    const warnEl = document.getElementById('channel-warning');
+    let man = channelCache.get(norm);
+    if (!man) {{
+      try {{
+        const resp = await fetch('../channels/' + norm + '.json', {{ cache: 'no-store' }});
+        if (resp.ok) {{
+          man = await resp.json();
+          channelCache.set(norm, man);
+        }}
+      }} catch (_e) {{}}
+    }}
+    if (warnEl) {{
+      if (norm === 'stable') {{
+        warnEl.style.display = 'none';
+      }} else {{
+        const pub = man && man.published_at ? man.published_at : 'unreleased';
+        const sha = man && man.commit ? (' · ' + man.commit) : '';
+        warnEl.innerHTML = '<strong>' + norm.toUpperCase() + ' Channel:</strong> Pre-release build (' + pub + sha + '). May contain experimental changes; NVS <code>ota_channel=' + norm + '</code> will be pre-configured.';
+        warnEl.style.display = 'block';
+      }}
+    }}
+    if (man && man.boards && activeEntry && man.boards[activeEntry.board_id]) {{
+      const b = man.boards[activeEntry.board_id];
+      const merged = Object.assign({{}}, activeEntry, {{
+        version: man.version || activeEntry.version,
+        download: b.full_url || activeEntry.download,
+        ota_download: b.ota_url || activeEntry.ota_download,
+        size_bytes: b.full_size || b.size || activeEntry.size_bytes,
+        ota_sha256: b.sha256 || activeEntry.ota_sha256,
+      }});
+      const verEl = document.getElementById('sel-version');
+      if (verEl) verEl.textContent = merged.version;
+      activeEntry = merged;
+    }}
+    if (activeEntry && hasProvisioningInput()) {{
+      applyProvisioningToBoard(activeEntry);
+    }}
+  }}
+
+  document.querySelectorAll('#channel-selector [data-channel]').forEach((btn) => {{
+    btn.addEventListener('click', () => selectReleaseChannel(btn.dataset.channel));
   }});
 
   function selectBoard(boardId, pushUrl) {{

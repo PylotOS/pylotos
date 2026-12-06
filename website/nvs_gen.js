@@ -86,6 +86,7 @@
       "post_mode",
       "ota_repo",
       "ota_channel",
+      "app_branch",
       "lan_ota",
       "ota_key",
       "ip_mode",
