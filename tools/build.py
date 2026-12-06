@@ -416,20 +416,20 @@ def build_board(
 
     merge_args = flash_args.read_text(encoding="utf-8").split()
     merge_args.extend([f"0x{ota1_off:x}", str(rec_path.resolve())])
-    run(
-        [
-            sys.executable,
-            "-m",
-            "esptool",
-            "--chip",
-            chip,
-            "merge_bin",
-            "-o",
-            str(full_dst),
-            *merge_args,
-        ],
-        cwd=build_dir,
-    )
+    merge_cmd = [
+        sys.executable,
+        "-m",
+        "esptool",
+        "--chip",
+        chip,
+        "merge_bin",
+        "-o",
+        str(full_dst),
+    ]
+    if flash_offset:
+        merge_cmd.extend(["--target-offset", f"0x{flash_offset:x}"])
+    merge_cmd.extend(merge_args)
+    run(merge_cmd, cwd=build_dir)
     verify_full_bin_slots(full_dst, flash_offset, ota0_off, ota1_off)
 
     artifact_meta = {
