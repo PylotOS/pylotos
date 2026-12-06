@@ -336,6 +336,10 @@ def test_c11_headers_and_ota_nvs_auth_helpers(tmp_path):
     if gcc is None:
         pytest.skip("gcc not installed")
 
+    (tmp_path / "esp_err.h").write_text(
+        "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL (-1)\n",
+        encoding="utf-8",
+    )
     src = tmp_path / "test_c11.c"
     exe = tmp_path / "test_c11.exe"
     src.write_text(
@@ -366,9 +370,8 @@ int main(void) {
     assert(port == 8266);
 
     char preimage[256] = {0};
-    size_t n = pylot_ota_build_auth_preimage("n1", "push", 1234, "deadbeef", "board", "1.0.0", preimage, sizeof(preimage));
-    assert(n > 0);
-    assert(strcmp(preimage, "n1:push:1234:deadbeef:board:1.0.0") == 0);
+    assert(pylot_ota_build_auth_preimage("n1", "s3cr3t", "deadbeef", preimage, sizeof(preimage)));
+    assert(strcmp(preimage, "n1:s3cr3t:deadbeef") == 0);
     return 0;
 }
 """,
@@ -381,6 +384,7 @@ int main(void) {
             "-Wall",
             "-Wextra",
             "-Werror",
+            f"-I{tmp_path.as_posix()}",
             f"-I{(REPO_ROOT / 'drivers' / 'include').as_posix()}",
             f"-I{(REPO_ROOT / 'cmodules' / 'sys_ota' / 'include').as_posix()}",
             str(src),

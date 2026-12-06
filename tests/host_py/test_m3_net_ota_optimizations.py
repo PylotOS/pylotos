@@ -989,7 +989,10 @@ def test_bug_m3_1_real_http_event_handlers_mod_sys_ota_and_recovery(tmp_path: Pa
         "int mbedtls_sha256_starts(mbedtls_sha256_context *ctx, int is224);\n"
         "int mbedtls_sha256_update(mbedtls_sha256_context *ctx, const unsigned char *in, size_t len);\n"
         "int mbedtls_sha256_finish(mbedtls_sha256_context *ctx, unsigned char out[32]);\n"
-        "void mbedtls_sha256_free(mbedtls_sha256_context *ctx);\n",
+        "void mbedtls_sha256_free(mbedtls_sha256_context *ctx);\n"
+        "static inline int mbedtls_sha256(const unsigned char *in, size_t len, unsigned char out[32], int is224) {\n"
+        "    (void)in; (void)len; (void)is224; for (int i = 0; i < 32; ++i) out[i] = 0; return 0;\n"
+        "}\n",
         encoding="utf-8",
     )
     (ota_stubs / "py" / "mpthread.h").write_text("#pragma once\n#define MICROPY_PY_THREAD 0\n", encoding="utf-8")
@@ -1377,6 +1380,15 @@ int main(void) {
         "esp_err_t esp_wifi_set_config(wifi_interface_t iface, wifi_config_t *cfg);\n"
         "esp_err_t esp_wifi_connect(void);\n"
         "esp_err_t esp_wifi_disconnect(void);\n",
+        encoding="utf-8",
+    )
+    (rec_stubs / "esp_random.h").write_text(
+        "#pragma once\n"
+        "#include <stddef.h>\n"
+        "#include <stdint.h>\n"
+        "#include <string.h>\n"
+        "static inline uint32_t esp_random(void) { return 0x12345678u; }\n"
+        "static inline void esp_fill_random(void *buf, size_t len) { memset(buf, 0x5A, len); }\n",
         encoding="utf-8",
     )
     (rec_stubs / "esp_sleep.h").write_text("#pragma once\n#include <stdint.h>\nvoid esp_deep_sleep(uint64_t us);\n", encoding="utf-8")
