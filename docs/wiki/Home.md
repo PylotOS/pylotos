@@ -15,6 +15,7 @@
 - **[On-Device UI, Settings & Web Pre-Provisioning](Tutorial-On-Device-UI-and-Settings)**
 
 ### OTA, Security, AI MCP & Power Management
+- **[Custom Firmware Builder & Modular OTA Guide](Tutorial-Custom-Firmware-and-Modules)** — Protected Core + 32 selectable modules (`camera`, `lvgl`, `edge_ai`, radios, fieldbus), 6 presets, Web Wizard, GitHub Actions Cloud Builder, local CLI/TUI, `409 module_drift` guard & Recovery `:8266` Rescue Push.
 - **[Unified Hybrid Asymmetric Recovery-OTA (`asym-v1`)](Tutorial-Asymmetric-OTA-and-Recovery)** — 4/8/16 MiB partitions, 736 KiB pure-C Pull/Push Recovery, ECDSA-P256 signing, health-gated `confirm_boot()`, Safe Mode, SD & BLE DFU recovery.
 - **[Security Hardening, Policy Gate & Crash CoreDump QR](Tutorial-Security-Diagnostics-and-MCP-Bridge)** — HMAC NVS / SBv2+FlashEnc / C6 ESP-TEE profiles, `policy.py` (`ALLOW`/`ASK`/`DENY`), and `0x13000` ELF Core Dump + QR.
 - **[LAN AI MCP Bridge (15 Tools) & Agent Skills](Tutorial-LAN-AI-MCP-Bridge)** — Autonomous mDNS discovery, atomic deploy + `.bak` rollback, log streaming & live PNG vision screenshots for Claude/Cursor/Windsurf/Gemini.

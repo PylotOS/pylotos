@@ -1237,43 +1237,171 @@ def write_web_flasher(
 
         <details class="prov-panel" id="mod-builder-panel">
           <summary class="prov-summary">
-            <span>&#129513; Custom Firmware &amp; Module Configurator</span>
+            <span>&#129513; Custom Firmware Wizard &amp; Module Configurator</span>
             <span class="prov-pill" id="mod-builder-badge">default</span>
           </summary>
           <div class="prov-body">
-            <p class="prov-note">
-              Choose which C/Python modules to compile into <code>ota_0</code> (e.g. enable <code>camera</code> and strip unused radios to save flash).
-            </p>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
-              <label class="prov-field" style="flex:1;min-width:170px;">
-                <span>Preset Profile</span>
-                <select id="mod-preset-select">
-                  <option value="default" selected>default (Standard)</option>
-                  <option value="minimal">minimal (Core + mDNS)</option>
-                  <option value="vision_camera">vision_camera (Camera + UI + Web + SD)</option>
-                  <option value="headless_iot">headless_iot (MQTT + Modbus + SSH)</option>
-                  <option value="industrial">industrial (CAN + RS485 + W5500)</option>
-                  <option value="full">full (All Compatible)</option>
-                </select>
-              </label>
-              <div style="flex:1;min-width:160px;">
-                <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--pylot-muted);margin-bottom:4px;">
-                  <span>Est. <code>ota_0</code> Size</span>
-                  <strong id="mod-budget-lbl" style="color:var(--pylot-white);">--</strong>
-                </div>
-                <div class="ota-progress-wrap" style="height:8px;">
-                  <div class="ota-progress-bar" id="mod-budget-fill" style="width:45%;"></div>
-                </div>
+            <div class="mod-wiz-intro">
+              <p class="prov-note" style="margin:0;">
+                Pick a preset or toggle individual C/Python modules to shrink <code>ota_0</code> or enable features like <code>camera</code> / <code>lvgl</code>.
+                Protected Core (<code>core_hal</code>, <code>sys_ota</code>, <code>core_os</code>) is always kept so OTA recovery cannot brick your board.
+                <a href="../docs/Tutorial-Custom-Firmware-and-Modules.html" target="_blank" rel="noopener noreferrer">Full Module Reference &rarr;</a>
+              </p>
+            </div>
+
+            <div class="mod-wiz-steps" role="tablist" aria-label="Custom Firmware Wizard steps">
+              <button type="button" class="mod-wiz-step active" data-wiz-step="1"><span>1</span> Preset</button>
+              <button type="button" class="mod-wiz-step" data-wiz-step="2"><span>2</span> Modules</button>
+              <button type="button" class="mod-wiz-step" data-wiz-step="3"><span>3</span> Build</button>
+              <button type="button" class="mod-wiz-step" data-wiz-step="4"><span>4</span> Flash</button>
+            </div>
+
+            <div class="mod-budget-bar-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.75rem;color:var(--pylot-muted);margin-bottom:4px;gap:8px;">
+                <span>Target: <strong id="mod-board-lbl" style="color:var(--pylot-white);">--</strong></span>
+                <span>Est. <code>ota_0</code>: <strong id="mod-budget-lbl" style="color:var(--pylot-white);">--</strong></span>
+              </div>
+              <div class="ota-progress-wrap" style="height:8px;">
+                <div class="ota-progress-bar" id="mod-budget-fill" style="width:45%;"></div>
               </div>
             </div>
             <div id="mod-builder-warn" class="ota-custom-info warn" style="display:none;margin-bottom:8px;"></div>
-            <div id="mod-builder-grid" class="mod-builder-grid"></div>
-            <pre class="cli-box" id="mod-cli-preview" style="margin-top:8px;">python3 tools/build.py --board m5stack_cardputer_adv</pre>
-            <div class="prov-actions" style="margin-top:8px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-secondary btn-sm" id="mod-copy-cli">Copy build.py CLI</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="mod-download-cfg">Download JSON</button>
-              <button type="button" class="btn btn-gold btn-sm" id="mod-copy-gh">Copy Cloud Build CLI</button>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/PylotOS/pylotos/actions/workflows/custom-firmware.yml" target="_blank" rel="noopener noreferrer">Open Actions &rarr;</a>
+
+            <!-- Wizard Step 1: Preset & Build Options -->
+            <div class="mod-wiz-pane" data-wiz-pane="1">
+              <div class="mod-wiz-heading">Step 1 &mdash; Choose a Starting Profile</div>
+              <p class="prov-note" style="margin-top:2px;">Click a preset card that best matches your project. You can fine-tune individual modules in Step 2.</p>
+              <div id="mod-preset-cards" class="mod-preset-cards"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <label class="prov-field" style="flex:1;min-width:140px;">
+                  <span>Preset Profile</span>
+                  <select id="mod-preset-select">
+                    <option value="default" selected>default (Standard)</option>
+                    <option value="minimal">minimal (Core + mDNS)</option>
+                    <option value="vision_camera">vision_camera (Camera + UI + Web + SD)</option>
+                    <option value="headless_iot">headless_iot (MQTT + Modbus + SSH)</option>
+                    <option value="industrial">industrial (CAN + RS485 + W5500)</option>
+                    <option value="full">full (All Compatible)</option>
+                  </select>
+                </label>
+                <label class="prov-field" style="flex:1;min-width:130px;">
+                  <span>Security Profile</span>
+                  <select id="mod-sec-select">
+                    <option value="none" selected>none (Default)</option>
+                    <option value="secure_boot_v2">secure_boot_v2</option>
+                    <option value="flash_enc_dev">flash_enc_dev</option>
+                    <option value="flash_enc_release">flash_enc_release</option>
+                  </select>
+                </label>
+                <label class="prov-field" style="flex:1;min-width:130px;">
+                  <span>USB Mode (S3)</span>
+                  <select id="mod-usb-select">
+                    <option value="jtag" selected>jtag (Default)</option>
+                    <option value="cdc_msc_hid">cdc_msc_hid (TinyUSB)</option>
+                    <option value="host">host (USB Host)</option>
+                    <option value="ncm">ncm (USB Ethernet)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="mod-wiz-nav">
+                <span></span>
+                <button type="button" class="btn btn-primary btn-sm" data-wiz-goto="2">Next: Customize Modules &rarr;</button>
+              </div>
+            </div>
+
+            <!-- Wizard Step 2: Modules & Live Inspector -->
+            <div class="mod-wiz-pane" data-wiz-pane="2" style="display:none;">
+              <div class="mod-wiz-heading">Step 2 &mdash; Toggle Modules &amp; Inspect Details</div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+                <input type="search" id="mod-search-input" class="mod-search-input" placeholder="Filter modules (e.g. camera, mqtt, ssh, can)...">
+                <button type="button" class="btn btn-secondary btn-sm" id="mod-reset-preset">Reset to Preset</button>
+              </div>
+              <div id="mod-inspector" class="mod-inspector">
+                <strong>Module Inspector:</strong> Click or hover over any module below to see what it does, its dependencies, and hardware requirements.
+              </div>
+              <div id="mod-builder-grid" class="mod-builder-grid"></div>
+              <div class="mod-wiz-nav">
+                <button type="button" class="btn btn-secondary btn-sm" data-wiz-goto="1">&larr; Back: Preset</button>
+                <button type="button" class="btn btn-primary btn-sm" data-wiz-goto="3">Next: How to Build &rarr;</button>
+              </div>
+            </div>
+
+            <!-- Wizard Step 3: Build Method (Cloud Browser vs Local CLI/TUI) -->
+            <div class="mod-wiz-pane" data-wiz-pane="3" style="display:none;">
+              <div class="mod-wiz-heading">Step 3 &mdash; Build Your Custom Firmware</div>
+              <div class="mod-build-tabs" role="tablist">
+                <button type="button" class="mod-build-tab active" data-build-tab="cloud">&#9729; Cloud Build (GitHub Browser)</button>
+                <button type="button" class="mod-build-tab" data-build-tab="local">&#128187; Local Build (CLI / TUI)</button>
+              </div>
+
+              <div class="mod-build-pane" data-build-pane="cloud">
+                <ol class="mod-guide-list">
+                  <li>Click <a class="btn btn-gold btn-sm" style="padding:2px 8px;font-size:0.74rem;" href="https://github.com/PylotOS/pylotos/actions/workflows/custom-firmware.yml" target="_blank" rel="noopener noreferrer">Open Custom Firmware Builder &nearr;</a> (opens GitHub Actions in a new tab).</li>
+                  <li>Click the <strong>Run workflow</strong> dropdown button on the right side of the page.</li>
+                  <li>Paste these exact values into the workflow form (click <strong>Copy</strong> on each row):</li>
+                </ol>
+                <div class="mod-form-table" id="mod-gh-fields"></div>
+                <ol class="mod-guide-list" start="4">
+                  <li>Click the green <strong>Run workflow</strong> button and wait ~2&ndash;3 minutes.</li>
+                  <li>Open the completed run &rarr; scroll to <strong>Artifacts</strong> &rarr; download <code>pylotos-custom-*.zip</code>.</li>
+                </ol>
+                <div style="font-size:0.75rem;color:var(--pylot-muted);margin:8px 0 4px;">Or trigger the exact same Cloud Build from your terminal with GitHub CLI (<code>gh</code>):</div>
+                <pre class="cli-box" id="mod-gh-preview" style="margin:0;">gh workflow run custom-firmware.yml ...</pre>
+                <div class="prov-actions" style="margin-top:6px;">
+                  <button type="button" class="btn btn-gold btn-sm" id="mod-copy-gh">Copy Cloud Build CLI</button>
+                </div>
+              </div>
+
+              <div class="mod-build-pane" data-build-pane="local" style="display:none;">
+                <ol class="mod-guide-list">
+                  <li>Source ESP-IDF <code>v5.5.6</code> in your terminal (<code>. $IDF_PATH/export.sh</code>), then run this command inside the <code>pylotos</code> repo:</li>
+                </ol>
+                <pre class="cli-box" id="mod-cli-preview" style="margin:0;">python3 tools/build.py --board m5stack_cardputer_adv</pre>
+                <div class="prov-actions" style="margin-top:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="mod-copy-cli">Copy build.py CLI</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="mod-download-cfg">Download JSON Config</button>
+                </div>
+                <div style="font-size:0.75rem;color:var(--pylot-muted);margin:10px 0 4px;">Or launch the interactive terminal configurator (Windows &amp; POSIX):</div>
+                <pre class="cli-box" id="mod-tui-preview" style="margin:0;">python3 tools/build.py --board m5stack_cardputer_adv --configure</pre>
+                <div style="font-size:0.75rem;color:var(--pylot-muted);margin:8px 0 4px;">Or rebuild anytime from the downloaded JSON config file:</div>
+                <pre class="cli-box" id="mod-cfg-preview" style="margin:0;">python3 tools/build.py --build-config pylotos-build-m5stack_cardputer_adv.json</pre>
+              </div>
+
+              <div class="mod-wiz-nav">
+                <button type="button" class="btn btn-secondary btn-sm" data-wiz-goto="2">&larr; Back: Modules</button>
+                <button type="button" class="btn btn-primary btn-sm" data-wiz-goto="4">Next: Flash Binary &rarr;</button>
+              </div>
+            </div>
+
+            <!-- Wizard Step 4: Flash Your Built Binary -->
+            <div class="mod-wiz-pane" data-wiz-pane="4" style="display:none;">
+              <div class="mod-wiz-heading">Step 4 &mdash; Flash Your Custom Binary</div>
+              <div class="mod-flash-cards">
+                <div class="mod-flash-card">
+                  <strong>Option A &mdash; Wireless LAN OTA (Recommended if PylotOS is already installed)</strong>
+                  <ol class="mod-guide-list">
+                    <li>Extract <code>pylotos-&lt;board&gt;-...-ota.bin</code> from the ZIP (or <code>dist/&lt;board&gt;/</code>).</li>
+                    <li>Scroll down to the <strong>LAN OTA Fleet Updater</strong> section on this page and click <strong>Scan LAN</strong>.</li>
+                    <li>Click <strong>Upload Custom *-ota.bin</strong> and pick your file &mdash; the browser automatically reads <code>@@PYLOT_FW_META_V1</code> and warns you if any active modules would be removed.</li>
+                  </ol>
+                </div>
+                <div class="mod-flash-card">
+                  <strong>Option B &mdash; USB First Flash (New board or full partition layout)</strong>
+                  <ol class="mod-guide-list">
+                    <li>Extract <code>pylotos-&lt;board&gt;-...-full.bin</code> from the ZIP (or <code>dist/&lt;board&gt;/</code>).</li>
+                    <li>Flash at offset <code>0x0</code> (S3/C3/C6) or <code>0x1000</code> (classic ESP32) via <code>esptool</code>:</li>
+                  </ol>
+                  <pre class="cli-box" id="mod-esptool-preview" style="margin:4px 0 0;">esptool.py write_flash 0x0 pylotos-*-full.bin</pre>
+                </div>
+              </div>
+              <p class="prov-note" style="margin-top:8px;">
+                Verify compiled modules anytime over USB serial with <code>pylot&gt; modules</code>.
+                <a href="../docs/Tutorial-Custom-Firmware-and-Modules.html" target="_blank" rel="noopener noreferrer">Read Full Documentation &rarr;</a>
+              </p>
+              <div class="mod-wiz-nav">
+                <button type="button" class="btn btn-secondary btn-sm" data-wiz-goto="3">&larr; Back: Build</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-wiz-goto="1">Start Over</button>
+              </div>
             </div>
           </div>
         </details>

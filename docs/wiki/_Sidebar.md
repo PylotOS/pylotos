@@ -10,6 +10,7 @@
 - [On-Device UI, Settings & Provisioning](Tutorial-On-Device-UI-and-Settings)
 
 #### OTA, Security, AI & Power
+- [Custom Firmware Builder & Modules](Tutorial-Custom-Firmware-and-Modules)
 - [Asymmetric Recovery-OTA (`asym-v1`)](Tutorial-Asymmetric-OTA-and-Recovery)
 - [Security, Policy & CoreDump QR](Tutorial-Security-Diagnostics-and-MCP-Bridge)
 - [LAN AI MCP Bridge (15 Tools)](Tutorial-LAN-AI-MCP-Bridge)
