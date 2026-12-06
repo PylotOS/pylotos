@@ -67,7 +67,11 @@ class TelnetServer:
     async def start(self, host="0.0.0.0", port=None):
         if self._server is not None:
             return
-        bind_port = int(port or cfg.get("telnet_port", DEFAULT_TELNET_PORT) or DEFAULT_TELNET_PORT)
+        bind_port = (
+            int(port)
+            if port is not None
+            else int(cfg.get("telnet_port", DEFAULT_TELNET_PORT) or DEFAULT_TELNET_PORT)
+        )
         self._server = await asyncio.start_server(self._handle_client, host, bind_port)
         self.bound_port = bind_port
 
