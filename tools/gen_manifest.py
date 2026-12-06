@@ -27,8 +27,16 @@ def parse_semver(version: str) -> tuple[int, int, int, str]:
         ValueError: If the core version does not contain three numeric components.
     """
     clean = version.lstrip("v")
+    if "+" in clean:
+        clean = clean.split("+", 1)[0]
     if "-" in clean:
         core, prerelease = clean.split("-", 1)
+    elif ".dev" in clean:
+        core, dpart = clean.split(".dev", 1)
+        prerelease = f"dev.{dpart}"
+    elif "b" in clean:
+        idx = clean.find("b")
+        core, prerelease = clean[:idx], f"beta.{clean[idx + 1 :]}"
     else:
         core, prerelease = clean, ""
     parts = core.split(".")
@@ -195,12 +203,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate PylotOS multi-board release manifest.")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument("--version", required=True, help="Release version (e.g., 0.1.0)")
-    parser.add_argument("--channel", default="stable", choices=["stable", "beta", "dev"])
+    parser.add_argument("--channel", default="stable", choices=["stable", "beta", "devel", "dev"])
     parser.add_argument("--out", type=Path, default=Path("dist/manifest.json"))
     parser.add_argument("--checksums", type=Path, default=Path("dist/SHA256SUMS.txt"))
     args = parser.parse_args(argv)
 
-    manifest = generate_manifest(args.dist_dir, args.version, channel=args.channel)
+    ch = "devel" if args.channel == "dev" else args.channel
+    manifest = generate_manifest(args.dist_dir, args.version, channel=ch)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     write_checksums(manifest, args.checksums)
