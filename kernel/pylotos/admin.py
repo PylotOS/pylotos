@@ -426,7 +426,10 @@ class AdminController:
             if web_chg:
                 wsvc.start() if cfg.get("web_ui", True) else wsvc.stop()
             if adm_chg and hasattr(wsvc, "sync_admin"):
-                wsvc.sync_admin()
+                if getattr(self, "_defer_admin_sync", False):
+                    self._pending_admin_sync = True
+                else:
+                    wsvc.sync_admin()
             if ssh_chg and hasattr(wsvc, "sync_ssh"):
                 wsvc.sync_ssh()
 
@@ -570,7 +573,10 @@ class AdminController:
             wifi.start_rescue_ap_if_unconfigured()
             if wsvc is not None:
                 if hasattr(wsvc, "sync_admin"):
-                    wsvc.sync_admin()
+                    if getattr(self, "_defer_admin_sync", False):
+                        self._pending_admin_sync = True
+                    else:
+                        wsvc.sync_admin()
                 if hasattr(wsvc, "sync_ssh"):
                     wsvc.sync_ssh()
             if self.shell is not None:

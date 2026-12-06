@@ -346,14 +346,22 @@ class WebService:
                         if dec == DENY:
                             status_code, resp_obj = 403, {"error": rsn}
                         else:
-                            resp_obj = admin_ctrl.apply_patch(body)
+                            admin_ctrl._defer_admin_sync = True
+                            try:
+                                resp_obj = admin_ctrl.apply_patch(body)
+                            finally:
+                                admin_ctrl._defer_admin_sync = False
                     else:
                         act_name = str(body.get("action", "") or "")
                         dec, rsn = policy_evaluate("admin.action", target=act_name, source="lan")
                         if dec == DENY:
                             status_code, resp_obj = 403, {"error": rsn}
                         else:
-                            resp_obj = admin_ctrl.run_action(act_name, body.get("args"))
+                            admin_ctrl._defer_admin_sync = True
+                            try:
+                                resp_obj = admin_ctrl.run_action(act_name, body.get("args"))
+                            finally:
+                                admin_ctrl._defer_admin_sync = False
                             need_reboot = bool(isinstance(resp_obj, dict) and resp_obj.get("rebooting"))
                 else:
                     status_code, resp_obj = 404, {"error": "Unknown admin endpoint: " + str(path)}
@@ -366,6 +374,12 @@ class WebService:
                 reply_fn(int(req_id), int(status_code), json.dumps(resp_obj).encode("utf-8"))
             except Exception:
                 pass
+            if getattr(admin_ctrl, "_pending_admin_sync", False):
+                admin_ctrl._pending_admin_sync = False
+                try:
+                    self.sync_admin()
+                except Exception:
+                    pass
             if need_reboot:
                 self._schedule_reboot(lan_ota_srv)
         return handled

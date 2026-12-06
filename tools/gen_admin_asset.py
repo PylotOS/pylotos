@@ -61,6 +61,7 @@ _ADMIN_CSS = (
     ".modalbg{position:fixed;inset:0;background:rgba(6,10,20,.84);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50}"
     ".modal{background:var(--sf);border:1px solid var(--cy);border-radius:14px;padding:20px;max-width:400px;width:100%}"
     ".toast{position:fixed;right:16px;bottom:16px;background:var(--bg2);color:var(--gh);border:1px solid var(--go);padding:10px 16px;border-radius:10px;font-weight:700;z-index:60;box-shadow:0 8px 24px rgba(0,0,0,.5)}"
+    ".errbar{position:sticky;top:52px;z-index:45;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 18px;background:#450a0a;border-bottom:2px solid var(--er);color:#fecaca;font-weight:700}"
     "@media(max-width:780px){.shell,.grid2{grid-template-columns:1fr}aside{position:fixed;left:0;right:0;bottom:0;flex-direction:row;overflow-x:auto;border-right:0;border-top:1px solid var(--bd);padding:8px;z-index:30}.navbtn{white-space:nowrap;width:auto;padding:7px 11px;font-size:.8rem}}"
 )
 
@@ -70,6 +71,8 @@ _ADMIN_BODY = (
     '<div class="row"><span id="hdrAuth" class="pill warn">LOCKED</span>'
     '<button id="btnRefresh" class="btn" type="button">Refresh</button>'
     '<button id="btnUnlock" class="btn primary" type="button">Sign In</button></div></header>'
+    '<div id="errBar" class="errbar" style="display:none"><span id="errTxt"></span>'
+    '<button id="errX" class="btn" type="button" style="padding:2px 8px">×</button></div>'
     '<div class="shell"><aside id="nav"></aside>'
     '<main id="content" class="stack"><div class="card">Loading device snapshot...</div></main></div>'
     '<div id="authModal" class="modalbg" style="display:none"><div class="modal stack">'
@@ -91,7 +94,7 @@ const $=id=>document.getElementById(id),ON=(id,fn)=>{$(id).onclick=fn;};
 const TABS=[["dash","1. Dashboard"],["net","2. Network & IP"],["svc","3. Ports, SSL, SSH"],["sec","4. Security"],["fw","5. Firmware & OTA"],["hw","6. Hardware & Apps"],["diag","7. System & Backup"]];
 let tab="dash",snap=null,token=sessionStorage.getItem("pylot_adm_tok")||"",scanRes=[],i2cRes=[];
 const E=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
-const toast=(m,er)=>{const e=$("toast");e.textContent=m;e.style.borderColor=er?"var(--er)":"var(--go)";e.style.color=er?"#FCA5A5":"var(--gh)";e.style.display="block";clearTimeout(e._t);e._t=setTimeout(()=>e.style.display="none",3400);};
+const toast=(m,er)=>{const eb=$("errBar");if(er){$("errTxt").textContent="Error: "+m;eb.style.display="flex";return;}eb.style.display="none";const e=$("toast");e.textContent=m;e.style.borderColor="var(--go)";e.style.color="var(--gh)";e.style.display="block";clearTimeout(e._t);e._t=setTimeout(()=>e.style.display="none",3400);};
 const K=[],H0=[],ro=(x,n)=>(x>>>n)|(x<<(32-n));
 for(let p=2;K.length<64;p++){let q=1;for(let d=2;d*d<=p;d++)if(p%d===0){q=0;break;}if(q){if(H0.length<8)H0.push(((Math.sqrt(p)%1)*4294967296)>>>0);K.push(((Math.pow(p,1/3)%1)*4294967296)>>>0);}}
 function sha256Hex(b){
@@ -281,6 +284,7 @@ bar.style.width="100%";st.textContent="Firmware flashed! Rebooting ("+(res.slot|
 }catch(e){bar.style.width="0%";st.textContent="Error: "+e.message;toast(e.message,true);}
 }
 ON("btnRefresh",loadState);
+ON("errX",()=>{$("errBar").style.display="none";});
 ON("btnUnlock",()=>{if(token){token="";sessionStorage.removeItem("pylot_adm_tok");updAuth();toast("Signed out");}else openAuth();});
 ON("authCancel",()=>$("authModal").style.display="none");
 ON("authSubmit",doAuth);
