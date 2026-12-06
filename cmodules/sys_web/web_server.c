@@ -15,9 +15,24 @@
 
 #include "sys_web_internal.h"
 #include "acme_helpers.h"
+
+#ifndef PYLOTOS_MOD_WEB_UI
+#define PYLOTOS_MOD_WEB_UI 1
+#endif
+#ifndef PYLOTOS_MOD_WEB_ADMIN
+#define PYLOTOS_MOD_WEB_ADMIN 1
+#endif
+#ifndef PYLOTOS_MOD_ACME
+#define PYLOTOS_MOD_ACME 1
+#endif
+
+#if PYLOTOS_MOD_WEB_ADMIN
 #include "admin_assets.h"
+#endif
 #include "ssh_helpers.h"
+#if PYLOTOS_MOD_WEB_UI
 #include "webui_assets.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -109,8 +124,13 @@ static web_srv_slot_t s_web_slot = {
     .http  = { .default_port = 80,   .ctrl_port = 32768, .max_uri_handlers = 18, .max_open_sockets = PYLOT_HTTP_MAX_SOCKETS },
     .https = { .default_port = 443,  .ctrl_port = 32769, .max_uri_handlers = 10, .max_open_sockets = 3 },
     .register_routes = register_routes,
+#if PYLOTOS_MOD_WEB_UI
     .index_gz = PYLOT_WEBUI_INDEX_GZ,
     .index_gz_len = sizeof(PYLOT_WEBUI_INDEX_GZ),
+#else
+    .index_gz = NULL,
+    .index_gz_len = 0,
+#endif
     .count_reqs = true,
     .cfg = { .http_enabled = true, .http_port = 80, .https_enabled = false, .https_port = 443, .redirect_https = false, .allow_self_signed = true },
 };
@@ -121,8 +141,13 @@ static web_srv_slot_t s_admin_slot = {
     .http  = { .default_port = 8080, .ctrl_port = 32770, .max_uri_handlers = 12, .max_open_sockets = PYLOT_ADMIN_HTTP_MAX_SOCK },
     .https = { .default_port = 8443, .ctrl_port = 32771, .max_uri_handlers = 12, .max_open_sockets = 3 },
     .register_routes = register_admin_routes,
+#if PYLOTOS_MOD_WEB_ADMIN
     .index_gz = PYLOT_ADMIN_INDEX_GZ,
     .index_gz_len = sizeof(PYLOT_ADMIN_INDEX_GZ),
+#else
+    .index_gz = NULL,
+    .index_gz_len = 0,
+#endif
     .count_reqs = false,
     .cfg = { .http_enabled = true, .http_port = 8080, .https_enabled = false, .https_port = 8443, .redirect_https = false, .allow_self_signed = true },
 };
@@ -274,6 +299,7 @@ bool sys_web_load_or_create_ec_key(const char *nvs_key, mbedtls_pk_context *pk,
     free(pem);
     return true;
 }
+#endif
 
 bool sys_web_ec_pubkey_uncompressed(mbedtls_pk_context *pk, uint8_t out_q[65]) {
     if (pk == NULL || out_q == NULL) {
@@ -334,6 +360,21 @@ static esp_err_t h_options(httpd_req_t *req) {
     return httpd_resp_send(req, NULL, 0);
 }
 
+static esp_err_t h_favicon(httpd_req_t *req) {
+    httpd_resp_set_type(req, "image/svg+xml");
+    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=86400");
+#if PYLOTOS_MOD_WEB_UI
+    return httpd_resp_send(req, (const char *)PYLOT_WEBUI_FAVICON_SVG,
+                           (ssize_t)PYLOT_WEBUI_FAVICON_SVG_LEN);
+#else
+    static const char empty_svg[] = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"/>";
+    return httpd_resp_send(req, empty_svg, HTTPD_RESP_USE_STRLEN);
+#endif
+}
+
+static esp_err_t start_admin_https_locked(void);
+
+#if PYLOTOS_MOD_WEB_UI
 static esp_err_t h_acme_http01(httpd_req_t *req) {
     const char *prefix = "/.well-known/acme-challenge/";
     size_t plen = strlen(prefix);
@@ -405,13 +446,6 @@ static esp_err_t h_index(httpd_req_t *req) {
 
 static esp_err_t h_admin_index(httpd_req_t *req) {
     return serve_slot_index(req, &s_admin_slot);
-}
-
-static esp_err_t h_favicon(httpd_req_t *req) {
-    httpd_resp_set_type(req, "image/svg+xml");
-    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=86400");
-    return httpd_resp_send(req, (const char *)PYLOT_WEBUI_FAVICON_SVG,
-                           (ssize_t)PYLOT_WEBUI_FAVICON_SVG_LEN);
 }
 
 static esp_err_t h_ui_state(httpd_req_t *req) {
@@ -955,6 +989,7 @@ cleanup:
 }
 
 esp_err_t sys_web_server_start(const sys_web_cfg_t *cfg) {
+#if PYLOTOS_MOD_WEB_UI
     ensure_sync_primitives();
     sys_admin_cfg_t acfg;
     const sys_admin_cfg_t *acfg_ptr = NULL;
@@ -972,10 +1007,16 @@ esp_err_t sys_web_server_start(const sys_web_cfg_t *cfg) {
         xSemaphoreGiveRecursive(s_lock);
     }
     return start_slot_all(&s_web_slot, acfg_ptr, false);
+#else
+    (void)cfg;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
 }
 
 esp_err_t sys_web_server_stop(void) {
+#if PYLOTOS_MOD_WEB_UI
     stop_slot(&s_web_slot, false);
+#endif
     return ESP_OK;
 }
 
@@ -1069,6 +1110,8 @@ void sys_web_clear_http01_challenge(void) {
 /* ========================================================================== */
 /* Core 0 Device Control Center Web Admin (:8080 HTTP / :8443 HTTPS)          */
 /* ========================================================================== */
+
+#if PYLOTOS_MOD_WEB_ADMIN
 
 static const char *status_line_for(int code) {
     switch (code) {
@@ -1282,3 +1325,33 @@ esp_err_t sys_admin_server_stop(void) {
     stop_slot(&s_admin_slot, true);
     return ESP_OK;
 }
+
+#else /* PYLOTOS_MOD_WEB_ADMIN == 0 */
+
+bool sys_admin_poll_rpc(sys_admin_rpc_req_t *out) {
+    (void)out;
+    return false;
+}
+
+bool sys_admin_reply_rpc(uint32_t req_id, int status_code, const char *json, size_t len) {
+    (void)req_id;
+    (void)status_code;
+    (void)json;
+    (void)len;
+    return false;
+}
+
+static esp_err_t start_admin_https_locked(void) {
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t sys_admin_server_start(const sys_admin_cfg_t *cfg) {
+    (void)cfg;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t sys_admin_server_stop(void) {
+    return ESP_OK;
+}
+
+#endif /* PYLOTOS_MOD_WEB_ADMIN */

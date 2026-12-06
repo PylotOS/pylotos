@@ -6,14 +6,26 @@ import sys
 
 import hal
 
-from pylotos import app_config, app_store, storage
+from pylotos import app_config, app_store
 from pylotos._compat import asleep_ms, asyncio, create_task, is_coro, mem_free
 from pylotos._compat import ticks_diff as _ticks_diff
 from pylotos._compat import ticks_ms as _ticks_ms
 from pylotos.config import cfg
 from pylotos.events import TOPIC_APP_STARTED, TOPIC_APP_STOPPED, events
-from pylotos.ui import theme
-from pylotos.ui.widgets import MenuList, draw_footer, draw_status_bar
+
+try:
+    from pylotos import storage
+except ImportError:
+    storage = None
+
+try:
+    from pylotos.ui import theme
+    from pylotos.ui.widgets import MenuList, draw_footer, draw_status_bar
+except ImportError:
+    theme = None
+    MenuList = None
+    draw_footer = None
+    draw_status_bar = None
 
 _BOOT_ONCE_NVS_KEY = "boot_once_app"
 
@@ -111,7 +123,11 @@ class AppRunnerScreen:
         self._added_sys_paths = []
         self._modules_snapshot = None
         self._unloaded_modules = 0
-        self.menu = MenuList("Apps (/apps)", [], footer_hint="Enter:Run  Esc:Back")
+        self.menu = (
+            MenuList("Apps (/apps)", [], footer_hint="Enter:Run  Esc:Back")
+            if MenuList is not None
+            else None
+        )
         self.refresh()
 
     def refresh(self):
@@ -135,14 +151,15 @@ class AppRunnerScreen:
                 tags.append("CFG")
             rows.append((item["name"], " ".join(tags) if tags else "Run", app_store.resolve_apps_path(item["entry"])[1]))
         try:
-            sd_apps = storage.list_sd_apps(active_app=self.active_app)
+            sd_apps = storage.list_sd_apps(active_app=self.active_app) if storage is not None else []
         except Exception:
             sd_apps = ()
         for sitem in sd_apps:
             rows.append((sitem["name"], "RUN SD" if sitem["running"] else "SD", sitem["entry"]))
         if not apps and not sd_apps:
             rows.append(("(Drop .py in /apps)", "", "__back__"))
-        self.menu.set_items(rows)
+        if self.menu is not None:
+            self.menu.set_items(rows)
 
     def _cleanup_after_app(self):
         if hasattr(hal, "input_poll"):
@@ -306,23 +323,27 @@ class AppRunnerScreen:
     def _resolve_target(self, name_or_path):
         raw = str(name_or_path or "").strip()
         if raw.startswith("sd:"):
+            if storage is None:
+                raise OSError("sdcard module not compiled in firmware")
             target = raw[3:].strip()
             for item in storage.list_sd_apps():
                 if item["name"] == target or item["entry"] == target:
                     return (item["name"], item["entry"])
             raise OSError("SD app not found: " + target)
-        sd_prefix = storage.SD_MOUNT_POINT.rstrip("/") + "/apps/"
-        if raw.startswith(sd_prefix) and app_store._exists(raw):
-            return (self._derive_app_name(raw), raw)
+        if storage is not None:
+            sd_prefix = storage.SD_MOUNT_POINT.rstrip("/") + "/apps/"
+            if raw.startswith(sd_prefix) and app_store._exists(raw):
+                return (self._derive_app_name(raw), raw)
         try:
             app_name, _entry_rel, entry_abs, _is_pkg = app_store.app_entry_info(raw)
             if app_store._exists(entry_abs):
                 return (app_name, entry_abs)
         except ValueError:
             pass
-        for item in storage.list_sd_apps():
-            if item["name"] == raw or item["entry"] == raw:
-                return (item["name"], item["entry"])
+        if storage is not None:
+            for item in storage.list_sd_apps():
+                if item["name"] == raw or item["entry"] == raw:
+                    return (item["name"], item["entry"])
         raise OSError("App not found: " + raw)
 
     def _begin_exec(self, path, clear_keys=False):

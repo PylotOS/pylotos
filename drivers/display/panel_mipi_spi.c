@@ -11,6 +11,12 @@
 
 #include "hal_panel_cfg.h"
 
+#ifndef PYLOTOS_MOD_DISPLAY_UI
+#define PYLOTOS_MOD_DISPLAY_UI 1
+#endif
+
+#if PYLOTOS_MOD_DISPLAY_UI
+
 #ifndef PYLOTOS_HAS_OLED
 #define PYLOTOS_HAS_OLED 1
 #endif
@@ -32,7 +38,6 @@
 #ifndef PYLOTOS_PANEL_GC9A01
 #define PYLOTOS_PANEL_GC9A01 1
 #endif
-
 #include <stdio.h>
 #include <string.h>
 #include "driver/gpio.h"
@@ -762,3 +767,43 @@ const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg) {
     }
     return &s_disp_ops;
 }
+
+#else /* PYLOTOS_MOD_DISPLAY_UI == 0 */
+
+const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg) {
+    (void)cfg;
+    return NULL;
+}
+
+esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *pixels) {
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)pixels;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+void hal_panel_set_stream_sink(hal_panel_stream_tx_fn_t fn) {
+    (void)fn;
+}
+
+bool hal_panel_stream_enabled(void) {
+    return false;
+}
+
+void hal_panel_stream_emit_rect_to(hal_panel_stream_tx_fn_t fn, int x, int y, int w, int h,
+                                   const uint16_t *pixels) {
+    (void)fn;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)pixels;
+}
+
+void hal_panel_stream_emit_snap_to(hal_panel_stream_tx_fn_t fn) {
+    (void)fn;
+}
+
+#endif /* PYLOTOS_MOD_DISPLAY_UI */

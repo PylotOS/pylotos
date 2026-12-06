@@ -46,6 +46,7 @@ class BleDfuSession:
         self.written = 0
         self._hasher = None
         self._head = bytearray()
+        self.fw_meta = None
 
     def _fail(self, status, msg):
         self.abort()

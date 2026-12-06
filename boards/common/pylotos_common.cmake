@@ -125,31 +125,68 @@ else()
     endforeach()
 endif()
 
+# Include auto-generated modular build configuration when invoked via `tools/build.py`
+if(DEFINED PYLOTOS_MODULES_CMAKE AND EXISTS "${PYLOTOS_MODULES_CMAKE}")
+    include("${PYLOTOS_MODULES_CMAKE}")
+endif()
+
+# Default module flags when invoking `idf.py` directly without `tools/build.py`
+if(NOT DEFINED PYLOTOS_MOD_DISPLAY_UI)
+    set(PYLOTOS_MOD_DISPLAY_UI 1)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_SDCARD)
+    set(PYLOTOS_MOD_SDCARD 1)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_WEB_UI)
+    set(PYLOTOS_MOD_WEB_UI 1)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_WEB_ADMIN)
+    set(PYLOTOS_MOD_WEB_ADMIN 1)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_ACME)
+    set(PYLOTOS_MOD_ACME 1)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_SSHD)
+    set(PYLOTOS_MOD_SSHD 1)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_MDNS)
+    set(PYLOTOS_MOD_MDNS 1)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_IR)
+    set(PYLOTOS_MOD_IR 1)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_CAMERA)
+    set(PYLOTOS_MOD_CAMERA 0)
+endif()
+
 # Register additional ESP-IDF components required by PylotOS C drivers & modules
 # during ESP-IDF's early component-discovery phase.
 list(APPEND IDF_COMPONENTS
     esp_https_ota
     esp_http_client
-    esp_http_server
-    esp_https_server
     http_parser
     esp-tls
     esp_adc
     nvs_flash
     esp_pm
     espcoredump
-    esp_driver_rmt
     esp_driver_uart
     esp_coex
 )
-if(PYLOTOS_HAS_SPI_LCD)
+if(PYLOTOS_MOD_WEB_UI OR PYLOTOS_MOD_WEB_ADMIN)
+    list(APPEND IDF_COMPONENTS esp_http_server esp_https_server)
+endif()
+if(PYLOTOS_HAS_SPI_LCD AND PYLOTOS_MOD_DISPLAY_UI)
     list(APPEND IDF_COMPONENTS esp_lcd)
 endif()
-if(PYLOTOS_HAS_SDCARD)
+if(PYLOTOS_HAS_SDCARD AND PYLOTOS_MOD_SDCARD)
     list(APPEND IDF_COMPONENTS sdmmc)
 endif()
 if(PYLOTOS_HAS_I2S_AUDIO)
     list(APPEND IDF_COMPONENTS esp_driver_i2s)
+endif()
+if(PYLOTOS_MOD_IR)
+    list(APPEND IDF_COMPONENTS esp_driver_rmt)
 endif()
 
 # Apply common PylotOS sdkconfig defaults (Asym-OTA rollback, TLS CRT bundle, HTTPS, Core Dump)
@@ -178,35 +215,45 @@ if(IDF_TARGET STREQUAL "esp32c6")
     list(APPEND SDKCONFIG_DEFAULTS
         ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.c6_4mb_nimble
     )
-    list(APPEND MICROPY_DEF_BOARD
-        PYLOTOS_ENABLE_IR=1
-        PYLOTOS_ENABLE_RF_SX1262=0
-        PYLOTOS_ENABLE_RF_CC1101=0
-        PYLOTOS_ENABLE_NFC=0
-        PYLOTOS_ENABLE_GNSS=0
-        PYLOTOS_ENABLE_AUDIO_STREAM=0
-    )
+    set(_PYLOT_DEF_XTENSA 0)
 elseif(IDF_TARGET STREQUAL "esp32c3")
-    list(APPEND MICROPY_DEF_BOARD
-        PYLOTOS_ENABLE_IR=1
-        PYLOTOS_ENABLE_RF_SX1262=0
-        PYLOTOS_ENABLE_RF_CC1101=0
-        PYLOTOS_ENABLE_NFC=0
-        PYLOTOS_ENABLE_GNSS=0
-        PYLOTOS_ENABLE_AUDIO_STREAM=0
-    )
+    set(_PYLOT_DEF_XTENSA 0)
 else()
-    # ESP32 & ESP32-S3: full Phase 4 wireless C HAL (SX1262, CC1101, WS1850S/MFRC522/PN532, RMT IR, GNSS)
-    # plus Core 0 DMA full-duplex I2S audio subsystem on I2S-equipped boards.
-    list(APPEND MICROPY_DEF_BOARD
-        PYLOTOS_ENABLE_IR=1
-        PYLOTOS_ENABLE_RF_SX1262=1
-        PYLOTOS_ENABLE_RF_CC1101=1
-        PYLOTOS_ENABLE_NFC=1
-        PYLOTOS_ENABLE_GNSS=1
-        PYLOTOS_ENABLE_AUDIO_STREAM=${PYLOTOS_HAS_I2S_AUDIO}
-    )
+    set(_PYLOT_DEF_XTENSA 1)
 endif()
+
+if(NOT DEFINED PYLOTOS_MOD_RF_SX1262)
+    set(PYLOTOS_MOD_RF_SX1262 ${_PYLOT_DEF_XTENSA})
+endif()
+if(NOT DEFINED PYLOTOS_MOD_RF_CC1101)
+    set(PYLOTOS_MOD_RF_CC1101 ${_PYLOT_DEF_XTENSA})
+endif()
+if(NOT DEFINED PYLOTOS_MOD_NFC)
+    set(PYLOTOS_MOD_NFC ${_PYLOT_DEF_XTENSA})
+endif()
+if(NOT DEFINED PYLOTOS_MOD_GNSS)
+    set(PYLOTOS_MOD_GNSS ${_PYLOT_DEF_XTENSA})
+endif()
+if(NOT DEFINED PYLOTOS_MOD_AUDIO_STREAM)
+    set(PYLOTOS_MOD_AUDIO_STREAM ${_PYLOT_DEF_XTENSA})
+endif()
+
+list(APPEND MICROPY_DEF_BOARD
+    PYLOTOS_ENABLE_IR=${PYLOTOS_MOD_IR}
+    PYLOTOS_ENABLE_RF_SX1262=${PYLOTOS_MOD_RF_SX1262}
+    PYLOTOS_ENABLE_RF_CC1101=${PYLOTOS_MOD_RF_CC1101}
+    PYLOTOS_ENABLE_NFC=${PYLOTOS_MOD_NFC}
+    PYLOTOS_ENABLE_GNSS=${PYLOTOS_MOD_GNSS}
+    PYLOTOS_ENABLE_AUDIO_STREAM=${PYLOTOS_MOD_AUDIO_STREAM}
+    PYLOTOS_MOD_DISPLAY_UI=${PYLOTOS_MOD_DISPLAY_UI}
+    PYLOTOS_MOD_SDCARD=${PYLOTOS_MOD_SDCARD}
+    PYLOTOS_MOD_WEB_UI=${PYLOTOS_MOD_WEB_UI}
+    PYLOTOS_MOD_WEB_ADMIN=${PYLOTOS_MOD_WEB_ADMIN}
+    PYLOTOS_MOD_ACME=${PYLOTOS_MOD_ACME}
+    PYLOTOS_MOD_SSHD=${PYLOTOS_MOD_SSHD}
+    PYLOTOS_MOD_MDNS=${PYLOTOS_MOD_MDNS}
+    PYLOTOS_MOD_CAMERA=${PYLOTOS_MOD_CAMERA}
+)
 
 if(DEFINED PYLOTOS_SECURITY_PROFILE AND NOT "${PYLOTOS_SECURITY_PROFILE}" STREQUAL "")
     list(APPEND SDKCONFIG_DEFAULTS
@@ -292,7 +339,12 @@ if(PYLOTOS_ENABLE_WIREGUARD)
     list(APPEND SDKCONFIG_DEFAULTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.wireguard)
 endif()
 
-# Expose PylotOS version macro, derived hardware capability flags, and drivers/include
+if(PYLOTOS_ENABLE_CAMERA OR PYLOTOS_MOD_CAMERA)
+    list(APPEND SDKCONFIG_DEFAULTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.camera)
+    list(APPEND MICROPY_DEF_BOARD PYLOTOS_ENABLE_CAMERA=1)
+endif()
+
+# Expose PylotOS version macro, derived hardware capability flags, metadata header, and drivers/include
 list(APPEND MICROPY_DEF_BOARD
     PYLOTOS_VERSION="${PYLOTOS_VERSION}"
     PYLOTOS_HAS_DISPLAY=${PYLOTOS_HAS_DISPLAY}
@@ -334,6 +386,7 @@ if(NOT PYLOTOS_HAS_I2S_AUDIO)
 endif()
 
 list(APPEND MICROPY_INC_CORE
+    ${CMAKE_BINARY_DIR}
     ${PYLOTOS_ROOT}/drivers/include
     $ENV{IDF_PATH}/components/esp_coex/include
     $ENV{IDF_PATH}/components/esp_wifi/include

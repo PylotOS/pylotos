@@ -106,7 +106,7 @@ def test_board_manifests_and_ci_coverage() -> None:
     ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
     all_boards_text = ALL_BOARDS_WORKFLOW.read_text(encoding="utf-8")
     release_text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    assert "- m5stack_cardputer_adv" in ci_text, (
+    assert "- m5stack_cardputer_adv" in ci_text or "board: m5stack_cardputer_adv" in ci_text, (
         "Active reference board m5stack_cardputer_adv missing from .github/workflows/ci.yml"
     )
     for wf_name, wf_text in (

@@ -80,44 +80,65 @@ def is_newer_version(candidate: str, current: str) -> bool:
     return _compare_prerelease(c_pre, cur_pre) > 0
 
 
+def _artifact_to_entry(data: dict) -> dict:
+    entry = {
+        "chip": data["chip"],
+        "min_kernel_version": data.get("min_kernel_version", "0.1.0"),
+        "ota_bin": data["ota_bin"],
+        "ota_size": data["ota_size"],
+        "ota_sha256": data["ota_sha256"],
+        "full_bin": data.get("full_bin"),
+        "full_size": data.get("full_size", 0),
+        "full_sha256": data.get("full_sha256"),
+    }
+    if data.get("min_ota0_size"):
+        entry["min_ota0_size"] = int(data["min_ota0_size"])
+    if data.get("build_profile"):
+        entry["build_profile"] = str(data["build_profile"])
+    if isinstance(data.get("modules"), list):
+        entry["modules"] = list(data["modules"])
+    return entry
+
+
 def generate_manifest(
     dist_dir: Path,
     release_version: str,
     channel: str = "stable",
     published_at: str | None = None,
 ) -> dict:
-    """Scan `dist/<board>/artifact.json` files and emit a unified manifest dictionary.
+    """Scan `dist/**/artifact*.json` files and emit a unified manifest dictionary.
 
-    Args:
-        dist_dir: Root directory containing per-board `artifact.json` folders.
-        release_version: Target release SemVer (leading `'v'` is stripped).
-        channel: Release channel (`"stable"`, `"beta"`, or `"dev"`).
-        published_at: Optional ISO-8601 UTC timestamp override (used in tests).
-
-    Returns:
-        Schema v1 manifest dictionary ready to serialize as `manifest.json`.
-
-    Raises:
-        RuntimeError: If no `artifact.json` files are found under `dist_dir`.
+    Supports both canonical default `artifact.json` (`boards[board_id]`) and
+    modular profile variants `artifact-<variant>.json` (`boards[board_id].variants[variant]`).
     """
     parse_semver(release_version)
     boards: dict[str, dict] = {}
-    for artifact_path in sorted(dist_dir.glob("*/artifact.json")):
+    variant_artifacts: list[tuple[str, str, dict]] = []
+
+    for artifact_path in sorted(dist_dir.rglob("artifact*.json")):
         data = json.loads(artifact_path.read_text(encoding="utf-8"))
-        board_id = data["board_id"]
-        entry = {
-            "chip": data["chip"],
-            "min_kernel_version": data.get("min_kernel_version", "0.1.0"),
-            "ota_bin": data["ota_bin"],
-            "ota_size": data["ota_size"],
-            "ota_sha256": data["ota_sha256"],
-            "full_bin": data.get("full_bin"),
-            "full_size": data.get("full_size", 0),
-            "full_sha256": data.get("full_sha256"),
-        }
-        if data.get("min_ota0_size"):
-            entry["min_ota0_size"] = int(data["min_ota0_size"])
-        boards[board_id] = entry
+        board_id = data.get("board_id")
+        if not board_id:
+            continue
+        if artifact_path.name == "artifact.json":
+            existing_variants = boards.get(board_id, {}).get("variants")
+            entry = _artifact_to_entry(data)
+            if existing_variants:
+                entry["variants"] = existing_variants
+            boards[board_id] = entry
+        else:
+            variant_name = str(
+                data.get("variant")
+                or data.get("build_profile")
+                or artifact_path.stem.replace("artifact-", "", 1)
+            )
+            variant_artifacts.append((board_id, variant_name, data))
+
+    for board_id, variant_name, data in variant_artifacts:
+        ventry = _artifact_to_entry(data)
+        if board_id not in boards:
+            boards[board_id] = dict(ventry)
+        boards[board_id].setdefault("variants", {})[variant_name] = ventry
 
     if not boards:
         raise RuntimeError(f"No board artifact.json files found under {dist_dir}")
@@ -149,13 +170,23 @@ def generate_manifest(
 def write_checksums(manifest: dict, output_path: Path) -> None:
     """Write a standard `sha256sum`-compatible `SHA256SUMS.txt` file for all assets."""
     lines: list[str] = []
+    seen: set[str] = set()
+
+    def _add(sha: str | None, fname: str | None) -> None:
+        if sha and fname:
+            line = f"{sha}  {fname}"
+            if line not in seen:
+                seen.add(line)
+                lines.append(line)
+
     for _board_id, entry in sorted(manifest["boards"].items()):
-        lines.append(f"{entry['ota_sha256']}  {entry['ota_bin']}")
-        if entry.get("full_bin") and entry.get("full_sha256"):
-            lines.append(f"{entry['full_sha256']}  {entry['full_bin']}")
+        _add(entry.get("ota_sha256"), entry.get("ota_bin"))
+        _add(entry.get("full_sha256"), entry.get("full_bin"))
+        for _vname, ventry in sorted((entry.get("variants") or {}).items()):
+            _add(ventry.get("ota_sha256"), ventry.get("ota_bin"))
+            _add(ventry.get("full_sha256"), ventry.get("full_bin"))
     for _chip, rentry in sorted((manifest.get("recovery") or {}).items()):
-        if rentry.get("bin") and rentry.get("sha256"):
-            lines.append(f"{rentry['sha256']}  {rentry['bin']}")
+        _add(rentry.get("sha256"), rentry.get("bin"))
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

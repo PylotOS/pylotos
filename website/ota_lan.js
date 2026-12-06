@@ -14,6 +14,7 @@
 
   const DEFAULT_PORT = 8266;
   const APP_DESC_MAGIC = 0xabcd5432;
+  const FW_META_MARKER = "@@PYLOT_FW_META_V1:";
 
   /* Compact pure-JS SHA-256 (FIPS 180-4) for non-HTTPS origins & Node cross-tests */
   const SHA256_K = new Uint32Array([
@@ -132,6 +133,59 @@
     return { ok: true, error: "" };
   }
 
+  function parseFirmwareMetadata(bytes) {
+    const arr = toBytes(bytes);
+    const marker = new TextEncoder().encode(FW_META_MARKER);
+    if (arr.length < marker.length + 2) return null;
+    for (let i = 0; i <= arr.length - marker.length; i++) {
+      let match = true;
+      for (let j = 0; j < marker.length; j++) {
+        if (arr[i + j] !== marker[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (!match) continue;
+      const start = i + marker.length;
+      let end = Math.min(arr.length, start + 2048);
+      for (let k = start; k < end; k++) {
+        if (arr[k] === 0x0a || arr[k] === 0x00) {
+          end = k;
+          break;
+        }
+      }
+      try {
+        const text = new TextDecoder("utf-8").decode(arr.subarray(start, end)).trim();
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === "object") {
+          if (Array.isArray(parsed.modules)) {
+            parsed.modules = parsed.modules.map((m) => String(m).trim()).filter(Boolean);
+          }
+          return parsed;
+        }
+      } catch (_e) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function computeModuleDiff(currentModules, targetModules) {
+    const curSet = new Set((currentModules || []).map((m) => String(m).trim()).filter(Boolean));
+    const tgtSet = new Set((targetModules || []).map((m) => String(m).trim()).filter(Boolean));
+    const missing = [];
+    const added = [];
+    for (const m of curSet) {
+      if (!tgtSet.has(m)) missing.push(m);
+    }
+    for (const m of tgtSet) {
+      if (!curSet.has(m)) added.push(m);
+    }
+    missing.sort();
+    added.sort();
+    return { missing, added };
+  }
+
   function inferBoardFromFilename(filename, boardIds) {
     const lower = String(filename || "").toLowerCase();
     const sorted = Array.from(boardIds || []).sort((a, b) => b.length - a.length);
@@ -201,6 +255,9 @@
       data._port = p;
       data._online = true;
       data._last_seen = Date.now();
+      data._recovery_mode = Boolean(
+        data.recovery_mode || (data.ota && data.ota.ota_state === "recovery_rescue")
+      );
       return data;
     } catch (err) {
       if (
@@ -590,7 +647,7 @@
         });
         if (resp.ok) {
           const st = await resp.json().catch(() => ({}));
-          if (st.stage === "recovery_ready") {
+          if (st.stage === "recovery_ready" || st.stage === "recovery_rescue") {
             return st;
           }
         }
@@ -628,7 +685,12 @@
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.authorized) {
-      throw new Error(data.error || "Prepare failed (HTTP " + resp.status + ")");
+      const err = new Error(data.error || "Prepare failed (HTTP " + resp.status + ")");
+      if (data.code) err.code = data.code;
+      if (Array.isArray(data.missing_modules)) err.missingModules = data.missing_modules;
+      if (Array.isArray(data.added_modules)) err.addedModules = data.added_modules;
+      if (Array.isArray(data.affected_apps)) err.affectedApps = data.affected_apps;
+      throw err;
     }
     return {
       host,
@@ -646,21 +708,27 @@
     if (!val.ok) throw new Error(val.error);
 
     const sha = (opts.sha256 || (await sha256Hex(bytes))).toLowerCase();
-    const prep = await prepareSession(
-      device,
-      {
-        mode: "push",
-        board_id: opts.boardId || device.board_id,
-        size: bytes.length,
-        sha256: sha,
-        version: opts.version || "",
-      },
-      opts.otaKey || "",
-      opts.onState
-    );
+    const meta = opts.meta || parseFirmwareMetadata(bytes);
+    const prepPayload = {
+      mode: "push",
+      board_id: opts.boardId || (meta && meta.board_id) || device.board_id,
+      size: bytes.length,
+      sha256: sha,
+      version: opts.version || (meta && meta.version) || "",
+    };
+    if (meta && Array.isArray(meta.modules)) {
+      prepPayload.target_modules = meta.modules;
+    } else if (Array.isArray(opts.targetModules)) {
+      prepPayload.target_modules = opts.targetModules;
+    }
+    if (opts.forceModuleChange) {
+      prepPayload.force_module_change = true;
+    }
+    const prep = await prepareSession(device, prepPayload, opts.otaKey || "", opts.onState);
 
     const targetPort = prep.mode === "asym_push" ? prep.pushPort : prep.port;
-    if (prep.mode === "asym_push") {
+    const alreadyInRecovery = Boolean(prep.fresh && prep.fresh._recovery_mode);
+    if (prep.mode === "asym_push" && !alreadyInRecovery) {
       await waitForRecoveryReady(prep.host, targetPort, opts.onState, 25000);
     }
 
@@ -714,6 +782,7 @@
         sha256: opts.sha256 || "",
         version: opts.version || "",
         force: opts.force !== false,
+        force_module_change: Boolean(opts.forceModuleChange),
       }),
     });
     const data = await resp.json().catch(() => ({}));
@@ -770,6 +839,8 @@
     sha256Hex,
     computeAuthDigest,
     validateOtaAppImage,
+    parseFirmwareMetadata,
+    computeModuleDiff,
     inferBoardFromFilename,
     defaultMdnsHosts,
     cleanHostInput,

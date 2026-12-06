@@ -49,6 +49,7 @@ typedef enum {
     HAL_CAP_IEEE802154 = (1u << 14), /**< Native IEEE 802.15.4 (ESP32-C6 Thread/Zigbee) */
     HAL_CAP_USB_OTG    = (1u << 15), /**< Native USB OTG Device/Host (ESP32-S3) */
     HAL_CAP_CAN        = (1u << 16), /**< TWAI / CAN 2.0 transceiver interface */
+    HAL_CAP_CAMERA     = (1u << 17), /**< Onboard or attached DVP/CSI camera sensor */
 } hal_cap_flags_t;
 
 /**

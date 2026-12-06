@@ -519,7 +519,7 @@ def test_mod_hal_binding_hygiene() -> None:
     mod_w = (REPO_ROOT / "cmodules" / "hal" / "mod_hal_wireless.c").read_text(encoding="utf-8")
     mod_wired = (REPO_ROOT / "cmodules" / "hal" / "mod_hal_wired.c").read_text(encoding="utf-8")
 
-    assert "mp_obj_t root = mp_obj_new_dict(14);" in mod_hal
+    assert "mp_obj_t root = mp_obj_new_dict(16);" in mod_hal
     assert "wired_check_err" not in mod_wired
     assert "ARG_driver" in mod_w
     assert "ARG_bus_port" in mod_w

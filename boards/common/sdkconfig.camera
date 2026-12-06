@@ -1,0 +1,7 @@
+# PylotOS Camera C-HAL sdkconfig overlay (`camera` module / `--profile vision_camera`)
+# Prepares PSRAM DMA alignment & task headroom for DVP/CSI camera frame buffers.
+
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=32768
+CONFIG_SCCB_HARDWARE_I2C_PORT1=y

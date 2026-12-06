@@ -1,0 +1,145 @@
+name: Custom Firmware Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: "Board ID under boards/ (e.g. m5stack_atoms3r, m5stack_cardputer_adv, m5stack_nanoc6)"
+        required: true
+        default: "m5stack_atoms3r"
+        type: string
+      profile:
+        description: "Base module preset"
+        required: true
+        default: "default"
+        type: choice
+        options:
+          - default
+          - minimal
+          - vision_camera
+          - headless_iot
+          - industrial
+          - full
+      modules:
+        description: "Optional module delta (+camera,-nfc,-sshd) or explicit comma list"
+        required: false
+        default: ""
+        type: string
+      security_profile:
+        description: "Optional hardware security overlay"
+        required: true
+        default: "none"
+        type: choice
+        options:
+          - none
+          - hmac_nvs
+          - virtual_efuse
+          - prod
+          - tee_c6
+      usb_mode:
+        description: "ESP32-S3 USB OTG mode"
+        required: true
+        default: "jtag"
+        type: choice
+        options:
+          - jtag
+          - cdc_msc_hid
+          - host
+          - ncm
+
+permissions:
+  contents: read
+
+jobs:
+  build-custom:
+    name: Build Custom (${{ inputs.board }} / ${{ inputs.profile }})
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v5.5.6
+    steps:
+      - name: Configure git safe directories
+        run: git config --global --add safe.directory "*"
+
+      - name: Checkout repository with MicroPython submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Initialize required MicroPython ESP32 submodules
+        run: |
+          cd micropython
+          git submodule update --init --depth 1 lib/berkeley-db-1.xx lib/micropython-lib
+
+      - name: Resolve board chip target
+        id: meta
+        run: |
+          CHIP=$(python3 -c 'import json, sys; print(json.load(open(f"boards/{sys.argv[1]}/board.json"))["chip"])' "${{ inputs.board }}")
+          echo "chip=$CHIP" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached Recovery binary
+        id: cache-recovery
+        uses: actions/cache@v4
+        with:
+          path: |
+            dist/recovery/recovery-${{ steps.meta.outputs.chip }}.bin
+            dist/recovery/recovery-${{ steps.meta.outputs.chip }}.json
+          key: recovery-idf556-${{ steps.meta.outputs.chip }}-${{ hashFiles('recovery/**', 'cmodules/sys_ota/include/pylot_ota_nvs.h', 'partitions/partitions_4MiB_asym_ota.csv') }}
+
+      - name: Build pure-C Recovery (${{ steps.meta.outputs.chip }})
+        if: steps.cache-recovery.outputs.cache-hit != 'true'
+        run: |
+          . /opt/esp/idf/export.sh
+          SHORT_SHA="$(printf '%.7s' "$GITHUB_SHA")"
+          BUILD_VERSION="0.1.0-custom.${{ github.run_number }}.${SHORT_SHA}"
+          SEC_ARG=""
+          if [ "${{ inputs.security_profile }}" != "none" ]; then
+            SEC_ARG="--security-profile ${{ inputs.security_profile }}"
+          fi
+          python3 tools/build.py --build-recovery "${{ steps.meta.outputs.chip }}" $SEC_ARG --version "$BUILD_VERSION"
+
+      - name: Build custom PylotOS firmware
+        run: |
+          . /opt/esp/idf/export.sh
+          SHORT_SHA="$(printf '%.7s' "$GITHUB_SHA")"
+          BUILD_VERSION="0.1.0-custom.${{ github.run_number }}.${SHORT_SHA}"
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.modules }}" ]; then
+            EXTRA_ARGS+=(--modules "${{ inputs.modules }}")
+          fi
+          if [ "${{ inputs.security_profile }}" != "none" ]; then
+            EXTRA_ARGS+=(--security-profile "${{ inputs.security_profile }}")
+          fi
+          if [ "${{ inputs.usb_mode }}" != "jtag" ]; then
+            EXTRA_ARGS+=(--usb-mode "${{ inputs.usb_mode }}")
+          fi
+          python3 tools/build.py \
+            --board "${{ inputs.board }}" \
+            --profile "${{ inputs.profile }}" \
+            --version "$BUILD_VERSION" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Publish build summary
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          art = sorted(Path("dist/${{ inputs.board }}").glob("artifact*.json"))[0]
+          d = json.loads(art.read_text(encoding="utf-8"))
+          print(f"## Custom PylotOS Firmware: `{d['board_id']}`")
+          print("")
+          print(f"- **Profile / Variant:** `{d.get('build_profile')}` (`{d.get('variant')}`)")
+          print(f"- **OTA Binary:** `{d['ota_bin']}` ({d['ota_size']:,} B / {d['min_ota0_size']:,} B `ota_0`)")
+          print(f"- **Full Binary:** `{d['full_bin']}` ({d['full_size']:,} B)")
+          print(f"- **SHA-256 (OTA):** `{d['ota_sha256']}`")
+          print(f"- **Compiled Modules ({len(d.get('modules', []))}):** {', '.join('`' + m + '`' for m in d.get('modules', []))}")
+          PY
+
+      - name: Upload custom firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pylotos-custom-${{ inputs.board }}-${{ inputs.profile }}
+          path: |
+            dist/${{ inputs.board }}/*.bin
+            dist/${{ inputs.board }}/artifact*.json
+          retention-days: 30

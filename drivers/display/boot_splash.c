@@ -12,6 +12,12 @@
 
 #include "hal_panel_cfg.h"
 
+#ifndef PYLOTOS_MOD_DISPLAY_UI
+#define PYLOTOS_MOD_DISPLAY_UI 1
+#endif
+
+#if PYLOTOS_MOD_DISPLAY_UI
+
 #include <stdio.h>
 #include <string.h>
 #include "esp_heap_caps.h"
@@ -405,3 +411,23 @@ void hal_boot_splash_progress(const hal_display_ops_t *disp, const char *step_la
 
     heap_caps_free(strip);
 }
+
+#else /* PYLOTOS_MOD_DISPLAY_UI == 0 */
+
+void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_name,
+                            const char *version_str) {
+    (void)disp;
+    (void)board_name;
+    (void)version_str;
+}
+
+void hal_boot_splash_progress(const hal_display_ops_t *disp, const char *step_label,
+                              const char *detail_label, uint8_t pct, bool ok) {
+    (void)disp;
+    (void)step_label;
+    (void)detail_label;
+    (void)pct;
+    (void)ok;
+}
+
+#endif /* PYLOTOS_MOD_DISPLAY_UI */

@@ -29,12 +29,23 @@ from pylotos._compat import (
 )
 from pylotos.admin import _WEB_KEYS, AdminController
 from pylotos.config import cfg
-from pylotos.git_sync import git_sync
-from pylotos.ota import constant_time_eq, is_sha256_hex, ota_mgr, random_hex, sha256_hex
+from pylotos.ota import (
+    ModuleDriftError,
+    constant_time_eq,
+    is_sha256_hex,
+    ota_mgr,
+    random_hex,
+    sha256_hex,
+)
 from pylotos.policy import DENY
 from pylotos.policy import evaluate as policy_evaluate
 from pylotos.post import format_crash_qr_payload
 from pylotos.tty import _REMOTE_KEYS
+
+try:
+    from pylotos.git_sync import git_sync
+except ImportError:
+    git_sync = None
 
 DEFAULT_LAN_OTA_PORT = 8266
 _NONCE_TTL_MS = 60000
@@ -345,6 +356,19 @@ class LanOtaServer:
             self._fail_count = 0
             return (True, 200, "authorized_by_key")
 
+        # No OTA key set -> require explicit physical confirmation on display UI
+        import pylotos
+
+        has_display_ui = pylotos.has_module("display_ui")
+        cv_obj = getattr(self.shell, "cv", None) if self.shell is not None else None
+        has_panel = True if cv_obj is None else bool(getattr(cv_obj, "present", False))
+        if not has_display_ui or not has_panel:
+            return (
+                False,
+                403,
+                "No ota_key/admin_pass configured and no display UI available for confirmation; "
+                "set ota_key via USB TTY or NVS",
+            )
         if self.shell is None or not hasattr(self.shell, "request_confirmation"):
             return (False, 403, "No ota_key configured and no interactive shell available")
         if self._confirming:
@@ -375,10 +399,31 @@ class LanOtaServer:
         if mode not in ("push", "pull"):
             return (400, "mode must be 'push' or 'pull'")
         board_id, size, sha, version = body.get("board_id"), int(body.get("size", 0) or 0), _gs(body, "sha256").lower(), _gs(body, "version")
+        target_modules = body.get("target_modules")
+        force_module_change = bool(body.get("force_module_change", False))
 
         ok, code, msg = self.ota.validate_target(board_id=board_id, image_size=size)
         if not ok:
             return (code, msg)
+
+        if isinstance(target_modules, list) and hasattr(self.ota, "check_module_drift"):
+            drift_ok, diff = self.ota.check_module_drift(
+                target_modules, force_module_change=force_module_change
+            )
+            if not drift_ok:
+                return (
+                    409,
+                    {
+                        "error": "OTA target drops active firmware modules: {}".format(
+                            ", ".join(diff["missing_modules"])
+                        ),
+                        "code": "module_drift",
+                        "missing_modules": diff["missing_modules"],
+                        "added_modules": diff["added_modules"],
+                        "affected_apps": diff["affected_apps"],
+                    },
+                )
+
         if mode == "push" and not is_sha256_hex(sha):
             return (400, "sha256 must be a 64-char hex string")
 
@@ -454,18 +499,25 @@ class LanOtaServer:
         sha = (_gs(body, "sha256") or tok.get("sha256", "")).strip() or None
         sig = _gs(body, "sig") or _gs(body, "ota_sig")
         ver = _gs(body, "version") or tok.get("version", "")
+        force_module_change = bool(body.get("force_module_change", False))
         pull_mode = "asym_pull" if self.ota.is_asymmetric() else "pull"
         try:
             if url:
                 computed = self.ota.pull_url(url, sha256=sha, version=ver, cv=cv, image_size=int(body.get("size", tok.get("size", 0)) or 0), sig=sig)
                 res = {"ok": True, "mode": pull_mode, "updated": True, "sha256": computed, "rebooting": True}
             else:
-                out = self.ota.update_from_github(force=bool(body.get("force", True)), cv=cv)
+                out = self.ota.update_from_github(
+                    force=bool(body.get("force", True)),
+                    cv=cv,
+                    force_module_change=force_module_change,
+                )
                 res = {"ok": True, "mode": out.get("mode", pull_mode), "updated": out["updated"], "sha256": out.get("sha256", ""),
                        "rebooting": bool(out["updated"]), "release": out.get("release")}
             if res.get("rebooting"):
                 self._schedule_reboot()
             return (200, res)
+        except ModuleDriftError as exc:
+            return (409, exc.to_dict())
         except ValueError as exc:
             return (422, str(exc))
         except Exception as exc:
@@ -529,6 +581,8 @@ class LanOtaServer:
             return (403, "Remote keys disabled during on-device confirmation dialog")
 
         if cmd == "apps" and len(parts) >= 3 and parts[1].lower() == "git" and parts[2].lower() == "sync":
+            if git_sync is None:
+                return (200, {"ok": False, "cmd": cmdline, "output": "git_sync module not compiled", "action": None})
             try:
                 res = await git_sync.sync_async(force=len(parts) > 3 and parts[3].lower() in ("force", "1", "true"), shell=self.shell)
                 return (200, {"ok": True, "cmd": cmdline, "output": json.dumps(res), "action": None})
@@ -691,12 +745,18 @@ class LanOtaServer:
                 return (500, str(exc))
 
         if path == "/api/apps/git/config":
+            if git_sync is None:
+                await self._send_json(writer, 404, {"error": "git_sync module not compiled in firmware"})
+                return
             try:
                 return (200, git_sync.status() if git_sync.configure(body, save=True) is not None else {})
             except ValueError as exc:
                 return (400, str(exc))
 
         if path == "/api/apps/git/sync":
+            if git_sync is None:
+                await self._send_json(writer, 404, {"error": "git_sync module not compiled in firmware"})
+                return
             try:
                 return (200, await git_sync.sync_async(force=bool(body.get("force", False)), shell=self.shell))
             except ValueError as exc:
@@ -937,7 +997,7 @@ class LanOtaServer:
             if path == "/api/apps/list":
                 return self._handle_apps_list()
             if path == "/api/apps/git/status":
-                return (200, git_sync.status())
+                return (200, git_sync.status() if git_sync is not None else {"enabled": False, "compiled": False})
             if path == "/api/services/list":
                 from pylotos.services import services
 

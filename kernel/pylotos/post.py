@@ -8,9 +8,12 @@ import hal
 from pylotos._compat import mem_free, sleep_ms
 from pylotos.bus import i2c_port_ready
 from pylotos.config import cfg
-from pylotos.ui import theme
 from pylotos.wifi import wifi
 
+try:
+    from pylotos.ui import theme
+except ImportError:
+    theme = None
 # Known ESP32 I2C peripheral signatures for human-readable POST & Diagnostics output
 I2C_CHIP_NAMES = {}
 for _ent in (

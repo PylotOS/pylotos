@@ -28,6 +28,45 @@ if hasattr(hal, "wireless_reset_app_handles"):
         pass
 
 
+def build_profile():
+    """Return the firmware's compiled build profile name (e.g. `'default'`, `'minimal'`)."""
+    try:
+        binfo = hal.board_info() if hasattr(hal, "board_info") else {}
+        prof = binfo.get("build_profile")
+        if prof:
+            return str(prof)
+    except Exception:
+        pass
+    return "default"
+
+
+def modules():
+    """Return the list of compiled selectable module IDs (or `None` when unreported)."""
+    try:
+        binfo = hal.board_info() if hasattr(hal, "board_info") else {}
+        mods = binfo.get("modules")
+        if isinstance(mods, (list, tuple)):
+            out = []
+            for m in mods:
+                s = str(m)
+                if s:
+                    out.append(s)
+            return out
+    except Exception:
+        pass
+    return None
+
+
+def has_module(name):
+    """Return True if optional module `name` is compiled into this firmware build."""
+    if name in ("core_hal", "sys_ota", "core_os"):
+        return True
+    mods = modules()
+    if mods is None:
+        return True
+    return str(name) in mods
+
+
 def info():
     """Return a combined snapshot of hardware metadata and OTA partition state.
 

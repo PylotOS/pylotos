@@ -34,6 +34,7 @@
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "esp_random.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
@@ -80,6 +81,7 @@ typedef struct {
     char target_sig[PYLOT_SIG_HEX_LEN + 1];
 #endif
     char push_token[PYLOT_PUSH_TOKEN_MAX + 1];
+    char auth_key[65];
     char lkg_url[257];
     char lkg_sha[PYLOT_SHA256_HEX_LEN + 1];
     pylot_ota_wifi_cfg_t wifi;
@@ -134,9 +136,21 @@ static void load_recovery_cfg(recovery_cfg_t *rc) {
         nvs_close(h);
     }
 
-    /* Fallback: parse Web Flasher JSON config from `"pylotos":"cfg"` if Wi-Fi wasn't mirrored. */
+    /* Fallback: parse Web Flasher JSON config from `"pylotos":"cfg"` if Wi-Fi wasn't mirrored,
+     * and extract `ota_key`/`admin_pass` for authenticated `:8266` Rescue Push. */
     if (rc->wifi.wifi_ssid[0] == '\0') {
         (void)pylot_ota_wifi_cfg_load_cfg_json_nvs(&rc->wifi);
+    }
+    if (nvs_open(PYLOT_CFG_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t jlen = 0;
+        if (nvs_get_str(h, PYLOT_CFG_NVS_KEY, NULL, &jlen) == ESP_OK && jlen > 2 && jlen <= 4096) {
+            char *jbuf = (char *)malloc(jlen);
+            if (jbuf != NULL && nvs_get_str(h, PYLOT_CFG_NVS_KEY, jbuf, &jlen) == ESP_OK) {
+                (void)pylot_ota_extract_auth_key(jbuf, rc->auth_key, sizeof(rc->auth_key));
+            }
+            free(jbuf);
+        }
+        nvs_close(h);
     }
 }
 
@@ -416,12 +430,33 @@ typedef enum {
     PUSH_RES_WRITE_FAILED = 2, /**< Failed after `esp_ota_begin(ota_0)` -> trigger LKG. */
 } push_result_t;
 
+static void gen_random_hex_16(char out[33]) {
+    uint8_t rnd[16];
+    esp_fill_random(rnd, sizeof(rnd));
+    static const char hex_chars[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(rnd); ++i) {
+        out[i * 2] = hex_chars[(rnd[i] >> 4) & 0x0Fu];
+        out[i * 2 + 1] = hex_chars[rnd[i] & 0x0Fu];
+    }
+    out[32] = '\0';
+}
+
 static push_result_t run_push_receiver(const esp_partition_t *ota0, const recovery_cfg_t *rc,
-                                       esp_err_t *out_err) {
+                                       bool rescue_mode, esp_err_t *out_err) {
     *out_err = ESP_ERR_TIMEOUT;
-    char norm_sha[PYLOT_SHA256_HEX_LEN + 1];
-    if (rc->push_token[0] == '\0' || !pylot_ota_normalize_sha256_hex(rc->target_sha, norm_sha)) {
-        *out_err = ESP_ERR_INVALID_ARG;
+    char norm_sha[PYLOT_SHA256_HEX_LEN + 1] = { 0 };
+    char active_tok[PYLOT_PUSH_TOKEN_MAX + 1] = { 0 };
+    uint32_t expected_size = rc->target_size;
+    char active_nonce[33] = { 0 };
+
+    if (!rescue_mode) {
+        if (rc->push_token[0] == '\0' || !pylot_ota_normalize_sha256_hex(rc->target_sha, norm_sha)) {
+            *out_err = ESP_ERR_INVALID_ARG;
+            return PUSH_RES_IDLE_TIMEOUT;
+        }
+        strncpy(active_tok, rc->push_token, sizeof(active_tok) - 1u);
+    } else if (rc->auth_key[0] == '\0') {
+        *out_err = ESP_ERR_NOT_ALLOWED;
         return PUSH_RES_IDLE_TIMEOUT;
     }
 
@@ -445,8 +480,9 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
         return PUSH_RES_IDLE_TIMEOUT;
     }
 
-    ESP_LOGW(TAG, "Hybrid Push Recovery ready on TCP :%u (timeout %us)", (unsigned)rc->push_port,
-             (unsigned)PYLOT_OTA_PUSH_TIMEOUT_SEC);
+    ESP_LOGW(TAG, "%s ready on TCP :%u (timeout %us)",
+             rescue_mode ? "Authenticated Rescue Push" : "Hybrid Push Recovery",
+             (unsigned)rc->push_port, (unsigned)PYLOT_OTA_PUSH_TIMEOUT_SEC);
 
     int64_t deadline_us = esp_timer_get_time() + ((int64_t)PYLOT_OTA_PUSH_TIMEOUT_SEC * 1000000LL);
     uint8_t *io_buf = (uint8_t *)malloc(PUSH_HDR_BUF_SIZE + PUSH_CHUNK_SIZE);
@@ -506,13 +542,113 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
 
         if (strncmp(hbuf, "GET /api/ota/status", 19) == 0 ||
             strncmp(hbuf, "GET /api/ota/info", 17) == 0) {
-            char st_json[256];
-            snprintf(st_json, sizeof(st_json),
-                     "{\"service\":\"pylotos-ota\",\"ota_schema\":\"%s\","
-                     "\"stage\":\"recovery_ready\",\"mode\":\"asym_push\","
-                     "\"running_slot\":\"ota_1\",\"ota_0_size\":%u}",
-                     PYLOT_OTA_SCHEMA, (unsigned)ota0->size);
+            char st_json[320];
+            if (rescue_mode) {
+                snprintf(st_json, sizeof(st_json),
+                         "{\"service\":\"pylotos-ota\",\"recovery_mode\":true,"
+                         "\"auth_mode\":\"key\",\"ota_schema\":\"%s\","
+                         "\"stage\":\"recovery_rescue\",\"running_slot\":\"ota_1\","
+                         "\"ota\":{\"ota_schema\":\"%s\",\"ota_state\":\"recovery_rescue\","
+                         "\"slot_size\":%u,\"ota_0_size\":%u}}",
+                         PYLOT_OTA_SCHEMA, PYLOT_OTA_SCHEMA, (unsigned)ota0->size,
+                         (unsigned)ota0->size);
+            } else {
+                snprintf(st_json, sizeof(st_json),
+                         "{\"service\":\"pylotos-ota\",\"ota_schema\":\"%s\","
+                         "\"stage\":\"recovery_ready\",\"mode\":\"asym_push\","
+                         "\"running_slot\":\"ota_1\",\"ota_0_size\":%u}",
+                         PYLOT_OTA_SCHEMA, (unsigned)ota0->size);
+            }
             send_http_resp(cli, 200, "OK", st_json);
+            close(cli);
+            continue;
+        }
+
+        if (rescue_mode && strncmp(hbuf, "GET /api/ota/challenge", 22) == 0) {
+            gen_random_hex_16(active_nonce);
+            char cjson[128];
+            snprintf(cjson, sizeof(cjson), "{\"nonce\":\"%s\",\"auth_mode\":\"key\"}",
+                     active_nonce);
+            send_http_resp(cli, 200, "OK", cjson);
+            close(cli);
+            continue;
+        }
+
+        if (rescue_mode && strncmp(hbuf, "POST /api/ota/prepare", 21) == 0) {
+            char clen_prep[24];
+            size_t plen = 0;
+            if (find_header_ci(hbuf, "Content-Length", clen_prep, sizeof(clen_prep))) {
+                plen = (size_t)strtoul(clen_prep, NULL, 10);
+            }
+            if (plen == 0 || plen > 1536) {
+                send_http_resp(cli, 400, "Bad Request", "{\"error\":\"Invalid prepare body\"}");
+                close(cli);
+                continue;
+            }
+            char pbody[1537];
+            size_t have = hlen - (size_t)(body_start - hbuf);
+            if (have > plen) {
+                have = plen;
+            }
+            memcpy(pbody, body_start, have);
+            while (have < plen) {
+                int n = recv(cli, pbody + have, plen - have, 0);
+                if (n <= 0) {
+                    break;
+                }
+                have += (size_t)n;
+            }
+            pbody[have] = '\0';
+
+            char req_nonce[65] = { 0 };
+            char req_digest[65] = { 0 };
+            char req_sha[65] = { 0 };
+            uint32_t req_size = 0;
+            (void)pylot_ota_json_extract_str(pbody, "nonce", req_nonce, sizeof(req_nonce));
+            (void)pylot_ota_json_extract_str(pbody, "auth_digest", req_digest, sizeof(req_digest));
+            (void)pylot_ota_json_extract_str(pbody, "sha256", req_sha, sizeof(req_sha));
+            (void)pylot_ota_json_extract_u32(pbody, "size", &req_size);
+
+            char req_norm_sha[PYLOT_SHA256_HEX_LEN + 1];
+            if (!pylot_ota_normalize_sha256_hex(req_sha, req_norm_sha) || req_size == 0 ||
+                req_size > ota0->size) {
+                send_http_resp(cli, 422, "Unprocessable Entity",
+                               "{\"error\":\"Invalid target sha256 or size\"}");
+                close(cli);
+                continue;
+            }
+            char preimage[256];
+            if (active_nonce[0] == '\0' || !pylot_ota_const_time_eq(req_nonce, active_nonce) ||
+                !pylot_ota_build_auth_preimage(req_nonce, rc->auth_key, req_norm_sha, preimage,
+                                               sizeof(preimage))) {
+                active_nonce[0] = '\0';
+                send_http_resp(cli, 401, "Unauthorized", "{\"error\":\"Invalid or expired nonce\"}");
+                close(cli);
+                continue;
+            }
+            active_nonce[0] = '\0';
+
+            uint8_t exp_dig[32];
+            char exp_hex[PYLOT_SHA256_HEX_LEN + 1];
+            mbedtls_sha256((const unsigned char *)preimage, strlen(preimage), exp_dig, 0);
+            pylot_ota_digest_to_hex(exp_dig, exp_hex);
+            if (!pylot_ota_const_time_eq(req_digest, exp_hex)) {
+                send_http_resp(cli, 401, "Unauthorized", "{\"error\":\"Invalid OTA key signature\"}");
+                close(cli);
+                continue;
+            }
+
+            gen_random_hex_16(active_tok);
+            memcpy(norm_sha, req_norm_sha, sizeof(norm_sha));
+            expected_size = req_size;
+
+            char pjson[256];
+            snprintf(pjson, sizeof(pjson),
+                     "{\"authorized\":true,\"mode\":\"asym_push\",\"recovery_mode\":true,"
+                     "\"token\":\"%s\",\"slot\":\"ota_0\",\"push_port\":%u,"
+                     "\"reboot_wait_ms\":0,\"max_size\":%u}",
+                     active_tok, (unsigned)rc->push_port, (unsigned)ota0->size);
+            send_http_resp(cli, 200, "OK", pjson);
             close(cli);
             continue;
         }
@@ -525,8 +661,8 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
 
         char tok[PYLOT_PUSH_TOKEN_MAX + 2];
         char clen_str[24];
-        if (!find_header_ci(hbuf, "X-Pylot-Token", tok, sizeof(tok)) ||
-            !pylot_ota_const_time_eq(tok, rc->push_token)) {
+        if (active_tok[0] == '\0' || !find_header_ci(hbuf, "X-Pylot-Token", tok, sizeof(tok)) ||
+            !pylot_ota_const_time_eq(tok, active_tok)) {
             send_http_resp(cli, 401, "Unauthorized", "{\"error\":\"Invalid X-Pylot-Token\"}");
             close(cli);
             continue;
@@ -537,7 +673,7 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
             content_len = (size_t)strtoul(clen_str, NULL, 10);
         }
         if (content_len <= PYLOT_HDR_CHECK_LEN || content_len > ota0->size ||
-            (rc->target_size > 0 && content_len != (size_t)rc->target_size)) {
+            (expected_size > 0 && content_len != (size_t)expected_size)) {
             send_http_resp(cli, 413, "Payload Too Large",
                            "{\"error\":\"Invalid Content-Length for ota_0\"}");
             close(cli);
@@ -640,6 +776,20 @@ static void enter_fatal_sleep(int32_t err_code) {
     esp_deep_sleep(FATAL_SLEEP_US);
 }
 
+static void enter_fatal_or_rescue(const esp_partition_t *ota0, const recovery_cfg_t *rc,
+                                  int32_t err_code) {
+    if (ota0 != NULL && rc != NULL && rc->auth_key[0] != '\0') {
+        ESP_LOGW(TAG, "No usable LKG URL; opening key-authenticated :8266 Rescue Push window");
+        esp_err_t rerr = ESP_OK;
+        push_result_t rres = run_push_receiver(ota0, rc, true, &rerr);
+        if (rres == PUSH_RES_OK) {
+            nvs_save_state(PYLOT_OTA_VERIFYING, 0, ESP_OK);
+            esp_restart();
+        }
+    }
+    enter_fatal_sleep(err_code);
+}
+
 void app_main(void) {
     /* 1. Verify we are strictly running from `ota_1` and locate explicit `ota_0`. */
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -667,12 +817,15 @@ void app_main(void) {
              (unsigned)rc.retry_cnt);
 
     /* 4. Handle bootloader rollback or unexpected boot into Recovery. */
+    bool need_rescue_only = false;
     if (rc.state == PYLOT_OTA_VERIFYING) {
         ESP_LOGW(TAG, "New ota_0 rolled back before confirm_boot; switching to LKG fallback");
         if (rc.lkg_url[0] != '\0' && rc.lkg_sha[0] != '\0') {
             rc.state = PYLOT_OTA_FALLBACK_LKG;
             rc.retry_cnt = 0;
             nvs_save_state(rc.state, 0, ESP_ERR_OTA_ROLLBACK_FAILED);
+        } else if (rc.auth_key[0] != '\0') {
+            need_rescue_only = true;
         } else {
             enter_fatal_sleep(ESP_ERR_OTA_ROLLBACK_FAILED);
         }
@@ -681,17 +834,21 @@ void app_main(void) {
             rc.state = PYLOT_OTA_FALLBACK_LKG;
             rc.retry_cnt = 0;
             nvs_save_state(rc.state, 0, ESP_ERR_OTA_VALIDATE_FAILED);
+        } else if (rc.auth_key[0] != '\0') {
+            need_rescue_only = true;
         } else {
             enter_fatal_sleep(ESP_ERR_OTA_VALIDATE_FAILED);
         }
     } else if (rc.state == PYLOT_OTA_RECOVERY_FATAL) {
-        /* On deep-sleep wake, retry LKG if available. */
+        /* On deep-sleep wake, retry LKG if available, else authenticated Rescue Push. */
         if (rc.lkg_url[0] != '\0' && rc.lkg_sha[0] != '\0') {
             rc.state = PYLOT_OTA_FALLBACK_LKG;
             rc.retry_cnt = 0;
         } else if (rc.target_url[0] != '\0' && rc.target_sha[0] != '\0') {
             rc.state = PYLOT_OTA_PULL_PENDING;
             rc.retry_cnt = 0;
+        } else if (rc.auth_key[0] != '\0') {
+            need_rescue_only = true;
         } else {
             enter_fatal_sleep(ESP_ERR_NOT_FOUND);
         }
@@ -713,10 +870,14 @@ void app_main(void) {
         esp_restart();
     }
 
+    if (need_rescue_only) {
+        enter_fatal_or_rescue(ota0, &rc, ESP_ERR_OTA_ROLLBACK_FAILED);
+    }
+
     /* 6. Execute staged Hybrid Push or HTTPS Pull into `ota_0`. */
     if (rc.state == PYLOT_OTA_PUSH_PENDING) {
         esp_err_t perr = ESP_OK;
-        push_result_t pres = run_push_receiver(ota0, &rc, &perr);
+        push_result_t pres = run_push_receiver(ota0, &rc, false, &perr);
         if (pres == PUSH_RES_OK) {
             nvs_save_state(PYLOT_OTA_VERIFYING, 0, ESP_OK);
             esp_restart();
@@ -730,7 +891,7 @@ void app_main(void) {
                 nvs_save_state(PYLOT_OTA_FALLBACK_LKG, 0, perr);
                 esp_restart();
             }
-            enter_fatal_sleep(perr);
+            enter_fatal_or_rescue(ota0, &rc, perr);
         }
     }
 
@@ -753,7 +914,7 @@ void app_main(void) {
             nvs_save_state(PYLOT_OTA_FALLBACK_LKG, 0, oerr);
             esp_restart();
         }
-        enter_fatal_sleep(oerr);
+        enter_fatal_or_rescue(ota0, &rc, oerr);
     }
     nvs_save_state(rc.state, next_retry, oerr);
     esp_restart();

@@ -26,8 +26,15 @@ import html
 import json
 import re
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from modules_registry import export_web_catalog  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BOARDS_DIR = REPO_ROOT / "boards"
@@ -222,6 +229,14 @@ def discover_firmware_bundles(
     sorted_ids = sorted((b.board_id for b in boards), key=len, reverse=True)
     discovered: dict[str, FirmwareAsset] = {}
 
+    def _is_variant_suffix(rest: str) -> bool:
+        return bool(
+            re.match(
+                r"^(minimal|vision_camera|headless_iot|industrial|full|(?:default|minimal|vision_camera|headless_iot|industrial|full)-[0-9a-f]{6})-",
+                rest,
+            )
+        )
+
     for bin_path in sorted(firmware_dir.rglob("*-full.bin")):
         fname = bin_path.name
         matched_id: str | None = None
@@ -229,11 +244,19 @@ def discover_firmware_bundles(
             if fname.startswith(f"pylotos-{board_id}-"):
                 matched_id = board_id
                 break
-        if matched_id is None or matched_id in discovered:
+        if matched_id is None:
             continue
 
-        version = fname.removeprefix(f"pylotos-{matched_id}-").removesuffix("-full.bin")
-        if release_version == "dev" and version:
+        rest = fname.removeprefix(f"pylotos-{matched_id}-").removesuffix("-full.bin")
+        is_var = _is_variant_suffix(rest)
+        if matched_id in discovered and is_var:
+            continue
+        if matched_id in discovered and not is_var:
+            # Prefer canonical default over previously matched variant
+            pass
+
+        version = rest
+        if release_version == "dev" and version and not is_var:
             release_version = version
 
         discovered[matched_id] = FirmwareAsset(
@@ -259,6 +282,14 @@ def discover_ota_bundles(
     sorted_ids = sorted((b.board_id for b in boards), key=len, reverse=True)
     discovered: dict[str, FirmwareAsset] = {}
 
+    def _is_variant_suffix(rest: str) -> bool:
+        return bool(
+            re.match(
+                r"^(minimal|vision_camera|headless_iot|industrial|full|(?:default|minimal|vision_camera|headless_iot|industrial|full)-[0-9a-f]{6})-",
+                rest,
+            )
+        )
+
     for bin_path in sorted(firmware_dir.rglob("*-ota.bin")):
         fname = bin_path.name
         matched_id: str | None = None
@@ -266,13 +297,16 @@ def discover_ota_bundles(
             if fname.startswith(f"pylotos-{board_id}-"):
                 matched_id = board_id
                 break
-        if matched_id is None or matched_id in discovered:
+        if matched_id is None:
             continue
 
-        version = fname.removeprefix(f"pylotos-{matched_id}-").removesuffix("-ota.bin")
+        rest = fname.removeprefix(f"pylotos-{matched_id}-").removesuffix("-ota.bin")
+        if matched_id in discovered and _is_variant_suffix(rest):
+            continue
+
         discovered[matched_id] = FirmwareAsset(
             board_id=matched_id,
-            version=version or "dev",
+            version=rest or "dev",
             filename=fname,
             source_path=bin_path,
             size_bytes=bin_path.stat().st_size,
@@ -814,10 +848,15 @@ def write_web_flasher(
     for extra in extra_files:
         shutil.copy2(extra, firmware_out / extra.name)
 
-    for js_name in ("nvs_gen.js", "fb_stream.js", "ota_lan.js", "fleet_bulk.js"):
+    for js_name in ("nvs_gen.js", "fb_stream.js", "ota_lan.js", "fleet_bulk.js", "module_builder.js"):
         js_src = WEBSITE_DIR / js_name
         if js_src.is_file():
             shutil.copy2(js_src, flash_dir / js_name)
+
+    (flash_dir / "modules_catalog.json").write_text(
+        json.dumps(export_web_catalog(), indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     ota_map = ota_assets or {}
     manifest_count = 0
@@ -976,6 +1015,7 @@ def write_web_flasher(
         '\n  <script src="./fb_stream.js"></script>'
         '\n  <script src="./ota_lan.js"></script>'
         '\n  <script src="./fleet_bulk.js"></script>'
+        '\n  <script src="./module_builder.js"></script>'
         '\n  <script type="module" '
         'src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>'
     )
@@ -1192,6 +1232,49 @@ def write_web_flasher(
               </button>
             </div>
             <div class="prov-status" id="prov-status" aria-live="polite"></div>
+          </div>
+        </details>
+
+        <details class="prov-panel" id="mod-builder-panel">
+          <summary class="prov-summary">
+            <span>&#129513; Custom Firmware &amp; Module Configurator</span>
+            <span class="prov-pill" id="mod-builder-badge">default</span>
+          </summary>
+          <div class="prov-body">
+            <p class="prov-note">
+              Choose which C/Python modules to compile into <code>ota_0</code> (e.g. enable <code>camera</code> and strip unused radios to save flash).
+            </p>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+              <label class="prov-field" style="flex:1;min-width:170px;">
+                <span>Preset Profile</span>
+                <select id="mod-preset-select">
+                  <option value="default" selected>default (Standard)</option>
+                  <option value="minimal">minimal (Core + mDNS)</option>
+                  <option value="vision_camera">vision_camera (Camera + UI + Web + SD)</option>
+                  <option value="headless_iot">headless_iot (MQTT + Modbus + SSH)</option>
+                  <option value="industrial">industrial (CAN + RS485 + W5500)</option>
+                  <option value="full">full (All Compatible)</option>
+                </select>
+              </label>
+              <div style="flex:1;min-width:160px;">
+                <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--pylot-muted);margin-bottom:4px;">
+                  <span>Est. <code>ota_0</code> Size</span>
+                  <strong id="mod-budget-lbl" style="color:var(--pylot-white);">--</strong>
+                </div>
+                <div class="ota-progress-wrap" style="height:8px;">
+                  <div class="ota-progress-bar" id="mod-budget-fill" style="width:45%;"></div>
+                </div>
+              </div>
+            </div>
+            <div id="mod-builder-warn" class="ota-custom-info warn" style="display:none;margin-bottom:8px;"></div>
+            <div id="mod-builder-grid" class="mod-builder-grid"></div>
+            <pre class="cli-box" id="mod-cli-preview" style="margin-top:8px;">python3 tools/build.py --board m5stack_cardputer_adv</pre>
+            <div class="prov-actions" style="margin-top:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary btn-sm" id="mod-copy-cli">Copy build.py CLI</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="mod-download-cfg">Download JSON</button>
+              <button type="button" class="btn btn-gold btn-sm" id="mod-copy-gh">Copy Cloud Build CLI</button>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/PylotOS/pylotos/actions/workflows/custom-firmware.yml" target="_blank" rel="noopener noreferrer">Open Actions &rarr;</a>
+            </div>
           </div>
         </details>
 
@@ -1926,6 +2009,9 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       url.searchParams.set('board', entry.board_id);
       window.history.replaceState(null, '', url.toString());
     }}
+    if (window.PylotModuleBuilder && window.PylotModuleBuilder._controller) {{
+      window.PylotModuleBuilder._controller.setBoard(entry);
+    }}
   }}
 
   cards.forEach((card) => {{
@@ -1962,6 +2048,10 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
 
   if (boardSearchInput) {{
     boardSearchInput.addEventListener('input', applyBoardFilters);
+  }}
+
+  if (window.PylotModuleBuilder && typeof window.PylotModuleBuilder.init === 'function') {{
+    window.PylotModuleBuilder.init(activeEntry);
   }}
 
   // --- Built-In WebSerial USB TTY Console & Live LCD Mirror (USB + WLAN) ---
@@ -2777,22 +2867,32 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
           return;
         }}
         const sha = await window.PylotOTA.sha256Hex(buf);
-        const inferredBoard = window.PylotOTA.inferBoardFromFilename(
-          file.name,
-          catalog.map((b) => b.board_id)
-        );
+        const fwMeta = window.PylotOTA.parseFirmwareMetadata
+          ? window.PylotOTA.parseFirmwareMetadata(buf)
+          : null;
+        const inferredBoard =
+          (fwMeta && fwMeta.board_id) ||
+          window.PylotOTA.inferBoardFromFilename(
+            file.name,
+            catalog.map((b) => b.board_id)
+          );
         customOtaFile = {{
           name: file.name,
           bytes: buf,
           sha256: sha,
           board_id: inferredBoard,
-          version: file.name.replace(/\\.bin$/i, ''),
+          version: (fwMeta && fwMeta.version) || file.name.replace(/\\.bin$/i, ''),
+          meta: fwMeta,
         }};
+        const modSummary = fwMeta && Array.isArray(fwMeta.modules)
+          ? ', profile: ' + (fwMeta.profile || 'custom') + ' (' + fwMeta.modules.length + ' mods)'
+          : '';
         otaCustomInfo.textContent =
           'Valid *-ota.bin (' +
           (buf.length / 1024).toFixed(0) +
           ' KiB' +
           (inferredBoard ? ', board: ' + inferredBoard : '') +
+          modSummary +
           ', sha256: ' +
           sha.slice(0, 12) +
           '...)';
@@ -2938,6 +3038,9 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
             ? ' <span class="ota-pill key">IN SYNC</span>'
             : ' <span class="ota-pill ask">DRIFT: ' + escHtml((dev._drift.groups || []).join(', ')) + '</span>')
         : '';
+      const rescueBadge = dev._recovery_mode
+        ? ' <span class="ota-pill ask">RECOVERY RESCUE</span>'
+        : '';
       const adminUrl = window.PylotBulk ? window.PylotBulk.adminPanelUrl(dev) : '';
       const adminLink = adminUrl
         ? '<a class="btn btn-secondary btn-sm ota-admin-link" data-url="' + escHtml(adminUrl) + '" target="_blank" rel="noopener noreferrer">Admin</a>'
@@ -2947,7 +3050,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         '<tr data-dev="' + key + '">' +
         '<td><input type="checkbox" class="ota-row-chk" data-dev="' + key + '"' +
         (dev._selected ? ' checked' : '') + (dev._busy ? ' disabled' : '') + '></td>' +
-        '<td><div class="ota-dev-name">' + escHtml(dev.hostname || dev.device_id) + driftBadge + '</div>' +
+        '<td><div class="ota-dev-name">' + escHtml(dev.hostname || dev.device_id) + rescueBadge + driftBadge + '</div>' +
         '<div class="ota-dev-sub"><code>' + host + '</code> &middot; ' + escHtml(dev.mac || '') + '</div></td>' +
         '<td><div>' + escHtml(dev.board_name || dev.board_id) + '</div>' +
         '<div class="ota-dev-sub"><code>' + escHtml(dev.board_id) + '</code> &middot; ' + escHtml((dev.chip || '').toUpperCase()) + appBadge + '</div></td>' +
@@ -3077,13 +3180,14 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         }});
       }} else {{
         const fw = src === 'custom'
-          ? {{ bytes: customOtaFile.bytes, sha256: customOtaFile.sha256, version: customOtaFile.version }}
+          ? {{ bytes: customOtaFile.bytes, sha256: customOtaFile.sha256, version: customOtaFile.version, meta: customOtaFile.meta || null }}
           : await loadStagedOtaBytes(tgt.cat);
         res = await window.PylotOTA.uploadOtaToDevice(dev, {{
           bytes: fw.bytes,
           sha256: fw.sha256,
           version: fw.version,
           boardId: dev.board_id,
+          meta: fw.meta || null,
           otaKey,
           onState,
           onProgress,

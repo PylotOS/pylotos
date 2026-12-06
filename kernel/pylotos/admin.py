@@ -16,11 +16,19 @@ import sys_ota
 from pylotos import app_store
 from pylotos._compat import binascii, mem_free, parse_bool
 from pylotos.config import DEFAULTS, SECRET_KEYS, cfg
-from pylotos.git_sync import git_sync
-from pylotos.mdns import mdns
 from pylotos.ota import constant_time_eq, ota_mgr
 from pylotos.post import resolve_i2c_chip_name
 from pylotos.wifi import wifi
+
+try:
+    from pylotos.git_sync import git_sync
+except ImportError:
+    git_sync = None
+
+try:
+    from pylotos.mdns import mdns
+except ImportError:
+    mdns = None
 
 _NET_KEYS = tuple(
     "wifi_ssid wifi_pass wifi2_ssid wifi2_pass wifi_auto ip_mode ip_addr ip_mask"
@@ -437,13 +445,20 @@ class AdminController:
         if act == "wifi_reconnect":
             return {"ok": bool(wifi.start_auto_connect()), "wifi": wifi.status()}
         if act == "ntp_sync":
-            from pylotos import rtc
+            ok = wifi.sync_ntp(force=True)
+            try:
+                from pylotos import rtc
 
-            ok, st = wifi.sync_ntp(force=True), rtc.status()
+                st = rtc.status()
+            except ImportError:
+                st = {"local": "UTC", "utc": "UTC", "tz": "UTC0", "hw_rtc": {"present": False}}
             return {"ok": bool(ok), "ntp_server": cfg.get("ntp_server", "pool.ntp.org"), "clock": st,
                     "message": ("Synced: " + st["local"]) if ok else "NTP sync failed"}
         if act == "imu_read":
-            from pylotos import sensors
+            try:
+                from pylotos import sensors
+            except ImportError:
+                return {"ok": False, "error": "sensors module not compiled in firmware"}
 
             dev = sensors.imu(0)
             if dev is None:
@@ -519,9 +534,14 @@ class AdminController:
             sys_ota.rollback()
             return {"ok": True, "action": "reboot", "rebooting": True, "message": "Rolling back OTA slot"}
         if act == "git_sync":
+            if git_sync is None:
+                return {"ok": False, "error": "git_sync module not compiled in firmware"}
             return {"ok": True, "git_sync": git_sync.sync_now(force=bool(params.get("force", True)), shell=self.shell)}
         if act in ("sd_mount", "sd_umount"):
-            from pylotos import storage
+            try:
+                from pylotos import storage
+            except ImportError:
+                return {"ok": False, "error": "sdcard module not compiled in firmware"}
 
             try:
                 if act == "sd_mount":
@@ -536,6 +556,7 @@ class AdminController:
                 return {"ok": True, "sd": st, "message": msg}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
+
         if act == "export_config":
             return {"ok": True, "config": cfg.public_dict()}
         if act == "import_config":

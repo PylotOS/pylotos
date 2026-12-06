@@ -77,6 +77,36 @@ void hal_dict_put_cstr(mp_obj_t d, const char *key, mp_obj_t val) {
     mp_obj_dict_store(d, hal_str(key), val);
 }
 
+#if defined(__has_include) && __has_include("pylotos_fw_meta.h")
+#include "pylotos_fw_meta.h"
+#endif
+
+#ifndef PYLOTOS_BUILD_PROFILE
+#define PYLOTOS_BUILD_PROFILE "default"
+#endif
+#ifndef PYLOTOS_BOARD_ID_STR
+#define PYLOTOS_BOARD_ID_STR "unknown"
+#endif
+#ifndef PYLOTOS_CHIP_STR
+#define PYLOTOS_CHIP_STR "unknown"
+#endif
+#ifndef PYLOTOS_MODULES_CSV
+#define PYLOTOS_MODULES_CSV ""
+#endif
+#ifndef PYLOTOS_FW_META_JSON
+#define PYLOTOS_FW_META_JSON \
+    "{\"board_id\":\"" PYLOTOS_BOARD_ID_STR "\",\"chip\":\"" PYLOTOS_CHIP_STR \
+    "\",\"version\":\"" PYLOTOS_VERSION "\",\"profile\":\"" PYLOTOS_BUILD_PROFILE "\",\"modules\":[]}"
+#endif
+
+#ifndef PYLOTOS_MOD_MDNS
+#define PYLOTOS_MOD_MDNS 1
+#endif
+
+/* Embedded self-describing metadata scanned by OTA tools and Web Flasher. */
+static const char s_pylotos_fw_meta[] __attribute__((used)) =
+    "@@PYLOT_FW_META_V1:" PYLOTOS_FW_META_JSON "\n";
+
 extern const mp_obj_module_t hal_submod_net;
 extern const mp_obj_module_t hal_submod_ble;
 extern const mp_obj_module_t hal_submod_espnow;
@@ -134,7 +164,29 @@ static const cap_entry_t s_cap_table[] = {
     { HAL_CAP_IEEE802154, "ieee802154" },
     { HAL_CAP_USB_OTG,    "usb_otg"    },
     { HAL_CAP_CAN,        "can"        },
+    { HAL_CAP_CAMERA,     "camera"     },
 };
+
+static mp_obj_t hal_modules_to_py_list(void) {
+    mp_obj_t list = mp_obj_new_list(0, NULL);
+    const char *p = PYLOTOS_MODULES_CSV;
+    while (*p != '\0') {
+        while (*p == ',') {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *start = p;
+        while (*p != '\0' && *p != ',') {
+            ++p;
+        }
+        if (p > start) {
+            mp_obj_list_append(list, mp_obj_new_str(start, (size_t)(p - start)));
+        }
+    }
+    return list;
+}
 
 static mp_obj_t caps_to_py_list(uint32_t caps) {
     mp_obj_t list = mp_obj_new_list(0, NULL);
@@ -153,10 +205,12 @@ static void hal_fill_board_fields(mp_obj_t d, const hal_board_desc_t *desc) {
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_hw_revision), hal_str(desc->hw_revision));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_kernel_version), hal_str(PYLOTOS_VERSION));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_caps), caps_to_py_list(desc->capabilities));
+    mp_obj_dict_store(d, hal_str("build_profile"), hal_str(PYLOTOS_BUILD_PROFILE));
+    mp_obj_dict_store(d, hal_str("modules"), hal_modules_to_py_list());
 }
 
 static mp_obj_t hal_py_board_info(void) {
-    mp_obj_t d = mp_obj_new_dict(6);
+    mp_obj_t d = mp_obj_new_dict(8);
     hal_fill_board_fields(d, hal_board_get_desc());
     return d;
 }
@@ -346,7 +400,7 @@ static mp_obj_t hal_py_describe(void) {
         rollback_pending = (ota_state == ESP_OTA_IMG_PENDING_VERIFY);
     }
 
-    mp_obj_t root = mp_obj_new_dict(14);
+    mp_obj_t root = mp_obj_new_dict(16);
     hal_fill_board_fields(root, desc);
     mp_obj_dict_store(root, MP_OBJ_NEW_QSTR(MP_QSTR_api_version), MP_OBJ_NEW_SMALL_INT(4));
 
@@ -1067,7 +1121,7 @@ static mp_obj_t hal_py_mdns_start(size_t n_args, const mp_obj_t *args) {
     /* args: (hostname[, instance_name[, services]]) -> bool
      * services: iterable of (service_type, proto, port[, ((k, v), ...)])
      */
-#if defined(PYLOTOS_HAS_MDNS)
+#if defined(PYLOTOS_HAS_MDNS) && PYLOTOS_MOD_MDNS
     const char *hostname = mp_obj_str_get_str(args[0]);
     const char *instance = (n_args >= 2 && args[1] != mp_const_none)
         ? mp_obj_str_get_str(args[1])
@@ -1136,7 +1190,7 @@ static mp_obj_t hal_py_mdns_start(size_t n_args, const mp_obj_t *args) {
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_mdns_start_obj, 1, 3, hal_py_mdns_start);
 
 static mp_obj_t hal_py_mdns_stop(void) {
-#if defined(PYLOTOS_HAS_MDNS)
+#if defined(PYLOTOS_HAS_MDNS) && PYLOTOS_MOD_MDNS
     (void)mdns_service_remove_all();
     return mp_const_true;
 #else

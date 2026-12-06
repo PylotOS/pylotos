@@ -13,6 +13,7 @@ else()
 endif()
 
 target_include_directories(usermod_pylotos_hal INTERFACE
+    ${CMAKE_BINARY_DIR}
     ${CMAKE_CURRENT_LIST_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/../../drivers/include
     $ENV{IDF_PATH}/components/esp_pm/include
@@ -41,14 +42,16 @@ if(ESP_PLATFORM)
         $<LINK_ONLY:idf::esp_pm>
         $<LINK_ONLY:idf::espcoredump>
         $<LINK_ONLY:idf::esp_coex>
-        $<LINK_ONLY:idf::esp_driver_rmt>
         $<LINK_ONLY:idf::esp_driver_uart>
     )
-    if(PYLOTOS_HAS_SPI_LCD)
+    if(PYLOTOS_HAS_SPI_LCD AND (NOT DEFINED PYLOTOS_MOD_DISPLAY_UI OR PYLOTOS_MOD_DISPLAY_UI))
         target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_lcd>)
     endif()
     if(PYLOTOS_HAS_I2S_AUDIO)
         target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_driver_i2s>)
+    endif()
+    if(NOT DEFINED PYLOTOS_MOD_IR OR PYLOTOS_MOD_IR)
+        target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_driver_rmt>)
     endif()
     if(PYLOTOS_ENABLE_CAN)
         target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_driver_twai>)

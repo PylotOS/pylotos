@@ -5,6 +5,12 @@
 
 #include "hal_sdcard.h"
 
+#ifndef PYLOTOS_MOD_SDCARD
+#define PYLOTOS_MOD_SDCARD 1
+#endif
+
+#if PYLOTOS_MOD_SDCARD
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -181,3 +187,34 @@ esp_err_t hal_sdcard_writeblocks(uint32_t block_num, const uint8_t *buf, size_t 
     hal_spi_bus_unlock(s_host_id);
     return err;
 }
+
+#else /* PYLOTOS_MOD_SDCARD == 0 */
+
+esp_err_t hal_sdcard_init(int freq_khz) {
+    (void)freq_khz;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+void hal_sdcard_deinit(void) {}
+
+void hal_sdcard_get_info(hal_sdcard_info_t *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+    }
+}
+
+esp_err_t hal_sdcard_readblocks(uint32_t block_num, uint8_t *buf, size_t buf_len) {
+    (void)block_num;
+    (void)buf;
+    (void)buf_len;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t hal_sdcard_writeblocks(uint32_t block_num, const uint8_t *buf, size_t buf_len) {
+    (void)block_num;
+    (void)buf;
+    (void)buf_len;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+#endif /* PYLOTOS_MOD_SDCARD */

@@ -25,6 +25,24 @@ import subprocess
 import sys
 from pathlib import Path
 
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from module_tui import run_interactive_tui  # noqa: E402
+from modules_registry import (  # noqa: E402
+    BUILD_PROFILES,
+    extract_firmware_meta,
+    format_modules_table,
+    load_build_config,
+    render_cmake_fragment,
+    render_frozen_manifest,
+    render_fw_meta_header,
+    resolve_modules,
+    save_build_config,
+    write_if_changed,
+)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MPY_DIR = REPO_ROOT / "micropython"
 ESP32_PORT_DIR = MPY_DIR / "ports" / "esp32"
@@ -231,37 +249,12 @@ def build_board(
     enable_w5500: bool = False,
     enable_rmii: bool = False,
     enable_wireguard: bool = False,
+    profile: str = "default",
+    modules: str | list[str] | None = None,
 ) -> Path:
     """Compile and package `asym-v1` OTA + merged FULL firmware binaries for a single board."""
     meta = load_board_meta(board)
     chip = meta["chip"]
-    flash_mb = int(meta.get("flash_mb", 4) or 4)
-    psram_mb = int(meta.get("psram_mb", 0) or 0)
-    if enable_lvgl and psram_mb < 4:
-        raise ValueError(
-            f"--enable-lvgl requires >= 4 MiB PSRAM; board {board!r} has "
-            f"{psram_mb} MiB PSRAM (use dirty-band Canvas instead)"
-        )
-    if usb_mode in ("cdc_msc_hid", "host", "ncm") and chip != "esp32s3":
-        raise ValueError(f"--usb-mode {usb_mode!r} requires ESP32-S3 USB OTG; board {board!r} is {chip!r}")
-    if enable_rmii and chip != "esp32":
-        raise ValueError(
-            f"--enable-rmii requires classic ESP32 native EMAC; board {board!r} is {chip!r} "
-            "(use --enable-w5500 for SPI Ethernet on S3/C3/C6)"
-        )
-    if wireless_profile in ("802154", "thread", "zigbee") and chip != "esp32c6":
-        raise ValueError(
-            f"--wireless-profile {wireless_profile!r} requires ESP32-C6 IEEE 802.15.4 radio; "
-            f"board {board!r} is {chip!r}"
-        )
-    if enable_ulp and chip not in ("esp32s3", "esp32c6"):
-        raise ValueError(f"--enable-ulp requires ESP32-S3 (ULP-RISC-V) or ESP32-C6 (LP-Core); got {chip!r}")
-    if enable_edge_ai and (chip != "esp32s3" or flash_mb < 8):
-        raise ValueError(
-            f"--enable-edge-ai requires ESP32-S3 with >= 8 MiB Flash; board {board!r} is {chip}/{flash_mb} MiB"
-        )
-    board_dir = BOARDS_DIR / board
-    build_dir = REPO_ROOT / "build" / board
     part_csv = REPO_ROOT / meta["partition_table"]
     parts = parse_partition_table(part_csv)
     ota0_off = int(parts["ota_0"]["offset"])
@@ -270,10 +263,55 @@ def build_board(
     ota1_size = int(parts["ota_1"]["size"])
     flash_offset = int(meta["flash_offset"], 0)
 
+    resolved = resolve_modules(
+        meta,
+        profile=profile,
+        module_specs=modules,
+        legacy_flags={
+            "enable_lvgl": enable_lvgl,
+            "usb_mode": usb_mode,
+            "wireless_profile": wireless_profile,
+            "enable_ulp": enable_ulp,
+            "enable_modem": enable_modem,
+            "enable_can": enable_can,
+            "enable_rs485": enable_rs485,
+            "enable_edge_ai": enable_edge_ai,
+            "enable_w5500": enable_w5500,
+            "enable_rmii": enable_rmii,
+            "enable_wireguard": enable_wireguard,
+        },
+        ota0_size=ota0_size,
+        app_headroom_bytes=APP_HEADROOM_BYTES,
+    )
+
+    board_dir = BOARDS_DIR / board
+    is_canonical_default = resolved.variant_slug == "default"
+    build_dir = (
+        REPO_ROOT / "build" / board
+        if is_canonical_default
+        else REPO_ROOT / "build" / f"{board}__{resolved.variant_slug}"
+    )
+
     if clean and build_dir.exists():
         shutil.rmtree(build_dir)
 
     ensure_mpy_cross(jobs)
+
+    # Generate incremental-build-safe module CMake fragment, fw meta header, and frozen manifest
+    modules_cmake_path = build_dir / "pylotos_modules.cmake"
+    fw_meta_hdr_path = build_dir / "pylotos_fw_meta.h"
+    manifest_gen_path = build_dir / "manifest.generated.py"
+    write_if_changed(modules_cmake_path, render_cmake_fragment(resolved, meta, version))
+    write_if_changed(fw_meta_hdr_path, render_fw_meta_header(resolved, version))
+    write_if_changed(manifest_gen_path, render_frozen_manifest(resolved, REPO_ROOT))
+
+    print(
+        f"[pylotos-build] Board={board} Profile={resolved.profile} "
+        f"Variant={resolved.variant_slug} Modules={len(resolved.enabled_modules)} "
+        f"Est={resolved.estimated_ota_bytes:,}/{resolved.ota0_limit:,} B"
+    )
+    for warn_msg in resolved.warnings:
+        print(f"[pylotos-build] WARNING: {warn_msg}")
 
     # Locate or build the SoC-specific Recovery binary for `ota_1`
     rec_path = recovery_bin or (DIST_DIR / "recovery" / f"recovery-{chip}.bin")
@@ -288,7 +326,6 @@ def build_board(
             f"({min(RECOVERY_MAX_BYTES, ota1_size):,} B)"
         )
 
-    manifest_path = KERNEL_MANIFEST_4MB if flash_mb <= 4 else KERNEL_MANIFEST
     idf_cmd = [
         "idf.py",
         "-C",
@@ -298,35 +335,40 @@ def build_board(
         f"-DMICROPY_BOARD={board}",
         f"-DMICROPY_BOARD_DIR={board_dir}",
         f"-DUSER_C_MODULES={CMODULES_CMAKE}",
-        f"-DMICROPY_FROZEN_MANIFEST={manifest_path}",
+        f"-DMICROPY_FROZEN_MANIFEST={manifest_gen_path}",
+        f"-DPYLOTOS_MODULES_CMAKE={modules_cmake_path}",
         f"-DPYLOTOS_VERSION={version}",
     ]
     if security_profile:
         idf_cmd.append(f"-DPYLOTOS_SECURITY_PROFILE={security_profile}")
     if debug_sanitizers:
         idf_cmd.append("-DPYLOTOS_DEBUG_SANITIZERS=ON")
-    if enable_lvgl:
+    if resolved.has("lvgl") or enable_lvgl:
         idf_cmd.append("-DPYLOTOS_ENABLE_LVGL=ON")
     if usb_mode and usb_mode != "jtag":
         idf_cmd.append(f"-DPYLOTOS_USB_MODE={usb_mode}")
     if wireless_profile:
         idf_cmd.append(f"-DPYLOTOS_WIRELESS_PROFILE={wireless_profile}")
-    if enable_ulp:
+    elif resolved.has("ieee802154"):
+        idf_cmd.append("-DPYLOTOS_WIRELESS_PROFILE=802154")
+    if resolved.has("ulp") or enable_ulp:
         idf_cmd.append("-DPYLOTOS_ENABLE_ULP=ON")
-    if enable_modem:
+    if resolved.has("modem_ppp") or enable_modem:
         idf_cmd.append("-DPYLOTOS_ENABLE_MODEM=ON")
-    if enable_can:
+    if resolved.has("can") or enable_can:
         idf_cmd.append("-DPYLOTOS_ENABLE_CAN=ON")
-    if enable_rs485:
+    if resolved.has("rs485") or enable_rs485:
         idf_cmd.append("-DPYLOTOS_ENABLE_RS485=ON")
-    if enable_edge_ai:
+    if resolved.has("edge_ai") or enable_edge_ai:
         idf_cmd.append("-DPYLOTOS_ENABLE_EDGE_AI=ON")
-    if enable_w5500:
+    if resolved.has("eth_w5500") or enable_w5500:
         idf_cmd.append("-DPYLOTOS_ENABLE_W5500=ON")
-    if enable_rmii:
+    if resolved.has("eth_rmii") or enable_rmii:
         idf_cmd.append("-DPYLOTOS_ENABLE_RMII=ON")
-    if enable_wireguard:
+    if resolved.has("wireguard") or enable_wireguard:
         idf_cmd.append("-DPYLOTOS_ENABLE_WIREGUARD=ON")
+    if resolved.has("camera"):
+        idf_cmd.append("-DPYLOTOS_ENABLE_CAMERA=ON")
     idf_cmd.append("build")
     run(idf_cmd)
 
@@ -337,17 +379,31 @@ def build_board(
     if not ota_src.is_file():
         raise FileNotFoundError(f"Expected OTA app image missing: {ota_src}")
 
-    ota_size = ota_src.stat().st_size
+    ota_bytes = ota_src.read_bytes()
+    ota_size = len(ota_bytes)
     app_limit = ota0_size - APP_HEADROOM_BYTES
     if ota_size > app_limit:
         raise RuntimeError(
             f"{board} ota.bin ({ota_size:,} B) exceeds ota_0 CI limit "
             f"({app_limit:,} B; slot={ota0_size:,} B)"
         )
-    verify_esp_app_header(ota_src.read_bytes()[:36], f"{board}-ota.bin")
+    verify_esp_app_header(ota_bytes[:36], f"{board}-ota.bin")
+    embedded_meta = extract_firmware_meta(ota_bytes)
+    if embedded_meta is None:
+        print("[pylotos-build] WARNING: @@PYLOT_FW_META_V1 marker not found in compiled binary")
+    elif embedded_meta.get("board_id") != board:
+        raise RuntimeError(
+            f"Embedded firmware metadata board_id mismatch: {embedded_meta.get('board_id')!r} != {board!r}"
+        )
 
-    ota_name = f"pylotos-{board}-{version}-ota.bin"
-    full_name = f"pylotos-{board}-{version}-full.bin"
+    if is_canonical_default:
+        ota_name = f"pylotos-{board}-{version}-ota.bin"
+        full_name = f"pylotos-{board}-{version}-full.bin"
+        artifact_path = out_dir / "artifact.json"
+    else:
+        ota_name = f"pylotos-{board}-{resolved.variant_slug}-{version}-ota.bin"
+        full_name = f"pylotos-{board}-{resolved.variant_slug}-{version}-full.bin"
+        artifact_path = out_dir / f"artifact-{resolved.variant_slug}.json"
     ota_dst = out_dir / ota_name
     full_dst = out_dir / full_name
     shutil.copy2(ota_src, ota_dst)
@@ -380,6 +436,9 @@ def build_board(
         "chip": chip,
         "version": version,
         "ota_schema": "asym-v1",
+        "build_profile": resolved.profile,
+        "variant": resolved.variant_slug,
+        "modules": list(resolved.enabled_modules),
         "min_kernel_version": meta.get("min_kernel_version", "0.1.0"),
         "min_ota0_size": ota0_size,
         "ota_0_offset": f"0x{ota0_off:X}",
@@ -393,10 +452,8 @@ def build_board(
         "recovery_bin": rec_path.name,
         "recovery_sha256": sha256_file(rec_path),
     }
-    (out_dir / "artifact.json").write_text(
-        json.dumps(artifact_meta, indent=2) + "\n", encoding="utf-8"
-    )
-    print(f"[pylotos-build] Packaged {board} (asym-v1) -> {out_dir}")
+    artifact_path.write_text(json.dumps(artifact_meta, indent=2) + "\n", encoding="utf-8")
+    print(f"[pylotos-build] Packaged {board} ({resolved.variant_slug}, asym-v1) -> {out_dir}")
     print(
         f"  OTA : {ota_name} ({artifact_meta['ota_size']:,} / {app_limit:,} B, "
         f"sha256={artifact_meta['ota_sha256'][:16]}...)"
@@ -508,6 +565,40 @@ def main(argv: list[str] | None = None) -> int:
         help="Enable WireGuard VPN (Curve25519 + ChaCha20-Poly1305) profile",
     )
     parser.add_argument(
+        "--profile",
+        default="default",
+        choices=list(BUILD_PROFILES.keys()),
+        help="Named firmware module preset (default, minimal, vision_camera, headless_iot, industrial, full)",
+    )
+    parser.add_argument(
+        "--modules",
+        default=None,
+        help="Module selection: '+camera,-nfc,-sshd' delta on --profile OR explicit comma list",
+    )
+    parser.add_argument(
+        "--build-config",
+        type=Path,
+        default=None,
+        help="Load board/profile/modules from a saved .json or .toml build config",
+    )
+    parser.add_argument(
+        "--save-config",
+        type=Path,
+        default=None,
+        help="Save resolved board/profile/modules configuration to .json or .toml",
+    )
+    parser.add_argument(
+        "--list-modules",
+        action="store_true",
+        help="Print resolved module table and estimated ota_0 size without compiling",
+    )
+    parser.add_argument(
+        "-i",
+        "--configure",
+        action="store_true",
+        help="Launch interactive terminal module configurator (menuconfig-style)",
+    )
+    parser.add_argument(
         "--version",
         default=None,
         help="Semantic version string (defaults to 0.1.0-dev.<short_sha>)",
@@ -518,8 +609,92 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--clean", action="store_true", help="Clean build directory before building")
     args = parser.parse_args(argv)
 
+    # Apply saved build config if specified (CLI flags take precedence where explicitly passed)
+    cfg_modules: str | list[str] | None = args.modules
+    if args.build_config is not None:
+        bcfg = load_build_config(args.build_config)
+        if not args.board and bcfg.get("board"):
+            args.board = str(bcfg["board"])
+        if args.profile == "default" and bcfg.get("profile"):
+            args.profile = str(bcfg["profile"])
+        if cfg_modules is None and bcfg.get("modules") is not None:
+            cfg_modules = bcfg["modules"]
+
+    if args.configure and not args.board:
+        boards = sorted(p.parent.name for p in BOARDS_DIR.glob("*/board.json"))
+        print("Available boards:")
+        for idx, bname in enumerate(boards, start=1):
+            print(f"  {idx:2d}. {bname}")
+        raw_choice = input("Select board number or ID [m5stack_atoms3r]: ").strip()
+        if not raw_choice:
+            args.board = "m5stack_atoms3r"
+        elif raw_choice.isdigit() and 1 <= int(raw_choice) <= len(boards):
+            args.board = boards[int(raw_choice) - 1]
+        else:
+            args.board = raw_choice
+
     if not args.board and not args.build_recovery:
         parser.error("Specify --board <board_id> and/or --build-recovery <chip|all>")
+
+    legacy_flags = {
+        "enable_lvgl": args.enable_lvgl,
+        "usb_mode": args.usb_mode,
+        "wireless_profile": args.wireless_profile,
+        "enable_ulp": args.enable_ulp,
+        "enable_modem": args.enable_modem,
+        "enable_can": args.enable_can,
+        "enable_rs485": args.enable_rs485,
+        "enable_edge_ai": args.enable_edge_ai,
+        "enable_w5500": args.enable_w5500,
+        "enable_rmii": args.enable_rmii,
+        "enable_wireguard": args.enable_wireguard,
+    }
+
+    if args.configure:
+        meta = load_board_meta(args.board)
+        parts = parse_partition_table(REPO_ROOT / meta["partition_table"])
+        ota0_size = int(parts["ota_0"]["size"])
+        action, tui_state = run_interactive_tui(
+            board_meta=meta,
+            ota0_size=ota0_size,
+            initial_profile=args.profile,
+            initial_modules=cfg_modules,
+            save_default=args.save_config,
+        )
+        if action != "build":
+            return 0
+        tui_res = tui_state.resolved()
+        args.profile = tui_res.profile
+        cfg_modules = list(tui_res.enabled_modules)
+
+    if args.board and (args.list_modules or args.save_config is not None):
+        meta = load_board_meta(args.board)
+        parts = parse_partition_table(REPO_ROOT / meta["partition_table"])
+        ota0_size = int(parts["ota_0"]["size"])
+        resolved = resolve_modules(
+            meta,
+            profile=args.profile,
+            module_specs=cfg_modules,
+            legacy_flags=legacy_flags,
+            ota0_size=ota0_size,
+            app_headroom_bytes=APP_HEADROOM_BYTES,
+        )
+        if args.save_config is not None:
+            save_build_config(
+                args.save_config,
+                {
+                    "board": args.board,
+                    "profile": resolved.profile,
+                    "variant": resolved.variant_slug,
+                    "modules": list(resolved.enabled_modules),
+                },
+            )
+            print(f"[pylotos-build] Saved build config -> {args.save_config}")
+        if args.list_modules:
+            print(format_modules_table(resolved, meta))
+            return 0
+        if not args.configure:
+            return 0
 
     version = args.version or default_dev_version()
 
@@ -553,6 +728,8 @@ def main(argv: list[str] | None = None) -> int:
             enable_w5500=args.enable_w5500,
             enable_rmii=args.enable_rmii,
             enable_wireguard=args.enable_wireguard,
+            profile=args.profile,
+            modules=cfg_modules,
         )
     return 0
 

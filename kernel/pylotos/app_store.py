@@ -586,11 +586,126 @@ def verify_catalog_signature(index_doc):
         return False
 
 
-def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False):
-    """Filter an `apps-index.json` catalog against active board `HAL_CAP_*` capabilities & chip."""
+def _board_modules_set(board_modules=None):
+    """Return set of compiled firmware module IDs, or `None` when unreported."""
+    if board_modules is not None:
+        return set(_norm_str_list(board_modules))
+    try:
+        import pylotos
+
+        mods = pylotos.modules() if hasattr(pylotos, "modules") else None
+        if mods is not None:
+            return set(_norm_str_list(mods))
+    except Exception:
+        pass
+    return None
+
+
+_MODULE_IMPORT_HINTS = (
+    ("hal.camera", "camera"),
+    ("pylotos.mqtt_ha", "mqtt_ha"),
+    ("from pylotos import mqtt_ha", "mqtt_ha"),
+    ("pylotos.modbus", "modbus"),
+    ("from pylotos import modbus", "modbus"),
+    ("pylotos.ui", "display_ui"),
+    ("pylotos.ble_dfu", "ble_dfu"),
+    ("from pylotos import ble_dfu", "ble_dfu"),
+    ("pylotos.sensors", "sensors"),
+    ("from pylotos import sensors", "sensors"),
+    ("pylotos.rtc", "sensors"),
+    ("from pylotos import rtc", "sensors"),
+    ("pylotos.storage", "sdcard"),
+    ("from pylotos import storage", "sdcard"),
+    ("pylotos.overlays", "overlays"),
+    ("from pylotos import overlays", "overlays"),
+    ("pylotos.wireless", "overlays"),
+    ("pylotos.wired", "overlays"),
+    ("hal.rf", "rf_sx1262"),
+    ("hal.nfc", "nfc"),
+    ("hal.ir", "ir"),
+    ("hal.gnss", "gnss"),
+    ("hal.can", "can"),
+    ("hal.rs485", "rs485"),
+    ("hal.ulp_", "ulp"),
+    ("hal.audio_", "audio_stream"),
+)
+
+
+def find_apps_affected_by_removed_modules(removed_modules, apps_dir=None):
+    """Return list of installed `/apps` entries that depend on any module in `removed_modules`."""
+    removed = set(_norm_str_list(removed_modules))
+    if not removed:
+        return []
+    root = get_root() if apps_dir is None else str(apps_dir).replace("\\", "/").rstrip("/")
+    inv = list_apps() if root == get_root() else {"apps": []}
+    if root != get_root():
+        # Lightweight directory scan when caller passes a custom test `apps_dir`
+        names = []
+        try:
+            for item in sorted(os.listdir(root)):
+                if item.endswith(".py"):
+                    names.append({"name": item[:-3], "path": root + "/" + item, "kind": "file", "meta": {}})
+                else:
+                    sub = root + "/" + item
+                    mpath = sub + "/manifest.json"
+                    meta = {}
+                    try:
+                        with open(mpath, "r") as fp:
+                            meta = json.loads(fp.read())
+                    except Exception:
+                        pass
+                    ep_rel = str(meta.get("entry") or meta.get("entrypoint") or "main.py")
+                    ep = sub + "/" + ep_rel
+                    try:
+                        os.stat(ep)
+                        names.append({"name": item, "path": ep, "kind": "package", "meta": meta})
+                    except Exception:
+                        pass
+            inv = {"apps": names}
+        except Exception:
+            inv = {"apps": []}
+
+    affected = []
+    for app in inv.get("apps", []):
+        name = app.get("name", "")
+        meta = dict(app.get("meta") or {})
+        mpath = root + "/" + name + "/manifest.json"
+        try:
+            with open(mpath, "r") as fp:
+                m_doc = json.loads(fp.read())
+            if isinstance(m_doc, dict):
+                for k, v in m_doc.items():
+                    if k not in meta:
+                        meta[k] = v
+        except Exception:
+            pass
+        reasons = set()
+        for req_mod in meta.get("requires_modules") or []:
+            rm = str(req_mod).strip().lower()
+            if rm in removed:
+                reasons.add(rm)
+        entry_rel = str(app.get("entry", "") or "")
+        ep_path = app.get("path") or (root + "/" + entry_rel if entry_rel else "")
+        if ep_path:
+            try:
+                with open(ep_path, "r") as fp:
+                    src = fp.read(8192)
+                for needle, mod_id in _MODULE_IMPORT_HINTS:
+                    if mod_id in removed and needle in src:
+                        reasons.add(mod_id)
+            except Exception:
+                pass
+        if reasons:
+            affected.append({"app": name, "missing_modules": sorted(reasons)})
+    return affected
+
+
+def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False, board_modules=None):
+    """Filter an `apps-index.json` catalog against active board capabilities, chip, & modules."""
     if not isinstance(index_doc, dict) or not isinstance(index_doc.get("apps"), list):
         raise ValueError("Invalid apps-index.json catalog schema")
     caps, cur_chip = _board_caps_chip(board_caps, chip)
+    mods = _board_modules_set(board_modules)
     installed_map = {}
     for it in list_apps().get("apps", ()):
         installed_map[it["name"]] = (it.get("meta") or {}).get("version", "")
@@ -607,7 +722,12 @@ def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False)
         for c in req_caps:
             if c not in caps:
                 missing.append(c)
-        compat = (not missing) and ((not chips) or (not cur_chip) or (cur_chip in chips))
+        req_mods, missing_mods = _norm_str_list(raw.get("requires_modules")), []
+        if mods is not None:
+            for m in req_mods:
+                if m not in mods:
+                    missing_mods.append(m)
+        compat = (not missing) and (not missing_mods) and ((not chips) or (not cur_chip) or (cur_chip in chips))
         if only_compatible and not compat:
             continue
         inst_ver, cat_ver = installed_map.get(aid, ""), str(raw.get("version", "0.1.0") or "0.1.0")
@@ -616,7 +736,9 @@ def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False)
             "type": str(raw.get("type", "app") or "app").lower(),
             "description": str(raw.get("description", "") or ""),
             "author": str(raw.get("author", "") or ""),
-            "requires_caps": req_caps, "missing_caps": missing, "chips": chips, "compatible": compat,
+            "requires_caps": req_caps, "missing_caps": missing,
+            "requires_modules": req_mods, "missing_modules": missing_mods,
+            "chips": chips, "compatible": compat,
             "installed": aid in installed_map, "installed_version": inst_ver,
             "update_available": (aid in installed_map) and bool(inst_ver) and (inst_ver != cat_ver),
             "bundle_url": str(raw.get("bundle_url", "") or ""),
@@ -630,7 +752,9 @@ def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False)
     }
 
 
-def install_pylot_app_bundle(raw_bytes, board_caps=None, expected_sha256=None, quota_kb=0):
+def install_pylot_app_bundle(
+    raw_bytes, board_caps=None, expected_sha256=None, quota_kb=0, board_modules=None
+):
     """Validate and atomically install a `.pylot-app` (`pylot-app-v1`) JSON bundle into `/apps/<id>/`."""
     raw = raw_bytes.encode("utf-8") if isinstance(raw_bytes, str) else bytes(raw_bytes)
     bundle_sha = sha256_hex(raw)
@@ -653,6 +777,15 @@ def install_pylot_app_bundle(raw_bytes, board_caps=None, expected_sha256=None, q
             missing.append(c)
     if missing:
         raise ValueError("Board missing required capabilities: " + ", ".join(missing))
+
+    mods = _board_modules_set(board_modules)
+    req_mods, missing_mods = _norm_str_list(doc.get("requires_modules")), []
+    if mods is not None:
+        for m in req_mods:
+            if m not in mods:
+                missing_mods.append(m)
+    if missing_mods:
+        raise ValueError("Firmware missing required modules: " + ", ".join(missing_mods))
 
     files = doc.get("files")
     if not isinstance(files, dict) or not files:

@@ -21,8 +21,6 @@ from pylotos import app_store
 from pylotos._compat import create_task, json, mem_free
 from pylotos.bus import grove_i2c
 from pylotos.config import cfg
-from pylotos.git_sync import git_sync
-from pylotos.mdns import mdns
 from pylotos.ota import ota_mgr
 from pylotos.post import (
     format_crash_qr_payload,
@@ -30,25 +28,40 @@ from pylotos.post import (
     resolve_i2c_chip_name,
     run_checks,
 )
-from pylotos.ui import theme
 from pylotos.wifi import wifi
 
+try:
+    from pylotos.git_sync import git_sync
+except ImportError:
+    git_sync = None
+
+try:
+    from pylotos.mdns import mdns
+except ImportError:
+    mdns = None
+
+try:
+    from pylotos.ui import theme
+except ImportError:
+    theme = None
+
 _REMOTE_KEYS = {
-    "up": theme.KEY_UP,
-    "down": theme.KEY_DOWN,
-    "left": theme.KEY_LEFT,
-    "right": theme.KEY_RIGHT,
-    "enter": theme.KEY_ENTER,
-    "ok": theme.KEY_ENTER,
-    "esc": theme.KEY_ESC,
-    "back": theme.KEY_ESC,
-    "home": theme.KEY_HOME,
-    "tab": theme.KEY_TAB,
+    "up": getattr(theme, "KEY_UP", 1),
+    "down": getattr(theme, "KEY_DOWN", 2),
+    "left": getattr(theme, "KEY_LEFT", 3),
+    "right": getattr(theme, "KEY_RIGHT", 4),
+    "enter": getattr(theme, "KEY_ENTER", 13),
+    "ok": getattr(theme, "KEY_ENTER", 13),
+    "esc": getattr(theme, "KEY_ESC", 27),
+    "back": getattr(theme, "KEY_ESC", 27),
+    "home": getattr(theme, "KEY_HOME", 10),
+    "tab": getattr(theme, "KEY_TAB", 9),
 }
 
 _HELP_SPEC = (
     "help|Show this command reference\n"
     "status|Board, memory, battery, Wi-Fi, and OTA summary\n"
+    "modules [json]|Show compiled firmware build profile and active modules\n"
     "mem [json]|Heap fragmentation, DMA, OOM, and UI band stats\n"
     "info|Machine-readable JSON `pylotos.describe()`\n"
     "selftest|Run full 7-stage hardware POST self-test\n"
@@ -177,7 +190,10 @@ def _exec_cmd(cmd, sub, parts, shell):
             mem_line,
             "Battery:  {} mV ({}%) [{}]{}".format(pg("battery_mv", 0), pg("battery_pct", 0), pg("pmic", "USB"), bat_extra),
             "Wi-Fi:    {}  IP={}".format(wf["ssid"] if wf["connected"] else ("connecting..." if wf["connecting"] else "disconnected"), wf["ip"] or "-"),
-            "mDNS:     {} ({})".format(mdns.fqdn, "active" if mdns.active else "idle"),
+            "mDNS:     {} ({})".format(
+                mdns.fqdn if mdns is not None else "disabled",
+                ("active" if mdns.active else "idle") if mdns is not None else "not compiled",
+            ),
         ))
 
     if cmd == "mem":
@@ -309,6 +325,8 @@ def _exec_cmd(cmd, sub, parts, shell):
         return _USAGE["wifi"]
 
     if cmd == "mdns":
+        if mdns is None:
+            return "mdns module not compiled in this firmware."
         sub = sub or "status"
         if sub == "sync":
             ok, st = mdns.sync(force=True), mdns.status()
@@ -414,6 +432,8 @@ def _exec_cmd(cmd, sub, parts, shell):
             except Exception as exc:
                 return "Delete failed: {}".format(exc)
         if sub == "git":
+            if git_sync is None:
+                return ("git_sync module not compiled in this firmware.", None)
             gsub = parts[2].lower() if len(parts) > 2 else "status"
             if gsub == "status":
                 return git_sync.status()
@@ -619,7 +639,10 @@ def _exec_cmd(cmd, sub, parts, shell):
         return "Beep {} Hz".format(hz)
 
     if cmd == "imu":
-        from pylotos import sensors
+        try:
+            from pylotos import sensors
+        except ImportError:
+            return ("sensors module not compiled in this firmware.", None)
 
         dev = sensors.imu(0)
         if dev is None:
@@ -640,7 +663,10 @@ def _exec_cmd(cmd, sub, parts, shell):
         ))
 
     if cmd in ("time", "rtc", "date"):
-        from pylotos import rtc
+        try:
+            from pylotos import rtc
+        except ImportError:
+            return ("sensors/rtc module not compiled in this firmware.", None)
 
         sub = sub or "status"
         if sub == "sync":
@@ -656,7 +682,10 @@ def _exec_cmd(cmd, sub, parts, shell):
         return "Local:   {}\nUTC:     {}  (TZ={})\nHW RTC:  {}".format(st["local"], st["utc"], st["tz"], hw_str)
 
     if cmd == "sd":
-        from pylotos import storage
+        try:
+            from pylotos import storage
+        except ImportError:
+            return ("sdcard module not compiled in this firmware.", None)
 
         sub = sub or "status"
         if sub == "json":
@@ -748,8 +777,11 @@ def _exec_cmd(cmd, sub, parts, shell):
         return _USAGE["pm"]
 
     if cmd == "improv":
-        from pylotos.captive_dns import captive_dns
-        from pylotos.improv import improv_ble, improv_handler
+        try:
+            from pylotos.captive_dns import captive_dns
+            from pylotos.improv import improv_ble, improv_handler
+        except ImportError:
+            return ("improv module not compiled in this firmware.", None)
 
         if sub == "ble" and len(parts) > 2:
             arg = parts[2].lower()
@@ -763,7 +795,10 @@ def _exec_cmd(cmd, sub, parts, shell):
         )
 
     if cmd == "theme":
-        from pylotos.ui.theme import theme_manager
+        try:
+            from pylotos.ui.theme import theme_manager
+        except ImportError:
+            return ("display_ui module not compiled in this firmware.", None)
 
         if not sub:
             return "Theme: {} (available: {})".format(theme_manager.name, ", ".join(theme_manager.list_themes()))
@@ -853,7 +888,10 @@ def _exec_cmd(cmd, sub, parts, shell):
         return out
 
     if cmd == "overlay":
-        from pylotos import overlays
+        try:
+            from pylotos import overlays
+        except ImportError:
+            return ("overlays module not compiled in this firmware.", None)
 
         sub = sub or "list"
         if sub == "list":
@@ -892,6 +930,18 @@ def _exec_cmd(cmd, sub, parts, shell):
         if sub == "rs485":
             return rs_st
         return {"wired": hal.describe().get("wired", {}), "active_route": route, "can": can_st, "rs485": rs_st}
+
+    if cmd == "modules":
+        prof = pylotos.build_profile()
+        mods = pylotos.modules()
+        caps = hal.board_info().get("caps", []) if hasattr(hal, "board_info") else []
+        payload = {"build_profile": prof, "modules": mods, "caps": caps}
+        if sub == "json":
+            return payload
+        mod_txt = ", ".join(mods) if mods is not None else "(unreported / legacy)"
+        return "Build profile: {}\nCaps:          {}\nModules:       {}".format(
+            prof, ", ".join(caps) or "(none)", mod_txt
+        )
 
     return "Unknown command '{}'. Type 'help' or 'repl'.".format(cmd)
 
@@ -932,7 +982,10 @@ class USBTTYService:
 
     def feed_improv_bytes(self, raw, write_fn=None):
         """Feed raw Improv Serial v1 bytes and emit replies via `write_fn`."""
-        from pylotos.improv import improv_handler
+        try:
+            from pylotos.improv import improv_handler
+        except ImportError:
+            return 0
 
         self._improv_buf.extend(raw)
         rem = improv_handler.process_serial_bytes(bytes(self._improv_buf), write_fn or self._write_improv_bytes)
@@ -941,7 +994,11 @@ class USBTTYService:
 
     def open_tui(self, write_fn=None):
         """Enter full-screen windowed ANSI Control Center TUI on USB Serial."""
-        from pylotos.tui import AdminTUI
+        try:
+            from pylotos.tui import AdminTUI
+        except ImportError:
+            (write_fn or sys.stdout.write)("tui module not compiled in this firmware.\r\n")
+            return None
 
         self._tui = AdminTUI(self.shell, write_fn=write_fn or sys.stdout.write, transport="usb")
         self._tui.open()

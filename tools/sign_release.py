@@ -173,6 +173,9 @@ def sign_manifest(manifest_path: Path, priv_pem_path: Path, pub_pem_path: Path) 
     for entry in (manifest.get("boards") or {}).values():
         if entry.get("ota_sha256"):
             entry["ota_sig"] = sign_sha256_digest(priv_pem_path, entry["ota_sha256"])
+        for ventry in (entry.get("variants") or {}).values():
+            if ventry.get("ota_sha256"):
+                ventry["ota_sig"] = sign_sha256_digest(priv_pem_path, ventry["ota_sha256"])
     for rentry in (manifest.get("recovery") or {}).values():
         if rentry.get("sha256"):
             rentry["sig"] = sign_sha256_digest(priv_pem_path, rentry["sha256"])
@@ -205,6 +208,12 @@ def verify_manifest(manifest_path: Path, pub_pem_path: Path) -> bool:
                 pub_pem_path, entry["ota_sha256"], str(entry.get("ota_sig", ""))
             ):
                 return False
+        for ventry in (entry.get("variants") or {}).values():
+            if ventry.get("ota_sha256"):
+                if not verify_sha256_digest(
+                    pub_pem_path, ventry["ota_sha256"], str(ventry.get("ota_sig", ""))
+                ):
+                    return False
     for rentry in (manifest.get("recovery") or {}).values():
         if rentry.get("sha256"):
             if not verify_sha256_digest(

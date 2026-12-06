@@ -88,7 +88,7 @@ jobs:
           retention-days: 14
 
   build-firmware:
-    name: Build Firmware (${{ matrix.board }})
+    name: Build Firmware (${{ matrix.board }} / ${{ matrix.profile }})
     runs-on: ubuntu-latest
     needs: build-recovery
     container:
@@ -96,9 +96,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board:
-          - m5stack_cardputer_adv
-          - m5stack_nanoc6
+        include:
+          - board: m5stack_cardputer_adv
+            profile: default
+          - board: m5stack_cardputer_adv
+            profile: minimal
+          - board: m5stack_cardputer_adv
+            profile: vision_camera
+          - board: m5stack_atoms3r
+            profile: default
+          - board: m5stack_atoms3r
+            profile: minimal
+          - board: m5stack_atoms3r
+            profile: vision_camera
+          - board: m5stack_nanoc6
+            profile: default
+          - board: m5stack_nanoc6
+            profile: minimal
     steps:
       - name: Configure git safe directories
         run: |
@@ -122,14 +136,14 @@ jobs:
           path: dist/recovery
           merge-multiple: true
 
-      - name: Build PylotOS firmware for ${{ matrix.board }}
+      - name: Build PylotOS firmware for ${{ matrix.board }} (${{ matrix.profile }})
         run: |
           . /opt/esp/idf/export.sh
           SHORT_SHA="$(printf '%.7s' "$GITHUB_SHA")"
           BUILD_VERSION="0.1.0-ci.${{ github.run_number }}.${SHORT_SHA}"
-          echo "Building version: $BUILD_VERSION"
-          python3 tools/build.py --board ${{ matrix.board }} --version "$BUILD_VERSION"
-          if [ "${{ matrix.board }}" = "m5stack_cardputer_adv" ]; then
+          echo "Building version: $BUILD_VERSION (profile=${{ matrix.profile }})"
+          python3 tools/build.py --board ${{ matrix.board }} --profile ${{ matrix.profile }} --version "$BUILD_VERSION"
+          if [ "${{ matrix.board }}" = "m5stack_cardputer_adv" ] && [ "${{ matrix.profile }}" = "default" ]; then
             python3 -c '
           import csv, subprocess, sys
           sys.path.insert(0, "tools")
@@ -151,10 +165,10 @@ jobs:
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pylotos-${{ matrix.board }}-firmware
+          name: pylotos-${{ matrix.board }}-${{ matrix.profile }}-firmware
           path: |
             dist/${{ matrix.board }}/*.bin
-            dist/${{ matrix.board }}/artifact.json
+            dist/${{ matrix.board }}/artifact*.json
           retention-days: 14
 
   merge-manifest:
@@ -214,7 +228,7 @@ jobs:
       - name: Download ESP32-S3 Cardputer ADV firmware
         uses: actions/download-artifact@v4
         with:
-          name: pylotos-m5stack_cardputer_adv-firmware
+          name: pylotos-m5stack_cardputer_adv-default-firmware
           path: dist/m5stack_cardputer_adv
 
       - name: Cache Espressif qemu-xtensa toolchain

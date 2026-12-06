@@ -14,6 +14,25 @@
 #include "py/runtime.h"
 #include "sys_web_internal.h"
 
+#ifndef PYLOTOS_MOD_WEB_UI
+#define PYLOTOS_MOD_WEB_UI 1
+#endif
+#ifndef PYLOTOS_MOD_WEB_ADMIN
+#define PYLOTOS_MOD_WEB_ADMIN 1
+#endif
+#ifndef PYLOTOS_MOD_ACME
+#define PYLOTOS_MOD_ACME 1
+#endif
+#ifndef PYLOTOS_MOD_SSHD
+#define PYLOTOS_MOD_SSHD 1
+#endif
+
+#if PYLOTOS_MOD_WEB_UI || PYLOTOS_MOD_WEB_ADMIN
+#define PYLOT_HAS_HTTPD 1
+#else
+#define PYLOT_HAS_HTTPD 0
+#endif
+
 enum { DF_BOOL = 0, DF_U16, DF_I32, DF_U32, DF_STR };
 
 typedef struct {
@@ -165,6 +184,7 @@ static const dict_field_t k_acme_status_fields[] = {
 };
 
 static mp_obj_t sys_web_py_start(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_MOD_WEB_UI
     sys_web_cfg_t cfg = {
         .http_enabled = true,
         .http_port = 80,
@@ -181,19 +201,33 @@ static mp_obj_t sys_web_py_start(size_t n_args, const mp_obj_t *args) {
         dict_extract(args[0], &cfg, k_web_cfg_fields, MP_ARRAY_SIZE(k_web_cfg_fields));
     }
     return mp_obj_new_bool(sys_web_server_start(&cfg) == ESP_OK);
+#else
+    (void)n_args;
+    (void)args;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_web_py_start_obj, 0, 1, sys_web_py_start);
 
 static mp_obj_t sys_web_py_stop(void) {
+#if PYLOTOS_MOD_ACME
     sys_acme_stop();
+#endif
+#if PYLOTOS_MOD_WEB_UI
     (void)sys_web_server_stop();
+#endif
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_stop_obj, sys_web_py_stop);
 
 static mp_obj_t sys_web_py_status(void) {
     sys_web_status_t st;
+#if PYLOT_HAS_HTTPD
     sys_web_server_get_status(&st);
+#else
+    memset(&st, 0, sizeof(st));
+    st.cert_days_left = -1;
+#endif
     mp_obj_t d = mp_obj_new_dict(16);
     dict_put(d, "dual_core", mp_obj_new_bool(PYLOT_IS_DUAL_CORE != 0));
     dict_put(d, "net_core", MP_OBJ_NEW_SMALL_INT(PYLOT_NET_CORE_ID));
@@ -203,6 +237,7 @@ static mp_obj_t sys_web_py_status(void) {
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_status_obj, sys_web_py_status);
 
 static mp_obj_t sys_web_py_admin_start(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_MOD_WEB_ADMIN
     sys_admin_cfg_t cfg = {
         .http_enabled = true,
         .http_port = 8080,
@@ -218,16 +253,24 @@ static mp_obj_t sys_web_py_admin_start(size_t n_args, const mp_obj_t *args) {
         dict_extract(args[0], &cfg, k_web_cfg_fields, 6u);
     }
     return mp_obj_new_bool(sys_admin_server_start(&cfg) == ESP_OK);
+#else
+    (void)n_args;
+    (void)args;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_web_py_admin_start_obj, 0, 1, sys_web_py_admin_start);
 
 static mp_obj_t sys_web_py_admin_stop(void) {
+#if PYLOTOS_MOD_WEB_ADMIN
     (void)sys_admin_server_stop();
+#endif
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_admin_stop_obj, sys_web_py_admin_stop);
 
 static mp_obj_t sys_web_py_admin_poll_req(void) {
+#if PYLOTOS_MOD_WEB_ADMIN
     sys_admin_rpc_req_t *req = sys_admin_take_rpc();
     if (req == NULL) {
         return mp_const_none;
@@ -249,19 +292,30 @@ static mp_obj_t sys_web_py_admin_poll_req(void) {
         free(req);
         nlr_jump(nlr.ret_val);
     }
+#else
+    return mp_const_none;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_admin_poll_req_obj, sys_web_py_admin_poll_req);
 
 static mp_obj_t sys_web_py_admin_reply(mp_obj_t rid_obj, mp_obj_t status_obj, mp_obj_t body_obj) {
+#if PYLOTOS_MOD_WEB_ADMIN
     uint32_t rid = (uint32_t)mp_obj_get_int(rid_obj);
     int st = mp_obj_get_int(status_obj);
     mp_buffer_info_t bi;
     mp_get_buffer_raise(body_obj, &bi, MP_BUFFER_READ);
     return mp_obj_new_bool(sys_admin_reply_rpc(rid, st, (const char *)bi.buf, bi.len));
+#else
+    (void)rid_obj;
+    (void)status_obj;
+    (void)body_obj;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_3(sys_web_py_admin_reply_obj, sys_web_py_admin_reply);
 
 static mp_obj_t sys_web_py_ssh_start(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_MOD_SSHD
     sys_ssh_cfg_t scfg;
     memset(&scfg, 0, sizeof(scfg));
     scfg.enabled = true;
@@ -274,18 +328,29 @@ static mp_obj_t sys_web_py_ssh_start(size_t n_args, const mp_obj_t *args) {
         dict_extract(args[0], &scfg, k_ssh_cfg_fields, MP_ARRAY_SIZE(k_ssh_cfg_fields));
     }
     return mp_obj_new_bool(sys_ssh_start(&scfg) == ESP_OK);
+#else
+    (void)n_args;
+    (void)args;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_web_py_ssh_start_obj, 0, 1, sys_web_py_ssh_start);
 
 static mp_obj_t sys_web_py_ssh_stop(void) {
+#if PYLOTOS_MOD_SSHD
     (void)sys_ssh_stop();
+#endif
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_ssh_stop_obj, sys_web_py_ssh_stop);
 
 static mp_obj_t sys_web_py_ssh_status(void) {
     sys_ssh_status_t st;
+#if PYLOTOS_MOD_SSHD
     sys_ssh_get_status(&st);
+#else
+    memset(&st, 0, sizeof(st));
+#endif
     mp_obj_t d = mp_obj_new_dict(6);
     dict_pack(d, &st, k_ssh_status_fields, MP_ARRAY_SIZE(k_ssh_status_fields));
     return d;
@@ -293,73 +358,114 @@ static mp_obj_t sys_web_py_ssh_status(void) {
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_ssh_status_obj, sys_web_py_ssh_status);
 
 static mp_obj_t sys_web_py_ssh_connected(void) {
+#if PYLOTOS_MOD_SSHD
     return mp_obj_new_bool(sys_ssh_is_connected());
+#else
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_ssh_connected_obj, sys_web_py_ssh_connected);
 
 static mp_obj_t sys_web_py_ssh_read(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_MOD_SSHD
     size_t want = (n_args >= 1) ? (size_t)mp_obj_get_int(args[0]) : 64u;
     if (want > 256u) want = 256u;
     uint8_t buf[256];
     size_t n = sys_ssh_read(buf, want);
     return mp_obj_new_bytes(buf, n);
+#else
+    (void)n_args;
+    (void)args;
+    return mp_const_empty_bytes;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_web_py_ssh_read_obj, 0, 1, sys_web_py_ssh_read);
 
 static mp_obj_t sys_web_py_ssh_write(mp_obj_t data_obj) {
+#if PYLOTOS_MOD_SSHD
     mp_buffer_info_t bi;
     mp_get_buffer_raise(data_obj, &bi, MP_BUFFER_READ);
     size_t written = sys_ssh_write((const uint8_t *)bi.buf, bi.len);
     return mp_obj_new_int_from_uint(written);
+#else
+    (void)data_obj;
+    return MP_OBJ_NEW_SMALL_INT(0);
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(sys_web_py_ssh_write_obj, sys_web_py_ssh_write);
 
 static mp_obj_t sys_web_py_ssh_win_size(void) {
     uint16_t cols = 80, rows = 24;
+#if PYLOTOS_MOD_SSHD
     sys_ssh_get_win_size(&cols, &rows);
+#endif
     mp_obj_t items[2] = { MP_OBJ_NEW_SMALL_INT(cols), MP_OBJ_NEW_SMALL_INT(rows) };
     return mp_obj_new_tuple(2, items);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_ssh_win_size_obj, sys_web_py_ssh_win_size);
 
 static mp_obj_t sys_web_py_ssh_close_session(void) {
+#if PYLOTOS_MOD_SSHD
     sys_ssh_close_session();
+#endif
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_ssh_close_session_obj, sys_web_py_ssh_close_session);
 
 static mp_obj_t sys_web_py_publish_ui(mp_obj_t rev_obj, mp_obj_t payload_obj) {
+#if PYLOTOS_MOD_WEB_UI
     uint32_t rev = (uint32_t)mp_obj_get_int(rev_obj);
     mp_buffer_info_t bufinfo;
     mp_get_buffer_raise(payload_obj, &bufinfo, MP_BUFFER_READ);
     esp_err_t err = sys_web_publish_ui_state(rev, (const char *)bufinfo.buf, bufinfo.len);
     return mp_obj_new_bool(err == ESP_OK);
+#else
+    (void)rev_obj;
+    (void)payload_obj;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(sys_web_py_publish_ui_obj, sys_web_py_publish_ui);
 
 static mp_obj_t sys_web_py_poll_event(void) {
+#if PYLOTOS_MOD_WEB_UI
     char buf[PYLOT_UI_EVT_MAX_BYTES];
     if (!sys_web_poll_ui_event(buf, sizeof(buf))) {
         return mp_const_none;
     }
     return mp_obj_new_str(buf, strlen(buf));
+#else
+    return mp_const_none;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_poll_event_obj, sys_web_py_poll_event);
 
 static mp_obj_t sys_web_py_generate_self_signed(size_t n_args, const mp_obj_t *args) {
+#if PYLOT_HAS_HTTPD
     const char *cn = (n_args >= 1 && args[0] != mp_const_none) ? mp_obj_str_get_str(args[0]) : "pylotos.local";
     return mp_obj_new_bool(sys_web_generate_self_signed(cn) == ESP_OK);
+#else
+    (void)n_args;
+    (void)args;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_web_py_generate_self_signed_obj, 0, 1,
                                            sys_web_py_generate_self_signed);
 
 static mp_obj_t sys_web_py_install_cert(mp_obj_t cert_obj, mp_obj_t key_obj) {
+#if PYLOT_HAS_HTTPD
     mp_buffer_info_t cbuf, kbuf;
     mp_get_buffer_raise(cert_obj, &cbuf, MP_BUFFER_READ);
     mp_get_buffer_raise(key_obj, &kbuf, MP_BUFFER_READ);
     esp_err_t err = sys_web_install_cert_pem(
         (const char *)cbuf.buf, cbuf.len, (const char *)kbuf.buf, kbuf.len, false, true);
     return mp_obj_new_bool(err == ESP_OK);
+#else
+    (void)cert_obj;
+    (void)key_obj;
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(sys_web_py_install_cert_obj, sys_web_py_install_cert);
 
@@ -367,22 +473,36 @@ static mp_obj_t sys_web_py_acme_configure(mp_obj_t cfg_obj) {
     if (!mp_obj_is_type(cfg_obj, &mp_type_dict)) {
         mp_raise_TypeError(MP_ERROR_TEXT("acme cfg must be a dict"));
     }
+#if PYLOTOS_MOD_ACME
     sys_acme_cfg_t acfg;
     memset(&acfg, 0, sizeof(acfg));
     strcpy(acfg.challenge, "dns-01");
     dict_extract(cfg_obj, &acfg, k_acme_cfg_fields, MP_ARRAY_SIZE(k_acme_cfg_fields));
     return mp_obj_new_bool(sys_acme_configure(&acfg) == ESP_OK);
+#else
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(sys_web_py_acme_configure_obj, sys_web_py_acme_configure);
 
 static mp_obj_t sys_web_py_acme_renew_now(void) {
+#if PYLOTOS_MOD_ACME
     return mp_obj_new_bool(sys_acme_trigger_renew() == ESP_OK);
+#else
+    return mp_const_false;
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_web_py_acme_renew_now_obj, sys_web_py_acme_renew_now);
 
 static mp_obj_t sys_web_py_acme_status(void) {
     sys_acme_status_t st;
+#if PYLOTOS_MOD_ACME
     sys_acme_get_status(&st);
+#else
+    memset(&st, 0, sizeof(st));
+    strcpy(st.state, "disabled");
+    st.days_left = -1;
+#endif
     mp_obj_t d = mp_obj_new_dict(9);
     dict_pack(d, &st, k_acme_status_fields, MP_ARRAY_SIZE(k_acme_status_fields));
     return d;

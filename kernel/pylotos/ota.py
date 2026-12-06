@@ -13,13 +13,100 @@ import sys_ota
 from pylotos import app_store
 from pylotos._compat import asleep_ms, binascii, hard_reset, json, sha256_hex, ticks_ms
 from pylotos.config import cfg
-from pylotos.ui import theme
-from pylotos.ui.widgets import draw_footer, draw_status_bar
 from pylotos.wifi import wifi
+
+try:
+    from pylotos.ui import theme
+    from pylotos.ui.widgets import draw_footer, draw_status_bar
+except ImportError:
+    theme = None
+    draw_footer = None
+    draw_status_bar = None
 
 ESP_IMAGE_MAGIC = 0xE9
 ESP_APP_DESC_MAGIC = 0xABCD5432
 _UA = {"User-Agent": "PylotOS-OTA/2.0"}
+FW_META_MARKER = b"@@PYLOT_FW_META_V1:"
+
+
+class ModuleDriftError(ValueError):
+    """Raised when an OTA target drops active firmware modules without explicit override."""
+
+    def __init__(self, message, missing_modules=None, added_modules=None, affected_apps=None):
+        super().__init__(message)
+        self.missing_modules = list(missing_modules or [])
+        self.added_modules = list(added_modules or [])
+        self.affected_apps = list(affected_apps or [])
+
+    def to_dict(self):
+        """Return a JSON-serializable error payload for HTTP / CLI responses."""
+        return {
+            "error": str(self),
+            "code": "module_drift",
+            "missing_modules": list(self.missing_modules),
+            "added_modules": list(self.added_modules),
+            "affected_apps": list(self.affected_apps),
+        }
+
+
+def extract_firmware_meta(data):
+    """Extract embedded `@@PYLOT_FW_META_V1:{...}` JSON from a firmware image buffer."""
+    if not data:
+        return None
+    idx = data.find(FW_META_MARKER)
+    if idx < 0:
+        return None
+    start = idx + len(FW_META_MARKER)
+    end_nl = data.find(b"\n", start, start + 2048)
+    end_nul = data.find(b"\x00", start, start + 2048)
+    end = min(len(data), start + 2048)
+    if end_nl >= 0 and end_nl < end:
+        end = end_nl
+    if end_nul >= 0 and end_nul < end:
+        end = end_nul
+    try:
+        raw = bytes(data[start:end]).decode("utf-8", "ignore").strip()
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return None
+        mods = parsed.get("modules")
+        if isinstance(mods, list):
+            clean_mods = []
+            for m in mods:
+                s = str(m).strip()
+                if s:
+                    clean_mods.append(s)
+            parsed["modules"] = clean_mods
+        return parsed
+    except Exception:
+        return None
+
+
+def compute_module_diff(current_modules, target_modules, check_apps=True):
+    """Compute `(missing_modules, added_modules, affected_apps)` between two module lists."""
+    cur_set = set()
+    for m in current_modules or ():
+        s = str(m).strip()
+        if s:
+            cur_set.add(s)
+    tgt_set = set()
+    for m in target_modules or ():
+        s = str(m).strip()
+        if s:
+            tgt_set.add(s)
+    missing = sorted(cur_set - tgt_set)
+    added = sorted(tgt_set - cur_set)
+    affected = []
+    if check_apps and missing and hasattr(app_store, "find_apps_affected_by_removed_modules"):
+        try:
+            affected = app_store.find_apps_affected_by_removed_modules(missing)
+        except Exception:
+            affected = []
+    return {
+        "missing_modules": missing,
+        "added_modules": added,
+        "affected_apps": affected,
+    }
 
 
 def parse_semver(version):
@@ -142,8 +229,14 @@ def _gh_dl_url(repo, ver, fname):
     return "https://github.com/{}/releases/download/v{}/{}".format(repo, ver, fname)
 
 
-def select_release_from_manifest(manifest, current_version=None, repo=None):
-    """Match a schema v1 GitHub `manifest.json` against the running board/chip/slot."""
+def select_release_from_manifest(
+    manifest,
+    current_version=None,
+    repo=None,
+    preferred_profile=None,
+    allow_module_loss=False,
+):
+    """Match a schema v1 GitHub `manifest.json` against the running board/chip/slot/modules."""
     if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
         raise ValueError("Unsupported OTA manifest schema")
 
@@ -151,6 +244,11 @@ def select_release_from_manifest(manifest, current_version=None, repo=None):
     board_id = desc.get("board_id", "")
     chip = desc.get("chip", "")
     cur_ver = current_version or desc.get("kernel_version", "0.0.0")
+    cur_profile = str(
+        preferred_profile or cfg.get("ota_profile", "") or desc.get("build_profile", "default") or "default"
+    )
+    cur_modules = desc.get("modules") if isinstance(desc.get("modules"), (list, tuple)) else []
+
     ota_st = sys_ota.status()
     dev_schema = str(ota_st.get("ota_schema", "") or "")
     man_schema = str(manifest.get("ota_schema", "") or "")
@@ -160,9 +258,16 @@ def select_release_from_manifest(manifest, current_version=None, repo=None):
         )
     slot_size = int(ota_st.get("ota_0_size", ota_st.get("slot_size", 0)) or 0)
 
-    entry = (manifest.get("boards") or {}).get(board_id)
-    if not isinstance(entry, dict):
+    base_entry = (manifest.get("boards") or {}).get(board_id)
+    if not isinstance(base_entry, dict):
         raise ValueError("No firmware entry for board '{}'".format(board_id))
+
+    entry = dict(base_entry)
+    selected_variant = str(entry.get("build_profile", "default") or "default")
+    variants = base_entry.get("variants")
+    if cur_profile != "default" and isinstance(variants, dict) and isinstance(variants.get(cur_profile), dict):
+        entry.update(variants[cur_profile])
+        selected_variant = cur_profile
 
     entry_chip = str(entry.get("chip", "")).lower()
     if chip and entry_chip and entry_chip != str(chip).lower():
@@ -189,6 +294,19 @@ def select_release_from_manifest(manifest, current_version=None, repo=None):
         if "Requires kernel" in str(exc):
             raise
 
+    target_modules = entry.get("modules") if isinstance(entry.get("modules"), (list, tuple)) else None
+    diff = {"missing_modules": [], "added_modules": [], "affected_apps": []}
+    if cur_modules and target_modules is not None:
+        diff = compute_module_diff(cur_modules, target_modules, check_apps=True)
+        if diff["missing_modules"] and not allow_module_loss:
+            raise ModuleDriftError(
+                "OTA target '{}' drops active firmware modules: {}".format(
+                    selected_variant, ", ".join(diff["missing_modules"])
+                ),
+                missing_modules=diff["missing_modules"],
+                added_modules=diff["added_modules"],
+                affected_apps=diff["affected_apps"],
+            )
     try:
         update_avail = is_newer_version(rel_ver, cur_ver)
     except ValueError:
@@ -217,6 +335,9 @@ def select_release_from_manifest(manifest, current_version=None, repo=None):
         "release_version": rel_ver,
         "channel": manifest.get("channel", "stable"),
         "ota_schema": man_schema or dev_schema or "legacy",
+        "build_profile": selected_variant,
+        "modules": list(target_modules) if target_modules is not None else None,
+        "module_diff": diff,
         "update_available": update_avail,
         "ota_bin": ota_bin,
         "ota_size": ota_size,
@@ -324,6 +445,8 @@ class OtaManager:
             "chip": desc.get("chip", ""),
             "hw_revision": desc.get("hw_revision", ""),
             "version": desc.get("kernel_version", "0.1.0"),
+            "build_profile": desc.get("build_profile", "default"),
+            "modules": list(desc.get("modules")) if isinstance(desc.get("modules"), (list, tuple)) else None,
             "display": hal.display_info() if hasattr(hal, "display_info") else {"present": False},
             "ota": ota,
             "auth_mode": "key" if has_key else "confirm",
@@ -352,9 +475,22 @@ class OtaManager:
             return (False, 413, "Firmware ({} B) exceeds OTA slot ({} B)".format(image_size, slot_size))
         return (True, 200, "ok")
 
+    def check_module_drift(self, target_modules, force_module_change=False):
+        """Check whether `target_modules` drops active modules or impacts installed apps."""
+        if not isinstance(target_modules, (list, tuple)):
+            return (True, {"missing_modules": [], "added_modules": [], "affected_apps": []})
+        desc = hal.describe() if hasattr(hal, "describe") else {}
+        cur_modules = desc.get("modules") if isinstance(desc.get("modules"), (list, tuple)) else None
+        if not cur_modules:
+            return (True, {"missing_modules": [], "added_modules": [], "affected_apps": []})
+        diff = compute_module_diff(cur_modules, target_modules, check_apps=True)
+        if diff["missing_modules"] and not force_module_change:
+            return (False, diff)
+        return (True, diff)
+
     def render_overlay(self, cv):
         """Render the full-screen OTA progress overlay onto `cv`."""
-        if cv is None or not getattr(cv, "present", False):
+        if cv is None or not getattr(cv, "present", False) or theme is None:
             return
         pct = max(0, min(100, int(self.progress_pct)))
         title = self.title or "LAN OTA"
@@ -460,9 +596,14 @@ class OtaManager:
                         return manifest
         raise RuntimeError("No matching {} release manifest found".format(ch))
 
-    def check_github_update(self, repo=None, channel=None):
+    def check_github_update(self, repo=None, channel=None, preferred_profile=None, allow_module_loss=False):
         """Fetch the release manifest and check whether a newer firmware exists."""
-        return select_release_from_manifest(self.fetch_manifest(repo=repo, channel=channel), repo=repo)
+        return select_release_from_manifest(
+            self.fetch_manifest(repo=repo, channel=channel),
+            repo=repo,
+            preferred_profile=preferred_profile,
+            allow_module_loss=allow_module_loss,
+        )
 
     def is_asymmetric(self):
         """Return True when the running firmware uses `asym-v1` Recovery-OTA."""
@@ -568,9 +709,15 @@ class OtaManager:
         finally:
             self.busy = False
 
-    def update_from_github(self, force=False, cv=None, repo=None, channel=None):
+    def update_from_github(
+        self, force=False, cv=None, repo=None, channel=None, force_module_change=False
+    ):
         """Check GitHub Releases and install the board's `*-ota.bin` if newer (or forced)."""
-        rel = self.check_github_update(repo=repo, channel=channel)
+        rel = self.check_github_update(
+            repo=repo,
+            channel=channel,
+            allow_module_loss=bool(force_module_change),
+        )
         if not rel["update_available"] and not force:
             return {"updated": False, "reason": "up_to_date", "release": rel}
         sha = self.pull_url(

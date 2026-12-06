@@ -342,6 +342,134 @@ static inline bool pylot_ota_json_extract_str(const char *json, const char *key,
 }
 
 /**
+ * @brief Extract an unsigned 32-bit integer property from flat JSON (`"size": 12345`).
+ *
+ * @param json NUL-terminated JSON object string.
+ * @param key  Property name to look up (ASCII).
+ * @param out  Destination uint32_t pointer.
+ * @return true if `key` was found with a valid decimal integer value.
+ */
+static inline bool pylot_ota_json_extract_u32(const char *json, const char *key, uint32_t *out) {
+    if (json == NULL || key == NULL || out == NULL) {
+        return false;
+    }
+    size_t klen = strlen(key);
+    if (klen == 0) {
+        return false;
+    }
+    const char *p = json;
+    while (*p != '\0') {
+        if (*p != '"') {
+            ++p;
+            continue;
+        }
+        const char *kstart = p + 1;
+        const char *q = kstart;
+        while (*q != '\0' && *q != '"') {
+            if (*q == '\\' && q[1] != '\0') {
+                q += 2;
+                continue;
+            }
+            ++q;
+        }
+        if (*q != '"') {
+            return false;
+        }
+        bool match = ((size_t)(q - kstart) == klen) && (memcmp(kstart, key, klen) == 0);
+        p = q + 1;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+            ++p;
+        }
+        if (*p != ':') {
+            continue;
+        }
+        ++p;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+            ++p;
+        }
+        if (!match) {
+            if (*p == '"') {
+                ++p;
+                while (*p != '\0' && *p != '"') {
+                    if (*p == '\\' && p[1] != '\0') {
+                        p += 2;
+                        continue;
+                    }
+                    ++p;
+                }
+                if (*p == '"') {
+                    ++p;
+                }
+            }
+            continue;
+        }
+        if (!isdigit((unsigned char)*p)) {
+            return false;
+        }
+        uint64_t val = 0;
+        while (isdigit((unsigned char)*p)) {
+            val = val * 10ULL + (uint64_t)(*p - '0');
+            if (val > 0xFFFFFFFFULL) {
+                return false;
+            }
+            ++p;
+        }
+        *out = (uint32_t)val;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Extract the effective LAN OTA / Rescue authentication key from `"pylotos":"cfg"` JSON.
+ *
+ * Matches `Config.effective_admin_pass()` in Python: prefers `"ota_key"` when non-empty,
+ * falling back to `"admin_pass"`.
+ */
+static inline bool pylot_ota_extract_auth_key(const char *cfg_json, char *out, size_t out_cap) {
+    if (out == NULL || out_cap == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    if (cfg_json == NULL) {
+        return false;
+    }
+    if (pylot_ota_json_extract_str(cfg_json, "ota_key", out, out_cap) && out[0] != '\0') {
+        return true;
+    }
+    out[0] = '\0';
+    if (pylot_ota_json_extract_str(cfg_json, "admin_pass", out, out_cap) && out[0] != '\0') {
+        return true;
+    }
+    out[0] = '\0';
+    return false;
+}
+
+/**
+ * @brief Format `"<nonce>:<key>:<subject>"` into `out` for SHA-256 challenge-response auth.
+ */
+static inline bool pylot_ota_build_auth_preimage(const char *nonce, const char *key,
+                                                 const char *subject, char *out, size_t out_cap) {
+    if (nonce == NULL || key == NULL || subject == NULL || out == NULL || out_cap == 0) {
+        return false;
+    }
+    size_t ln = strlen(nonce);
+    size_t lk = strlen(key);
+    size_t ls = strlen(subject);
+    if (ln == 0 || lk == 0 || ln + 1u + lk + 1u + ls + 1u > out_cap) {
+        out[0] = '\0';
+        return false;
+    }
+    memcpy(out, nonce, ln);
+    out[ln] = ':';
+    memcpy(out + ln + 1u, key, lk);
+    out[ln + 1u + lk] = ':';
+    memcpy(out + ln + 1u + lk + 1u, subject, ls);
+    out[ln + 1u + lk + 1u + ls] = '\0';
+    return true;
+}
+
+/**
  * @brief Parse a strict dotted-quad IPv4 address string (`"192.168.1.50"`) into 4 octets.
  */
 static inline bool pylot_ota_parse_ipv4(const char *str, uint8_t out[4]) {

@@ -2,4 +2,14 @@
 
 include(${CMAKE_CURRENT_LIST_DIR}/hal/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/sys_ota/micropython.cmake)
-include(${CMAKE_CURRENT_LIST_DIR}/sys_web/micropython.cmake)
+
+set(_PYLOT_ANY_WEB OFF)
+if((NOT DEFINED PYLOTOS_MOD_WEB_UI OR PYLOTOS_MOD_WEB_UI) OR
+   (NOT DEFINED PYLOTOS_MOD_WEB_ADMIN OR PYLOTOS_MOD_WEB_ADMIN) OR
+   (NOT DEFINED PYLOTOS_MOD_ACME OR PYLOTOS_MOD_ACME) OR
+   (NOT DEFINED PYLOTOS_MOD_SSHD OR PYLOTOS_MOD_SSHD))
+    set(_PYLOT_ANY_WEB ON)
+endif()
+if(_PYLOT_ANY_WEB)
+    include(${CMAKE_CURRENT_LIST_DIR}/sys_web/micropython.cmake)
+endif()

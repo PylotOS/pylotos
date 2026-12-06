@@ -13,26 +13,61 @@ from pylotos._compat import (
 )
 from pylotos.admin import AdminController
 from pylotos.apps.app_runner import AppRunnerScreen, consume_boot_once_app
-from pylotos.apps.diagnostics import DiagnosticsScreen
-from pylotos.apps.launcher import LauncherScreen
-from pylotos.apps.settings import ControlCenterScreen
-from pylotos.captive_dns import captive_dns
 from pylotos.config import cfg
 from pylotos.events import TOPIC_INPUT_HOTKEY, TOPIC_POWER_BATTERY, TOPIC_WIFI_CHANGED, events
-from pylotos.git_sync import git_sync
-from pylotos.improv import improv_ble
 from pylotos.lan_ota import LanOtaServer
-from pylotos.mdns import mdns
 from pylotos.ota import ota_mgr
 from pylotos.post import run_boot_post
 from pylotos.services import services
 from pylotos.tty import USBTTYService, execute_command
-from pylotos.tui import AdminTUI
-from pylotos.ui import theme
-from pylotos.ui.canvas import Canvas
-from pylotos.ui.widgets import ConfirmDialog, draw_footer, draw_status_bar
-from pylotos.web_service import WebService
 from pylotos.wifi import wifi
+
+try:
+    from pylotos.apps.diagnostics import DiagnosticsScreen
+    from pylotos.apps.launcher import LauncherScreen
+    from pylotos.apps.settings import ControlCenterScreen
+    from pylotos.ui import theme
+    from pylotos.ui.canvas import Canvas
+    from pylotos.ui.widgets import ConfirmDialog, draw_footer, draw_status_bar
+except ImportError:
+    DiagnosticsScreen = None
+    LauncherScreen = None
+    ControlCenterScreen = None
+    theme = None
+    Canvas = None
+    ConfirmDialog = None
+    draw_footer = None
+    draw_status_bar = None
+
+try:
+    from pylotos.captive_dns import captive_dns
+except ImportError:
+    captive_dns = None
+
+try:
+    from pylotos.git_sync import git_sync
+except ImportError:
+    git_sync = None
+
+try:
+    from pylotos.improv import improv_ble
+except ImportError:
+    improv_ble = None
+
+try:
+    from pylotos.mdns import mdns
+except ImportError:
+    mdns = None
+
+try:
+    from pylotos.tui import AdminTUI
+except ImportError:
+    AdminTUI = None
+
+try:
+    from pylotos.web_service import WebService
+except ImportError:
+    WebService = None
 
 
 def _safe(fn, *args):
@@ -45,6 +80,76 @@ def _safe(fn, *args):
 def _safe_hal(name, *args):
     fn = getattr(hal, name, None)
     return _safe(fn, *args) if fn is not None else None
+
+
+class _HeadlessCanvas:
+    """No-op Canvas substitute when `display_ui` is omitted from the firmware."""
+
+    present = False
+    width = 0
+    height = 0
+    frame_seq = 0
+    buf = None
+    _band_h = 0
+
+    def render(self, fn=None, force=False):
+        return None
+
+    def invalidate(self):
+        return None
+
+    def capture_bands(self, fn=None, on_band=None):
+        return None
+
+
+class _HeadlessWebService:
+    """No-op WebService substitute when all `sys_web` submodules are omitted."""
+
+    running = False
+    admin_running = False
+    ssh_running = False
+
+    def start(self):
+        return False
+
+    def stop(self):
+        return None
+
+    def sync_admin(self):
+        return False
+
+    def stop_admin(self):
+        return None
+
+    def sync_ssh(self):
+        return False
+
+    def stop_ssh(self):
+        return None
+
+    def stop_all(self):
+        return None
+
+    def pump_admin_requests(self, admin, lan_ota):
+        return None
+
+    def poll_ui_events(self, cb):
+        return None
+
+    def ssh_connected(self):
+        return False
+
+    def ssh_read(self, n=64):
+        return b""
+
+    def ssh_write(self, data):
+        return 0
+
+    def ssh_win_size(self):
+        return (80, 24)
+
+    def ssh_disconnect_client(self):
+        return None
 
 
 def _encode_rle_band_py(scr_w, scr_h, x, y, w, h, buf):
@@ -83,18 +188,19 @@ class PylotOSShell:
     """Main event-loop controller unifying display UI, Admin services, SSH TUI, and USB TTY."""
 
     def __init__(self):
-        self.cv = Canvas()
+        self.cv = Canvas() if Canvas is not None else _HeadlessCanvas()
         self.running = False
         self.exit_reason = "repl"
         self._dirty = True
         self.admin = AdminController(self)
-        self._screens = {
-            "launcher": LauncherScreen(self),
-            "settings": ControlCenterScreen(self),
-            "diagnostics": DiagnosticsScreen(self),
-            "apps": AppRunnerScreen(self),
-        }
-        self.active_name = "launcher"
+        self._screens = {"apps": AppRunnerScreen(self)}
+        if LauncherScreen is not None:
+            self._screens["launcher"] = LauncherScreen(self)
+        if ControlCenterScreen is not None:
+            self._screens["settings"] = ControlCenterScreen(self)
+        if DiagnosticsScreen is not None:
+            self._screens["diagnostics"] = DiagnosticsScreen(self)
+        self.active_name = "launcher" if "launcher" in self._screens else "apps"
         self._modal = None
         self._identify_until_ms = 0
         self.app_running = False
@@ -106,7 +212,7 @@ class PylotOSShell:
         self._ssh_cli_buf = ""
         self.tty = USBTTYService(self)
         self.lan_ota = LanOtaServer(self)
-        self.web_svc = WebService(self)
+        self.web_svc = WebService(self) if WebService is not None else _HeadlessWebService()
         self.safe_mode = False
         self._post_health_ok = True
         self._boot_confirmed = False
@@ -208,6 +314,8 @@ class PylotOSShell:
         self._dirty = True
 
     def _draw_identify(self, cv):
+        if theme is None or draw_status_bar is None or draw_footer is None:
+            return
         wf, binfo = wifi.status(), hal.board_info()
         cv.fill(theme.BG_MIDNIGHT)
         draw_status_bar(cv, "LOCATE DEVICE")
@@ -219,6 +327,10 @@ class PylotOSShell:
 
     def request_confirmation(self, action, target="", source="LAN", timeout_ms=30000, on_result=None):
         """Show an on-device confirmation modal for a sensitive action."""
+        if ConfirmDialog is None:
+            if callable(on_result):
+                on_result(False)
+            return None
         self._modal = ConfirmDialog(action, target=target, source=source, timeout_ms=timeout_ms, on_result=on_result)
         self._dirty = True
         return self._modal
@@ -320,7 +432,7 @@ class PylotOSShell:
 
     def inject_key(self, key_code):
         """Inject a synthetic navigation key event into the active modal, UI screen, or running app."""
-        if not self.cv.present and self._modal is None:
+        if theme is None or (not self.cv.present and self._modal is None):
             return False
         evt = (theme.EVT_KEY_DOWN, key_code, "", 0, 0, 0)
         if self._modal is not None:
@@ -350,7 +462,7 @@ class PylotOSShell:
     def exit_to_repl(self):
         _safe_hal("display_stream", False)
         self.exit_reason, self.running = "repl", False
-        if self.cv.present:
+        if self.cv.present and theme is not None and draw_status_bar is not None:
             def _draw_repl_banner(c):
                 c.fill(theme.BG_MIDNIGHT)
                 draw_status_bar(c, "USB REPL Mode")
@@ -374,6 +486,10 @@ class PylotOSShell:
             return None
 
         if self._ssh_tui is None and not self._ssh_cli_mode:
+            if AdminTUI is None:
+                self._ssh_cli_mode = True
+                self.web_svc.ssh_write("pylot> ")
+                return None
             self._open_ssh_tui()
         if self._ssh_tui is not None and self._ssh_tui.active:
             cols, rows = ws.ssh_win_size()
@@ -417,6 +533,10 @@ class PylotOSShell:
                 if out:
                     ws.ssh_write(out.replace("\n", "\r\n") + "\r\n")
                 if action == "tui":
+                    if AdminTUI is None:
+                        self.web_svc.ssh_write("AdminTUI module not compiled in firmware.\r\n")
+                        self.web_svc.ssh_write("pylot> ")
+                        return None
                     self._ssh_cli_mode = False
                     self._open_ssh_tui()
                     return None
@@ -461,8 +581,10 @@ class PylotOSShell:
 
         wifi.start_rescue_ap_if_unconfigured()
         if wifi.is_ap_active():
-            captive_dns.start()
-            improv_ble.start()
+            if captive_dns is not None:
+                captive_dns.start()
+            if improv_ble is not None:
+                improv_ble.start()
 
         boot_held = bool(_safe_hal("boot_btn_pressed"))
         if boot_held and _safe_hal("has_cap", "sdcard"):
@@ -477,12 +599,22 @@ class PylotOSShell:
             except Exception:
                 pass
 
-        _safe(theme.theme_manager.set_theme, cfg.get("theme", "dark"))
+        if theme is not None:
+            _safe(theme.theme_manager.set_theme, cfg.get("theme", "dark"))
 
         target_boot_app = consume_boot_once_app() or (cfg.get("boot_app", "") if cfg.get("boot_mode", "launcher") == "app" else "")
         if target_boot_app and not boot_held and not self.safe_mode:
             try:
                 await self.start_app_async(target_boot_app, rollback_guard_ms=5000)
+            except ImportError as exc:
+                from pylotos import app_store
+
+                app_store.log_buf.append(
+                    "[AUTOSTART] paused {}: missing firmware module ({})".format(
+                        target_boot_app, exc
+                    ),
+                    "warn",
+                )
             except Exception as exc:
                 app_store.log_buf.append("[AUTOSTART] skipped {}: {}".format(target_boot_app, exc), "warn")
 
@@ -509,14 +641,14 @@ class PylotOSShell:
                         if ota_active or (woke and self._modal is None):
                             continue
                         if self._modal is not None:
-                            if not self.cv.present and evt[0] == theme.EVT_KEY_DOWN:
+                            if not self.cv.present and theme is not None and evt[0] == theme.EVT_KEY_DOWN:
                                 evt = (theme.EVT_KEY_DOWN, theme.KEY_ENTER, "y", 0, 0, 0)
                             if self._modal.handle_event(evt) is not None:
                                 self._modal = None
                                 if self.app_running:
                                     self.cv.invalidate()
                                     break
-                        elif evt[0] == theme.EVT_KEY_DOWN and evt[1] in (theme.KEY_HOME, theme.KEY_MENU):
+                        elif theme is not None and evt[0] == theme.EVT_KEY_DOWN and evt[1] in (theme.KEY_HOME, theme.KEY_MENU):
                             events.publish(TOPIC_INPUT_HOTKEY, {"key": evt[1]})
                             if evt[1] == theme.KEY_HOME:
                                 self.open_screen("launcher")
@@ -526,7 +658,7 @@ class PylotOSShell:
                         if self.app_running and self._modal is None:
                             break
 
-                if captive_dns.is_running:
+                if captive_dns is not None and captive_dns.is_running:
                     captive_dns.poll_once(4)
 
                 now = ticks_ms()
@@ -566,16 +698,17 @@ class PylotOSShell:
                             last_batt_sig = b_sig
                             events.publish(TOPIC_POWER_BATTERY, pwr)
                     if wifi.is_ap_active():
-                        if not captive_dns.is_running:
+                        if captive_dns is not None and not captive_dns.is_running:
                             captive_dns.start()
-                        if not improv_ble.is_running:
+                        if improv_ble is not None and not improv_ble.is_running:
                             improv_ble.start()
                     else:
-                        if captive_dns.is_running:
+                        if captive_dns is not None and captive_dns.is_running:
                             captive_dns.stop()
-                        if wifi.is_connected() and improv_ble.is_running:
+                        if wifi.is_connected() and improv_ble is not None and improv_ble.is_running:
                             improv_ble.stop()
-                    _safe(mdns.sync)
+                    if mdns is not None:
+                        _safe(mdns.sync)
                     want_lan = bool(cfg.get("lan_ota", True)) and net_up
                     if want_lan and not self.lan_ota.is_running:
                         try:
@@ -593,7 +726,12 @@ class PylotOSShell:
                     self._sync_net_svc("_admin_retry_after_ms", bool(cfg.get("admin_enabled", True)) and net_up, ws.admin_running, ws.sync_admin, ws.stop_admin, now)
                     self._sync_net_svc("_ssh_retry_after_ms", bool(cfg.get("ssh_enabled", False)) and net_up, ws.ssh_running, ws.sync_ssh, ws.stop_ssh, now)
 
-                    if not ota_active and wifi.is_connected() and git_sync.should_poll(now, True):
+                    if (
+                        not ota_active
+                        and wifi.is_connected()
+                        and git_sync is not None
+                        and git_sync.should_poll(now, True)
+                    ):
                         try:
                             await git_sync.sync_async(force=False, shell=self)
                         except Exception:
@@ -628,9 +766,12 @@ class PylotOSShell:
 
                 await asleep_ms(25)
         finally:
-            captive_dns.stop()
-            improv_ble.stop()
-            mdns.stop()
+            if captive_dns is not None:
+                captive_dns.stop()
+            if improv_ble is not None:
+                improv_ble.stop()
+            if mdns is not None:
+                mdns.stop()
             self.web_svc.stop_all()
             await self.lan_ota.stop()
 

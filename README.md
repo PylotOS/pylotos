@@ -151,7 +151,14 @@ cd pylotos
 
 # Inside an activated ESP-IDF v5.5.6 environment:
 python3 tools/build.py --board m5stack_core2
+
+# Customize compiled modules with presets, +/- deltas, or the interactive TUI:
+python3 tools/build.py --board m5stack_atoms3r --profile vision_camera --list-modules
+python3 tools/build.py --board m5stack_cardputer_adv --modules +camera,-nfc,-sshd
+python3 tools/build.py --board m5stack_atoms3r --configure
 ```
+
+Or trigger a cloud build without local ESP-IDF via GitHub Actions (`Custom Firmware Builder` / `custom-firmware.yml`). Use `pylot> modules` on the USB TTY to inspect compiled modules on any device.
 
 Build outputs are written to `dist/m5stack_core2/`:
 - `pylotos-m5stack_core2-<version>-full.bin` — Full merged image for initial USB / Web Flasher installation (`0x1000` on ESP32, `0x0` on ESP32-S3).

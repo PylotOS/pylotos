@@ -61,12 +61,17 @@ pytest -v
 python3 tools/build.py --build-recovery all
 
 # Build a board (e.g. Xtensa S3 or RISC-V C6 + NimBLE):
-python3 tools/build.py m5stack_cardputer_adv
-python3 tools/build.py m5stack_nanoc6
+python3 tools/build.py --board m5stack_cardputer_adv
+python3 tools/build.py --board m5stack_nanoc6
+
+# Modular firmware selection (presets, +/- deltas, interactive TUI, saved profiles):
+python3 tools/build.py --board m5stack_atoms3r --profile vision_camera --list-modules
+python3 tools/build.py --board m5stack_cardputer_adv --modules +camera,-nfc,-sshd
+python3 tools/build.py --board m5stack_atoms3r --configure
 
 # Opt-in security / sanitizer builds:
-python3 tools/build.py m5stack_cardputer_adv --security-profile hmac_nvs
-python3 tools/build.py m5stack_cardputer_adv --debug-sanitizers
+python3 tools/build.py --board m5stack_cardputer_adv --security-profile hmac_nvs
+python3 tools/build.py --board m5stack_cardputer_adv --debug-sanitizers
 ```
 
 ## 5. Developing & Testing Apps with `pylotos-sdk` + `pylotos-sim`

@@ -2,10 +2,16 @@ add_library(usermod_pylotos_web INTERFACE)
 
 target_sources(usermod_pylotos_web INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/mod_sys_web.c
-    ${CMAKE_CURRENT_LIST_DIR}/web_server.c
-    ${CMAKE_CURRENT_LIST_DIR}/acme_client.c
-    ${CMAKE_CURRENT_LIST_DIR}/sshd.c
 )
+if((NOT DEFINED PYLOTOS_MOD_WEB_UI OR PYLOTOS_MOD_WEB_UI) OR (NOT DEFINED PYLOTOS_MOD_WEB_ADMIN OR PYLOTOS_MOD_WEB_ADMIN))
+    target_sources(usermod_pylotos_web INTERFACE ${CMAKE_CURRENT_LIST_DIR}/web_server.c)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_ACME OR PYLOTOS_MOD_ACME)
+    target_sources(usermod_pylotos_web INTERFACE ${CMAKE_CURRENT_LIST_DIR}/acme_client.c)
+endif()
+if(NOT DEFINED PYLOTOS_MOD_SSHD OR PYLOTOS_MOD_SSHD)
+    target_sources(usermod_pylotos_web INTERFACE ${CMAKE_CURRENT_LIST_DIR}/sshd.c)
+endif()
 
 target_include_directories(usermod_pylotos_web INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}
