@@ -551,3 +551,16 @@ console.log("js_asym_ok");
 """
     res = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
     assert "js_asym_ok" in res.stdout
+
+
+def test_recovery_main_task_stack_safety() -> None:
+    """Guard against main_task 3.5 KiB stack overflow in `ota_1` Recovery under `-Os`."""
+    sdkcfg = (REPO_ROOT / "recovery" / "sdkconfig.defaults").read_text(encoding="utf-8")
+    assert "CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192" in sdkcfg
+
+    rec_c = (REPO_ROOT / "recovery" / "main" / "recovery_main.c").read_text(encoding="utf-8")
+    assert "static recovery_cfg_t rc;" in rec_c
+    assert "char pbody[1537];" not in rec_c
+    assert "static __attribute__((noinline)) push_result_t run_push_receiver(" in rec_c
+    assert "static __attribute__((noinline)) esp_err_t run_pull_ota(" in rec_c
+    assert "static __attribute__((noinline)) bool connect_wifi(" in rec_c

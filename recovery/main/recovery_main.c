@@ -197,7 +197,7 @@ static bool wifi_try_ssid(const char *ssid, const char *pass) {
     return (bits & WIFI_CONNECTED_BIT) != 0;
 }
 
-static bool connect_wifi(const recovery_cfg_t *rc) {
+static __attribute__((noinline)) bool connect_wifi(const recovery_cfg_t *rc) {
     const pylot_ota_wifi_cfg_t *w = &rc->wifi;
     if (w->wifi_ssid[0] == '\0' && w->wifi2_ssid[0] == '\0') {
         ESP_LOGE(TAG, "No Wi-Fi SSID configured in NVS");
@@ -293,7 +293,7 @@ static esp_err_t pull_http_event(esp_http_client_event_t *evt) {
     return ESP_OK;
 }
 
-static esp_err_t run_pull_ota(const esp_partition_t *ota0, const char *url,
+static __attribute__((noinline)) esp_err_t run_pull_ota(const esp_partition_t *ota0, const char *url,
                               const char *expected_sha, const char *expected_sig) {
     (void)expected_sig;
     char norm_sha[PYLOT_SHA256_HEX_LEN + 1];
@@ -441,7 +441,7 @@ static void gen_random_hex_16(char out[33]) {
     out[32] = '\0';
 }
 
-static push_result_t run_push_receiver(const esp_partition_t *ota0, const recovery_cfg_t *rc,
+static __attribute__((noinline)) push_result_t run_push_receiver(const esp_partition_t *ota0, const recovery_cfg_t *rc,
                                        bool rescue_mode, esp_err_t *out_err) {
     *out_err = ESP_ERR_TIMEOUT;
     char norm_sha[PYLOT_SHA256_HEX_LEN + 1] = { 0 };
@@ -585,7 +585,7 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
                 close(cli);
                 continue;
             }
-            char pbody[1537];
+            char *pbody = (char *)rx_buf;
             size_t have = hlen - (size_t)(body_start - hbuf);
             if (have > plen) {
                 have = plen;
@@ -811,7 +811,7 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(nerr);
 
-    recovery_cfg_t rc;
+    static recovery_cfg_t rc;
     load_recovery_cfg(&rc);
     ESP_LOGW(TAG, "PylotOS Recovery booted: state=%s retry=%u", pylot_ota_state_name(rc.state),
              (unsigned)rc.retry_cnt);
