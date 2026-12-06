@@ -114,7 +114,14 @@ typedef struct {
 } web_srv_slot_t;
 
 static void register_routes(httpd_handle_t srv, bool is_http);
+#if PYLOTOS_MOD_WEB_ADMIN
 static void register_admin_routes(httpd_handle_t srv, bool is_http);
+#else
+static void register_admin_routes(httpd_handle_t srv, bool is_http) {
+    (void)srv;
+    (void)is_http;
+}
+#endif
 
 static SemaphoreHandle_t s_lock = NULL;
 static QueueHandle_t s_evt_queue = NULL;
