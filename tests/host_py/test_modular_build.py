@@ -394,3 +394,17 @@ int main(void) {
         check=True,
     )
     subprocess.run([str(exe)], check=True)
+
+
+def test_all_kernel_python_files_registered_in_modules_registry():
+    """Ensure every Python file under `kernel/` is frozen by `tools/modules_registry.py`."""
+    reg_src = (REPO_ROOT / "tools" / "modules_registry.py").read_text(encoding="utf-8")
+    kernel_dir = REPO_ROOT / "kernel"
+    missing = []
+    for py_file in sorted(kernel_dir.rglob("*.py")):
+        rel = py_file.relative_to(kernel_dir).as_posix()
+        if rel.startswith("manifest"):
+            continue
+        if f'"{rel}"' not in reg_src:
+            missing.append(rel)
+    assert missing == [], f"Kernel Python files missing from modules_registry.py: {missing}"

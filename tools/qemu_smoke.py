@@ -29,6 +29,8 @@ PANIC_MARKERS = (
     "Core  0 panic'ed",
     "Core  1 panic'ed",
     "assert failed:",
+    "Traceback (most recent call last):",
+    "ImportError:",
 )
 
 

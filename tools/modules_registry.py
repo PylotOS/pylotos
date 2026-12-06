@@ -482,6 +482,7 @@ BUILD_PROFILES: dict[str, ProfileSpec] = {
 PROTECTED_FROZEN_CORE: tuple[str, ...] = (
     'include("$(PORT_DIR)/boards/manifest.py")',
     'module("pylotos/__init__.py", base_path=".")',
+    'module("pylotos/_compat.py", base_path=".")',
     'module("pylotos/os.py", base_path=".")',
     'module("pylotos/config.py", base_path=".")',
     'module("pylotos/post.py", base_path=".")',
