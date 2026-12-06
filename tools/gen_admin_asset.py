@@ -162,10 +162,19 @@ const GIT_F=[["g_rp","git_sync_repo","Git Repo (owner/repo)",0],["g_rf","git_syn
 function render(){
 if(!snap)return;
 const c=snap.config||{},m=snap.memory||{},p=snap.power||{},w=snap.wifi||{},ws=(snap.web&&snap.web.web)||{},ac=(snap.web&&snap.web.acme)||{},ad=(snap.web&&snap.web.admin)||{},sh=(snap.web&&snap.web.ssh)||{},ot=snap.ota||{},root=$("content");
-if(tab==="dash"){
+const SB=(en,run)=>run?'<span style="color:#22c55e;font-weight:700">RUNNING</span>':(en?'<span style="color:#f59e0b;font-weight:700">PAUSED (Reboot/DMA)</span>':'<span style="opacity:.5">OFF</span>');
 const httpsSkip=(c.admin_https&&!ad.https_running)||(c.web_https&&!ws.https_running);
+const sshSkip=Boolean(c.ssh_enabled&&!sh.running);
 const lowDma=(m.psram_kb||0)===0&&m.dma_free_kb!==undefined&&m.dma_free_kb<12;
+const svcRows=
+KV("Admin HTTP / HTTPS",":"+E(ad.http_port||8080)+" "+SB(c.admin_enabled!==false,ad.http_running)+" · :"+E(ad.https_port||8443)+" "+SB(c.admin_https,ad.https_running))+
+KV("App Web UI HTTP / HTTPS",":"+E(ws.http_port||80)+" "+SB(c.web_ui,ws.http_running)+" · :"+E(ws.https_port||443)+" "+SB(c.web_https,ws.https_running))+
+KV("Native C SSHv2 ("+E(c.ssh_user||"admin")+")",":"+E(sh.port||c.ssh_port||22)+" "+SB(c.ssh_enabled,sh.running))+
+KV("Telnet CLI (Unencrypted)",":"+E(c.telnet_port||23)+" "+SB(c.telnet_enabled,c.telnet_enabled))+
+KV("Fleet REST / OTA API",":8266 "+SB(c.lan_ota,c.lan_ota));
+if(tab==="dash"){
 const warn=(httpsSkip?'<div class="card" style="border-color:var(--warn,#f59e0b);color:var(--warn,#f59e0b)"><strong>HTTPS paused (low DMA RAM):</strong> 0-PSRAM board needs ~35 KB DMA per TLS server. Using HTTP :'+E(ad.http_port||8080)+' to keep Wi-Fi &amp; OTA stable.</div>':'')+
+(sshSkip?'<div class="card" style="border-color:var(--warn,#f59e0b);color:var(--warn,#f59e0b)"><strong>SSHv2 (:22) enabled but paused (low DMA RAM):</strong> Reboot device to start SSHv2 with fresh DMA headroom, or use Telnet (:23).</div>':'')+
 (lowDma?'<div class="card" style="border-color:var(--danger,#ef4444);color:var(--danger,#ef4444)"><strong>Low DMA RAM ('+E(m.dma_free_kb)+' KB free, 0 PSRAM):</strong> Disable HTTPS (:8443/:443) or Web UI (:80) in <em>3. Ports, SSL, SSH</em> to avoid Wi-Fi/TCP stalls.</div>':'');
 root.innerHTML=warn+'<div class="grid">'+
 CD("Free Heap / DMA / PSRAM",'<div class="mval">'+E(m.heap_free_kb||0)+' KB</div><div class="sub">DMA '+E(m.dma_free_kb??"?")+" KB · Min "+E(m.heap_min_kb||0)+" KB · PSRAM "+E(m.psram_kb||0)+" KB"+((m.oom_count||0)?" · OOM "+E(m.oom_count):"")+"</div>")+
@@ -173,11 +182,7 @@ CD("Network",'<div class="mval">'+E(w.ip||"Offline")+'</div><div class="sub">'+E
 CD("Power",'<div class="mval">'+(p.present?E(p.battery_pct+"%"):"USB")+'</div><div class="sub">'+(p.present?E(p.battery_mv+" mV · "+(p.pmic||"")):"External Power")+"</div>")+
 CD("Firmware & Dual-OTA",'<div class="mval">'+E(ot.running_slot||"ota_0")+'</div><div class="sub">v'+E(snap.version||"")+" · "+E(c.ota_channel||"stable")+"</div>")+
 "</div>"+CD("Active Ports & Core 0 Services",
-KV("Admin Panel (HTTP / HTTPS)",":"+E(ad.http_port||8080)+" "+(ad.http_running?"ON":"OFF")+" / :"+E(ad.https_port||8443)+" "+(ad.https_running?"ON":"OFF"))+
-KV("App Web UI (HTTP / HTTPS)",":"+E(ws.http_port||80)+" "+(ws.http_running?"ON":"OFF")+" / :"+E(ws.https_port||443)+" "+(ws.https_running?"ON":"OFF"))+
-KV("Native C SSHv2 Server",":"+E(sh.port||22)+" "+(sh.running?"ON":"OFF")+" ("+E(c.ssh_user||"admin")+")")+
-KV("Telnet CLI (Unencrypted)",":"+E(c.telnet_port||23)+" "+(c.telnet_enabled?"ON":"OFF"))+
-KV("Fleet REST / OTA API",":8266 "+(c.lan_ota?"ON":"OFF"))+
+svcRows+
 KV("TLS Certificate / ACME",(ws.has_cert?(ws.cert_self_signed?"Self-Signed":"CA Valid"):"None")+" · ACME "+E(ac.state||"idle"))+
 RW(B("actLoc","Locate Device","gold")+B("actNtp","Sync NTP")+B("actReb","Reboot","danger")));
 ON("actLoc",()=>runAct("locate"));ON("actNtp",()=>runAct("ntp_sync"));ON("actReb",()=>{if(confirm("Reboot device now?"))runAct("reboot");});
@@ -191,13 +196,16 @@ root.querySelectorAll("[data-join]").forEach(el=>el.onclick=()=>{$("n_s1").value
 ON("saveNet",()=>savePatch(CF(NET_F)));
 }else if(tab==="svc"){
 const noPsram=(m.psram_kb||0)===0;
-const svcNote=noPsram?'<p class="sub"><strong>0-PSRAM board (DMA '+E(m.dma_free_kb??"?")+' KB free):</strong> HTTPS/TLS (:8443/:443) uses the most DMA RAM (~35 KB each) and is auto-paused if DMA &lt; 64 KB. Plain HTTP (:8080, :8266) has the smallest footprint.</p>':'';
-root.innerHTML=CD("Service Ports (Core 0 Native C)",svcNote+RF(SVC_F,c))+
+const svcNote=noPsram?'<p class="sub"><strong>0-PSRAM board (DMA '+E(m.dma_free_kb??"?")+' KB free):</strong> HTTPS/TLS (:8443/:443) uses the most DMA RAM (~35 KB each) and is auto-paused if DMA &lt; 64 KB. Plain HTTP (:8080, :8266) and Telnet (:23) have the smallest footprint.</p>':'';
+const needReb=(httpsSkip||sshSkip)?RW(B("svcReb","Reboot to Apply Paused Services","gold")):"";
+root.innerHTML=CD("Live Service Status (Running vs Configured)",svcRows+needReb)+
+CD("Service Ports (Core 0 Native C)",svcNote+RF(SVC_F,c))+
 CD("Let's Encrypt ACME v2 & TLS Certificates",
 KV("Active Cert",ws.has_cert?(E(ws.cert_subject||"Installed")+" ("+E(ws.cert_days_left)+"d)"):"None")+
 KV("ACME Status",E(ac.state||"idle")+(ac.last_error?" · "+E(ac.last_error):""))+
 '<div class="mt">'+RF(ACME_F,c)+"</div>"+RW(B("saveSvc","Save Ports & ACME","primary")+B("actRenew","Renew SSL Now","gold")+B("actSS","Gen Self-Signed")))+
 CD("Upload Custom PEM Certificate & Key",'<div class="grid2"><div class="fld"><label>Certificate Chain PEM</label><textarea id="pemCert" placeholder="-----BEGIN CERTIFICATE-----"></textarea></div><div class="fld"><label>Private Key PEM</label><textarea id="pemKey" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></div></div>'+B("btnPem","Install PEM Certificate"));
+ON("svcReb",()=>{if(confirm("Reboot device now to apply paused services?"))runAct("reboot");});
 ON("saveSvc",()=>savePatch(CF(SVC_F.concat(ACME_F))));ON("actRenew",()=>runAct("acme_renew"));
 ON("actSS",()=>runAct("self_signed",{domain:$("a_dom").value.trim()}));
 ON("btnPem",()=>runAct("install_cert",{cert_pem:$("pemCert").value,key_pem:$("pemKey").value}));
