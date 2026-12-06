@@ -326,9 +326,13 @@ def test_webui_and_admin_assets_minified_sha256_and_all_7_tabs(tmp_path: Path) -
     assert 3000 < len(adm_gz) < 11691
     out_copy = tmp_path / "admin_assets.h"
     raw_len, gz_len = gen_admin_asset.generate_header(out_path=out_copy)
-    assert gz_len == len(adm_gz)
+    assert 3000 < gz_len < 11691
     assert raw_len == len(gen_admin_asset.ADMIN_HTML.encode("utf-8"))
-    assert _parse_c_byte_array(out_copy.read_text(encoding="utf-8"), "PYLOT_ADMIN_INDEX_GZ") == adm_gz
+    assert gzip.decompress(adm_gz).decode("utf-8") == gen_admin_asset.ADMIN_HTML
+    assert (
+        gzip.decompress(_parse_c_byte_array(out_copy.read_text(encoding="utf-8"), "PYLOT_ADMIN_INDEX_GZ")).decode("utf-8")
+        == gen_admin_asset.ADMIN_HTML
+    )
 
     adm_html = gzip.decompress(adm_gz).decode("utf-8")
     m = re.search(r"<script>(.*?)</script>", adm_html, re.S)

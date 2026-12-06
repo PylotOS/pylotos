@@ -163,8 +163,12 @@ function render(){
 if(!snap)return;
 const c=snap.config||{},m=snap.memory||{},p=snap.power||{},w=snap.wifi||{},ws=(snap.web&&snap.web.web)||{},ac=(snap.web&&snap.web.acme)||{},ad=(snap.web&&snap.web.admin)||{},sh=(snap.web&&snap.web.ssh)||{},ot=snap.ota||{},root=$("content");
 if(tab==="dash"){
-root.innerHTML='<div class="grid">'+
-CD("Free Heap / PSRAM",'<div class="mval">'+E(m.heap_free_kb||0)+' KB</div><div class="sub">Min '+E(m.heap_min_kb||0)+" KB · PSRAM "+E(m.psram_kb||0)+" KB</div>")+
+const httpsSkip=(c.admin_https&&!ad.https_running)||(c.web_https&&!ws.https_running);
+const lowDma=(m.psram_kb||0)===0&&m.dma_free_kb!==undefined&&m.dma_free_kb<12;
+const warn=(httpsSkip?'<div class="card" style="border-color:var(--warn,#f59e0b);color:var(--warn,#f59e0b)"><strong>HTTPS paused (low DMA RAM):</strong> 0-PSRAM board needs ~35 KB DMA per TLS server. Using HTTP :'+E(ad.http_port||8080)+' to keep Wi-Fi &amp; OTA stable.</div>':'')+
+(lowDma?'<div class="card" style="border-color:var(--danger,#ef4444);color:var(--danger,#ef4444)"><strong>Low DMA RAM ('+E(m.dma_free_kb)+' KB free, 0 PSRAM):</strong> Disable HTTPS (:8443/:443) or Web UI (:80) in <em>3. Ports, SSL, SSH</em> to avoid Wi-Fi/TCP stalls.</div>':'');
+root.innerHTML=warn+'<div class="grid">'+
+CD("Free Heap / DMA / PSRAM",'<div class="mval">'+E(m.heap_free_kb||0)+' KB</div><div class="sub">DMA '+E(m.dma_free_kb??"?")+" KB · Min "+E(m.heap_min_kb||0)+" KB · PSRAM "+E(m.psram_kb||0)+" KB"+((m.oom_count||0)?" · OOM "+E(m.oom_count):"")+"</div>")+
 CD("Network",'<div class="mval">'+E(w.ip||"Offline")+'</div><div class="sub">'+E(w.ap_active?("Rescue AP: "+w.ap_ssid):(w.ssid||"No SSID"))+" · "+E(c.ip_mode||"dhcp").toUpperCase()+"</div>")+
 CD("Power",'<div class="mval">'+(p.present?E(p.battery_pct+"%"):"USB")+'</div><div class="sub">'+(p.present?E(p.battery_mv+" mV · "+(p.pmic||"")):"External Power")+"</div>")+
 CD("Firmware & Dual-OTA",'<div class="mval">'+E(ot.running_slot||"ota_0")+'</div><div class="sub">v'+E(snap.version||"")+" · "+E(c.ota_channel||"stable")+"</div>")+
@@ -185,7 +189,9 @@ ON("btnReconn",()=>runAct("wifi_reconnect"));
 root.querySelectorAll("[data-join]").forEach(el=>el.onclick=()=>{$("n_s1").value=el.dataset.join;$("n_p1").focus();});
 ON("saveNet",()=>savePatch(CF(NET_F)));
 }else if(tab==="svc"){
-root.innerHTML=CD("Service Ports (Core 0 Native C)",RF(SVC_F,c))+
+const noPsram=(m.psram_kb||0)===0;
+const svcNote=noPsram?'<p class="sub"><strong>0-PSRAM board (DMA '+E(m.dma_free_kb??"?")+' KB free):</strong> HTTPS/TLS (:8443/:443) uses the most DMA RAM (~35 KB each) and is auto-paused if DMA &lt; 64 KB. Plain HTTP (:8080, :8266) has the smallest footprint.</p>':'';
+root.innerHTML=CD("Service Ports (Core 0 Native C)",svcNote+RF(SVC_F,c))+
 CD("Let's Encrypt ACME v2 & TLS Certificates",
 KV("Active Cert",ws.has_cert?(E(ws.cert_subject||"Installed")+" ("+E(ws.cert_days_left)+"d)"):"None")+
 KV("ACME Status",E(ac.state||"idle")+(ac.last_error?" · "+E(ac.last_error):""))+

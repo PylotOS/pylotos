@@ -78,8 +78,8 @@ static const char *TAG = "pylotos_web";
 #define PYLOT_HTTP_MAX_SOCKETS      3
 #define PYLOT_ADMIN_HTTP_MAX_SOCK   3
 #endif
-#define PYLOT_HTTPS_MIN_DMA_BYTES   36864u
-#define PYLOT_HTTPS_MIN_BLOCK_BYTES 24576u
+#define PYLOT_HTTPS_MIN_DMA_BYTES   65536u
+#define PYLOT_HTTPS_MIN_BLOCK_BYTES 32768u
 
 static bool has_dma_headroom_for_https(uint16_t port) {
     size_t dma_free = heap_caps_get_free_size(MALLOC_CAP_DMA);
