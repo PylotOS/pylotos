@@ -1045,6 +1045,7 @@ def test_bug_m3_1_real_http_event_handlers_mod_sys_ota_and_recovery(tmp_path: Pa
         "    MP_QSTR_http_get, MP_QSTR_verify_ecdsa, MP_QSTR_running_slot,\n"
         "    MP_QSTR_boot_slot, MP_QSTR_next_slot, MP_QSTR_state,\n"
         "    MP_QSTR_rollback_pending, MP_QSTR_slot_size,\n"
+        "    MP_QSTR_get_channel, MP_QSTR_set_channel, MP_QSTR_compare_versions,\n"
         "};\n"
         "extern const mp_obj_type_t mp_type_module;\n"
         "extern const mp_obj_type_t mp_type_dict;\n"

@@ -193,7 +193,8 @@ def channel_from_version(version):
 
 def compare_versions(a, b):
     """Compare two versions numerically (`-1` if `a < b`, `0` if eq, `1` if `a > b`)."""
-    cmp_fn = getattr(sys_ota, "compare_versions", None)
+    _ota_c = globals().get("sys_ota")
+    cmp_fn = getattr(_ota_c, "compare_versions", None) if _ota_c is not None else None
     if cmp_fn is not None:
         try:
             return int(cmp_fn(str(a), str(b)))

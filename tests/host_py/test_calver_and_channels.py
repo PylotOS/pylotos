@@ -145,6 +145,10 @@ def test_ota_cross_channel_downgrade_and_cli_channel(monkeypatch) -> None:
     from pylotos import ota as ota_mod
     from pylotos import tty as tty_mod
 
+    monkeypatch.setattr(ota_mod, "hal", hal_stub)
+    monkeypatch.setattr(ota_mod, "sys_ota", ota_stub)
+    monkeypatch.setattr(tty_mod, "hal", hal_stub)
+
     # 1. Cross-channel downgrade: running 2027.1.0.dev20261206 (devel) -> target 2026.12.0 (stable) MUST be allowed
     stable_manifest = {
         "channel": "stable",
