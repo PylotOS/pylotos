@@ -7,32 +7,6 @@ Automatically skipped when `mpremote` enters Raw REPL mode.
 
 import os
 
-_LEGACY_SAMPLE_APP = """\"\"\"Sample PylotOS app (`/apps/hello_pylot.py`).\"\"\"
-import time
-import hal
-from pylotos.ui import theme
-
-
-def run(cv):
-    if hal.has_cap("audio"):
-        hal.beep(880, 45, 35)
-    if cv and cv.present:
-        def _draw(c):
-            c.fill(theme.BG_MIDNIGHT)
-            c.fill_rect(0, 0, c.width, 16, theme.BG_DARK)
-            c.text_center("HELLO PYLOTOS!", 4, theme.GOLD_HI)
-            c.text_center(hal.board_info()["board_name"], c.height // 2 - 8, theme.CYAN)
-            c.text_center("Press any key to exit", c.height - 14, theme.MUTED)
-        cv.render(_draw)
-        for _ in range(200):
-            evt = hal.input_poll()
-            if evt and evt[0] in (1, 3):
-                break
-            time.sleep_ms(50)
-    else:
-        print("Hello from PylotOS app on", hal.board_info()["board_name"])
-"""
-
 _SAMPLE_APP = """\"\"\"Sample PylotOS app (`/apps/hello_pylot.py`).\"\"\"
 try:
     import asyncio
@@ -67,18 +41,22 @@ async def run(cv):
 
 def _ensure_apps_dir():
     try:
-        entries = os.listdir("/")
-        if "apps" not in entries:
+        if "apps" not in os.listdir("/"):
             os.mkdir("/apps")
-        if "hello_pylot.py" not in os.listdir("/apps"):
-            with open("/apps/hello_pylot.py", "w") as fp:
-                fp.write(_SAMPLE_APP)
-        else:
-            with open("/apps/hello_pylot.py", "r") as fp:
+        path = "/apps/hello_pylot.py"
+        need_write = "hello_pylot.py" not in os.listdir("/apps")
+        if not need_write:
+            with open(path, "r") as fp:
                 existing = fp.read()
-            if existing == _LEGACY_SAMPLE_APP:
-                with open("/apps/hello_pylot.py", "w") as fp:
-                    fp.write(_SAMPLE_APP)
+            need_write = (
+                len(existing) == 818
+                and "import time\n" in existing
+                and "def run(cv):" in existing
+                and "time.sleep_ms(50)" in existing
+            )
+        if need_write:
+            with open(path, "w") as fp:
+                fp.write(_SAMPLE_APP)
     except Exception:
         pass
 

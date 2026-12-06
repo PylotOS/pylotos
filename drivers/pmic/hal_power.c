@@ -275,6 +275,7 @@ const hal_pmic_ops_t *hal_power_bind(const hal_power_cfg_t *cfg, const char **ou
     const hal_pmic_ops_t *ops = &s_gpio_pmic_ops;
     s_gpio_pmic_ops.name = "USB_DIRECT";
 
+#if PYLOTOS_HAS_AXP_PMIC
     if (cfg->kind == HAL_PWR_AXP_AUTODETECT && hal_i2c_bus_is_ready(cfg->i2c_port)) {
         if (hal_axp2101_probe(cfg->i2c_port, cfg->pmic_i2c_addr)) {
             ops = hal_axp2101_bind(cfg);
@@ -287,7 +288,11 @@ const hal_pmic_ops_t *hal_power_bind(const hal_power_cfg_t *cfg, const char **ou
                 *out_hw_rev = "v1.0";
             }
         }
-    } else if (cfg->kind == HAL_PWR_GPIO_ADC) {
+    } else
+#else
+    (void)out_hw_rev;
+#endif
+    if (cfg->kind == HAL_PWR_GPIO_ADC) {
         s_gpio_pmic_ops.name = (cfg->bat_adc_gpio >= 0)
                                    ? "GPIO_ADC"
                                    : ((cfg->bl_i2c_addr != 0) ? "I2C_BL" : "GPIO_BL");

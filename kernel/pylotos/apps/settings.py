@@ -9,7 +9,8 @@ Supports optional on-device PIN lock (`ui_pin_lock`) backed by `admin_pass`.
 
 import hal
 
-from pylotos.admin import AdminController
+from pylotos._compat import hard_reset
+from pylotos.admin import CATEGORIES, AdminController
 from pylotos.config import cfg
 from pylotos.ota import ota_mgr
 from pylotos.ui import (
@@ -30,6 +31,31 @@ from pylotos.ui import (
 )
 from pylotos.ui.widgets import MenuList, TextInputModal, draw_footer, draw_status_bar
 from pylotos.wifi import wifi
+
+_CAT_BY_ID = {}
+for _c in CATEGORIES:
+    _CAT_BY_ID[_c["id"]] = _c
+
+_CAT_HDR = {
+    "overview": ("Overview", "Overview"),
+    "network": ("Network & IP", "Network & IP"),
+    "services": ("Ports & TLS", "Ports, SSL & SSH"),
+    "security": ("Security", "Security & PIN"),
+    "firmware": ("Firmware & OTA", "Firmware & Boot"),
+    "hardware": ("Display & Power", "Display & Power"),
+    "system": ("Apps & System", "Apps, Git & System"),
+}
+
+
+class _Cb:
+    """Zero-closure bound callable replacing per-widget lambdas on MicroPython."""
+
+    def __init__(self, fn, *args):
+        self._fn = fn
+        self._args = args
+
+    def __call__(self, *more):
+        return self._fn(*(self._args + more))
 
 
 class ControlCenterScreen:
@@ -65,9 +91,7 @@ class ControlCenterScreen:
 
     def _overview_badge(self):
         pwr = hal.power_status() if hasattr(hal, "power_status") else {}
-        if pwr.get("present"):
-            return "{}%".format(pwr.get("battery_pct", 0))
-        return "Live"
+        return "{}%".format(pwr.get("battery_pct", 0)) if pwr.get("present") else "Live"
 
     def _net_badge(self):
         st = wifi.status()
@@ -106,12 +130,21 @@ class ControlCenterScreen:
     def _sys_badge(self):
         return "Git" if cfg.get("git_sync_enabled", False) else "Tools"
 
+    def _close_sub_app(self):
+        if self._sub_app is not None:
+            if hasattr(self._sub_app, "close"):
+                try:
+                    self._sub_app.close()
+                except Exception:
+                    pass
+            self._sub_app = None
+        self._active_cat = None
+
     def refresh(self):
         """Reset transient sub-views and enforce optional Display PIN Lock."""
         self._scan_menu = None
         self._join_modal = None
-        self._sub_app = None
-        self._active_cat = None
+        self._close_sub_app()
         if cfg.get("ui_pin_lock", False) and cfg.effective_admin_pass() and not self._unlocked:
             self._pin_modal = TextInputModal("Control PIN", "", password=True)
         else:
@@ -120,14 +153,16 @@ class ControlCenterScreen:
     def lock(self):
         """Re-lock the Control Center PIN gate."""
         self._unlocked = False
-        self._sub_app = None
-        self._active_cat = None
+        self._close_sub_app()
 
     def _show_toast(self, msg):
         self._toast = str(msg or "")[:28]
         self._toast_ticks = 22
         if self._sub_app is not None:
             self._sub_app.toast(self._toast)
+
+    def _get_b(self, key, default):
+        return bool(cfg.get(key, default))
 
     def _apply_kv(self, key, val):
         try:
@@ -136,6 +171,9 @@ class ControlCenterScreen:
         except Exception as exc:
             self._show_toast(str(exc))
 
+    def _apply_i(self, key, val):
+        self._apply_kv(key, int(val))
+
     def _exec_action(self, act_name, args=None):
         try:
             res = self._admin.run_action(act_name, args)
@@ -143,29 +181,53 @@ class ControlCenterScreen:
             if act_name == "ota_check" and res.get("release"):
                 msg = "Latest " + str(res["release"].get("release_version", ""))
             elif act_name == "i2c_scan":
-                msg = "I2C0: {} devs".format(len(res.get("devices", [])))
+                msg = "I2C0: {} devs".format(len(res.get("devices", ())))
             self._show_toast(msg)
             if res.get("action") == "reboot":
-                try:
-                    import machine  # type: ignore
-
-                    machine.reset()
-                except Exception:
-                    pass
+                hard_reset()
             return res
         except Exception as exc:
             self._show_toast(str(exc))
             return None
 
+    def _on_confirm_res(self, act_name, args, ok):
+        if ok:
+            self._exec_action(act_name, args)
+
     def _confirm_action(self, title, target, act_name, args=None):
-        if self._sub_app is None:
+        if self._sub_app is not None:
+            self._sub_app.confirm(title, target=target, on_result=_Cb(self._on_confirm_res, act_name, args))
+
+    def _append_cat_fields(self, cat_id, items, cv=None):
+        cat = _CAT_BY_ID.get(cat_id)
+        if not cat:
             return
-
-        def _on_res(ok):
-            if ok:
-                self._exec_action(act_name, args)
-
-        self._sub_app.confirm(title, target=target, on_result=_on_res)
+        for f in cat["fields"]:
+            ft, lbl = f["kind"], f["label"]
+            if ft == "action":
+                act = f["action"]
+                if act == "wifi_scan":
+                    items.append(Button(lbl, on_click=_Cb(self._start_wifi_scan, cv or self.shell.cv), variant="primary"))
+                elif f.get("confirm"):
+                    items.append(Button(lbl, on_click=_Cb(self._confirm_action, act, lbl, act), variant="danger" if act in ("factory_reset", "ota_rollback") else "secondary"))
+                else:
+                    args = {"force": True} if act == "git_sync" else ({"port": 0} if act == "i2c_scan" else None)
+                    var = "danger" if act == "revoke_sessions" else ("primary" if act in ("locate", "acme_renew", "ota_check", "git_sync") else "secondary")
+                    items.append(Button(lbl, on_click=_Cb(self._exec_action, act, args), variant=var))
+                continue
+            key = f["key"]
+            if ft == "bool":
+                items.append(Switch(lbl, value=_Cb(self._get_b, key, False), on_change=_Cb(self._apply_kv, key)))
+            elif ft == "select":
+                opts = f.get("options") or ()
+                items.append(Select(lbl, value=_Cb(cfg.get, key, opts[0] if opts else ""), options=opts, on_change=_Cb(self._apply_kv, key)))
+            elif ft == "int":
+                mn, mx, step = int(f.get("min", 0)), int(f.get("max", 100)), int(f.get("step", 1))
+                items.append(Slider(lbl, value=_Cb(cfg.get, key, mn), min=mn, max=mx, step=step, unit=f.get("unit", ""), on_change=_Cb(self._apply_i, key)))
+            else:
+                val_fn = cfg.effective_admin_pass if key == "admin_pass" else _Cb(cfg.get, key, "")
+                pw = ft == "password"
+                items.append(TextField(lbl, value=val_fn, password=pw, placeholder="(empty)" if pw else "(unset)", on_change=_Cb(self._apply_kv, key), id=key))
 
     def _start_wifi_scan(self, cv):
         if cv and cv.present:
@@ -179,250 +241,80 @@ class ControlCenterScreen:
         nets = wifi.scan()
         rows = [("<- Back", "", "__back__")]
         for ap in nets:
-            tag = "{}dB{}".format(ap["rssi"], "" if ap["open"] else "*")
-            rows.append((ap["ssid"], tag, ap))
+            rows.append((ap["ssid"], "{}dB{}".format(ap["rssi"], "" if ap["open"] else "*"), ap))
         if not nets:
             rows.append(("(No APs found)", "", "__back__"))
         self._scan_menu = MenuList("Select Wi-Fi", rows, "Enter:Join  Esc:Back")
 
     def open_category(self, cat_id, cv=None):
         """Build and open a `pylotos.ui.App` sub-screen for one of the 7 Control Center modules."""
+        self._close_sub_app()
         self._active_cat = cat_id
         snap = self._admin.get_full_snapshot()
-        b = snap.get("board", {})
-        m = snap.get("memory", {})
-        p = snap.get("power", {})
-        w = snap.get("wifi", {})
-        ot = snap.get("ota", {})
+        b, m, p, w, ot = snap.get("board", {}), snap.get("memory", {}), snap.get("power", {}), snap.get("wifi", {}), snap.get("ota", {})
         st = (snap.get("apps") or {}).get("storage", {})
-        ws = (snap.get("web") or {}).get("web", {})
-        ac = (snap.get("web") or {}).get("acme", {})
+        ws, ac = (snap.get("web") or {}).get("web", {}), (snap.get("web") or {}).get("acme", {})
+        items = []
 
         if cat_id == "overview":
-            bat_val = "{}%".format(p.get("battery_pct", 0)) if p.get("present") else "USB"
-            scr = Screen(
-                "Overview",
-                children=[
-                    Grid(
-                        cols=2,
-                        children=[
-                            Metric("Free RAM", m.get("heap_free_kb", 0), unit="KB", accent="cyan"),
-                            Metric("Power", bat_val, accent="gold"),
-                        ],
-                    ),
-                    Card(
-                        "Device Status",
-                        children=[
-                            KeyValue("Board", b.get("board_name", "PylotOS")),
-                            KeyValue("IP", w.get("ip", "") or "Offline", accent="cyan"),
-                            KeyValue("OTA Slot", ot.get("running_slot", "ota_0"), accent="gold"),
-                            StatusBadge(
-                                "Admin Web",
-                                ":{}".format(cfg.get("admin_http_port", 8080)) if cfg.get("admin_enabled", True) else "OFF",
-                                tone="ok" if cfg.get("admin_enabled", True) else "warn",
-                            ),
-                        ],
-                    ),
-                    Slider(
-                        "Brightness",
-                        value=lambda: cfg.get("brightness", 80),
-                        min=10,
-                        max=100,
-                        step=10,
-                        unit="%",
-                        on_change=lambda v: self._apply_kv("brightness", int(v)),
-                    ),
-                    Switch(
-                        "System Sound",
-                        value=lambda: bool(cfg.get("sound", True)),
-                        on_change=lambda v: self._apply_kv("sound", v),
-                    ),
-                    Button("Locate Device", on_click=lambda: self._exec_action("locate"), variant="primary"),
-                ],
-            )
-            title = "Overview"
-
+            adm_on = cfg.get("admin_enabled", True)
+            items = [
+                Grid(cols=2, children=[
+                    Metric("Free RAM", m.get("heap_free_kb", 0), unit="KB", accent="cyan"),
+                    Metric("Power", "{}%".format(p.get("battery_pct", 0)) if p.get("present") else "USB", accent="gold"),
+                ]),
+                Card("Device Status", children=[
+                    KeyValue("Board", b.get("board_name", "PylotOS")),
+                    KeyValue("IP", w.get("ip", "") or "Offline", accent="cyan"),
+                    KeyValue("OTA Slot", ot.get("running_slot", "ota_0"), accent="gold"),
+                    StatusBadge("Admin Web", ":{}".format(cfg.get("admin_http_port", 8080)) if adm_on else "OFF", tone="ok" if adm_on else "warn"),
+                ]),
+                Slider("Brightness", value=_Cb(cfg.get, "brightness", 80), min=10, max=100, step=10, unit="%", on_change=_Cb(self._apply_i, "brightness")),
+                Switch("System Sound", value=_Cb(self._get_b, "sound", True), on_change=_Cb(self._apply_kv, "sound")),
+                Button("Locate Device", on_click=_Cb(self._exec_action, "locate", None), variant="primary"),
+            ]
         elif cat_id == "network":
-            scr = Screen(
-                "Network & IP",
-                children=[
-                    StatusBadge(
-                        "Wi-Fi",
-                        "Rescue AP" if w.get("ap_active") else (w.get("ip", "") or "Offline"),
-                        tone="ok" if w.get("connected") else ("warn" if w.get("ap_active") else "err"),
-                    ),
-                    Button("Scan 2.4 GHz APs", on_click=lambda: self._start_wifi_scan(cv or self.shell.cv), variant="primary"),
-                    Button("Reconnect Now", on_click=lambda: self._exec_action("wifi_reconnect"), variant="secondary"),
-                    TextField(
-                        "Primary SSID",
-                        value=lambda: cfg.get("wifi_ssid", ""),
-                        placeholder="(unset)",
-                        on_change=lambda v: self._apply_kv("wifi_ssid", v),
-                        id="wifi_ssid",
-                    ),
-                    TextField(
-                        "Primary Pass",
-                        value=lambda: cfg.get("wifi_pass", ""),
-                        password=True,
-                        placeholder="(empty)",
-                        on_change=lambda v: self._apply_kv("wifi_pass", v),
-                        id="wifi_pass",
-                    ),
-                    TextField(
-                        "Backup SSID",
-                        value=lambda: cfg.get("wifi2_ssid", ""),
-                        placeholder="(unset)",
-                        on_change=lambda v: self._apply_kv("wifi2_ssid", v),
-                    ),
-                    TextField(
-                        "Backup Pass",
-                        value=lambda: cfg.get("wifi2_pass", ""),
-                        password=True,
-                        placeholder="(empty)",
-                        on_change=lambda v: self._apply_kv("wifi2_pass", v),
-                    ),
-                    Select(
-                        "IPv4 Mode",
-                        value=lambda: cfg.get("ip_mode", "dhcp"),
-                        options=("dhcp", "static"),
-                        on_change=lambda v: self._apply_kv("ip_mode", v),
-                    ),
-                    TextField("Static IP", value=lambda: cfg.get("ip_addr", ""), on_change=lambda v: self._apply_kv("ip_addr", v)),
-                    TextField("Netmask", value=lambda: cfg.get("ip_mask", "255.255.255.0"), on_change=lambda v: self._apply_kv("ip_mask", v)),
-                    TextField("Gateway", value=lambda: cfg.get("ip_gw", ""), on_change=lambda v: self._apply_kv("ip_gw", v)),
-                    TextField("Primary DNS", value=lambda: cfg.get("ip_dns1", "1.1.1.1"), on_change=lambda v: self._apply_kv("ip_dns1", v)),
-                    TextField("Hostname", value=lambda: cfg.get("hostname", ""), on_change=lambda v: self._apply_kv("hostname", v)),
-                    TextField("NTP Server", value=lambda: cfg.get("ntp_server", "pool.ntp.org"), on_change=lambda v: self._apply_kv("ntp_server", v)),
-                    Switch("1st-Boot Rescue AP", value=lambda: bool(cfg.get("ap_setup_enabled", True)), on_change=lambda v: self._apply_kv("ap_setup_enabled", v)),
-                    Button("Sync NTP Clock", on_click=lambda: self._exec_action("ntp_sync"), variant="secondary"),
-                ],
-            )
-            title = "Network & IP"
-
+            items.append(StatusBadge(
+                "Wi-Fi",
+                "Rescue AP" if w.get("ap_active") else (w.get("ip", "") or "Offline"),
+                tone="ok" if w.get("connected") else ("warn" if w.get("ap_active") else "err"),
+            ))
+            self._append_cat_fields("network", items, cv)
         elif cat_id == "services":
-            scr = Screen(
-                "Ports & TLS",
-                children=[
-                    StatusBadge("TLS Cert", "Valid" if ws.get("has_cert") else "None", tone="ok" if ws.get("has_cert") else "warn"),
-                    KeyValue("ACME State", ac.get("state", "idle"), accent="cyan"),
-                    Switch("Admin Web :8080", value=lambda: bool(cfg.get("admin_enabled", True)), on_change=lambda v: self._apply_kv("admin_enabled", v)),
-                    Switch("Admin HTTPS :8443", value=lambda: bool(cfg.get("admin_https", False)), on_change=lambda v: self._apply_kv("admin_https", v)),
-                    Switch("App Web UI :80", value=lambda: bool(cfg.get("web_ui", True)), on_change=lambda v: self._apply_kv("web_ui", v)),
-                    Switch("App HTTPS :443", value=lambda: bool(cfg.get("web_https", False)), on_change=lambda v: self._apply_kv("web_https", v)),
-                    Switch("REST API :8266", value=lambda: bool(cfg.get("lan_ota", True)), on_change=lambda v: self._apply_kv("lan_ota", v)),
-                    Switch("SSHv2 Server :22", value=lambda: bool(cfg.get("ssh_enabled", False)), on_change=lambda v: self._apply_kv("ssh_enabled", v)),
-                    Switch("Let's Encrypt", value=lambda: bool(cfg.get("acme_enabled", False)), on_change=lambda v: self._apply_kv("acme_enabled", v)),
-                    TextField("ACME Domain", value=lambda: cfg.get("acme_domain", ""), on_change=lambda v: self._apply_kv("acme_domain", v)),
-                    Select("Challenge", value=lambda: cfg.get("acme_challenge", "dns-01"), options=("dns-01", "http-01"), on_change=lambda v: self._apply_kv("acme_challenge", v)),
-                    Select("DNS Provider", value=lambda: cfg.get("acme_dns_provider", "duckdns"), options=("duckdns", "cloudflare", "webhook"), on_change=lambda v: self._apply_kv("acme_dns_provider", v)),
-                    Button("Renew SSL Now", on_click=lambda: self._exec_action("acme_renew"), variant="primary"),
-                    Button("Gen Self-Signed", on_click=lambda: self._exec_action("self_signed"), variant="secondary"),
-                ],
-            )
-            title = "Ports, SSL & SSH"
-
+            has_c = ws.get("has_cert")
+            items = [
+                StatusBadge("TLS Cert", "Valid" if has_c else "None", tone="ok" if has_c else "warn"),
+                KeyValue("ACME State", ac.get("state", "idle"), accent="cyan"),
+            ]
+            self._append_cat_fields("services", items)
         elif cat_id == "security":
-            scr = Screen(
-                "Security",
-                children=[
-                    StatusBadge(
-                        "Auth Mode",
-                        "Unified Key" if cfg.effective_admin_pass() else "Confirm Dialog",
-                        tone="ok" if cfg.effective_admin_pass() else "warn",
-                    ),
-                    TextField(
-                        "Admin Pass/PIN",
-                        value=lambda: cfg.effective_admin_pass(),
-                        password=True,
-                        placeholder="(unset)",
-                        on_change=lambda v: self._apply_kv("admin_pass", v),
-                    ),
-                    Switch(
-                        "Display PIN Lock",
-                        value=lambda: bool(cfg.get("ui_pin_lock", False)),
-                        on_change=lambda v: self._apply_kv("ui_pin_lock", v),
-                    ),
-                    Button("Revoke Sessions", on_click=lambda: self._exec_action("revoke_sessions"), variant="danger"),
-                ],
-            )
-            title = "Security & PIN"
-
+            has_pw = bool(cfg.effective_admin_pass())
+            items.append(StatusBadge("Auth Mode", "Unified Key" if has_pw else "Confirm Dialog", tone="ok" if has_pw else "warn"))
+            self._append_cat_fields("security", items)
         elif cat_id == "firmware":
-            scr = Screen(
-                "Firmware & OTA",
-                children=[
-                    Card(
-                        "Dual-OTA Partition",
-                        children=[
-                            KeyValue("Version", snap.get("version", "")),
-                            KeyValue("Active Slot", ot.get("running_slot", "ota_0"), accent="cyan"),
-                            KeyValue("Next Slot", ot.get("next_slot", "ota_1")),
-                            StatusBadge(
-                                "Rollback",
-                                "Pending" if ot.get("rollback_pending") else "Verified",
-                                tone="warn" if ot.get("rollback_pending") else "ok",
-                            ),
-                        ],
-                    ),
-                    Select("OTA Channel", value=lambda: cfg.get("ota_channel", "stable"), options=("stable", "beta", "dev"), on_change=lambda v: self._apply_kv("ota_channel", v)),
-                    Select("Startup Mode", value=lambda: cfg.get("boot_mode", "launcher"), options=("launcher", "app", "repl"), on_change=lambda v: self._apply_kv("boot_mode", v)),
-                    Select("Boot Self-Test", value=lambda: cfg.get("post_mode", "quick"), options=("quick", "full"), on_change=lambda v: self._apply_kv("post_mode", v)),
-                    Button("Check GitHub OTA", on_click=lambda: self._exec_action("ota_check"), variant="primary"),
-                    Button(
-                        "Update Firmware",
-                        on_click=lambda: self._confirm_action("ota.update", "GitHub OTA", "ota_update"),
-                        variant="secondary",
-                    ),
-                    Button(
-                        "Rollback Slot",
-                        on_click=lambda: self._confirm_action("ota.rollback", "Previous Slot", "ota_rollback"),
-                        variant="danger",
-                    ),
-                ],
-            )
-            title = "Firmware & Boot"
-
+            rb = ot.get("rollback_pending")
+            items.append(Card("Dual-OTA Partition", children=[
+                KeyValue("Version", snap.get("version", "")),
+                KeyValue("Active Slot", ot.get("running_slot", "ota_0"), accent="cyan"),
+                KeyValue("Next Slot", ot.get("next_slot", "ota_1")),
+                StatusBadge("Rollback", "Pending" if rb else "Verified", tone="warn" if rb else "ok"),
+            ]))
+            self._append_cat_fields("firmware", items)
         elif cat_id == "hardware":
-            scr = Screen(
-                "Display & Power",
-                children=[
-                    Slider("Brightness", value=lambda: cfg.get("brightness", 80), min=10, max=100, step=10, unit="%", on_change=lambda v: self._apply_kv("brightness", int(v))),
-                    Slider("Sleep (sec)", value=lambda: cfg.get("sleep_sec", 120), min=0, max=600, step=30, unit="s", on_change=lambda v: self._apply_kv("sleep_sec", int(v))),
-                    Slider("Charge Limit", value=lambda: cfg.get("charge_ma", 0), min=0, max=1000, step=100, unit="mA", on_change=lambda v: self._apply_kv("charge_ma", int(v))),
-                    Switch("System Sound", value=lambda: bool(cfg.get("sound", True)), on_change=lambda v: self._apply_kv("sound", v)),
-                    Card(
-                        "Battery Telemetry",
-                        children=[
-                            KeyValue("PMIC", p.get("pmic", "USB")),
-                            KeyValue("Voltage", "{} mV".format(p.get("battery_mv", 0))),
-                            KeyValue("Level", "{}%".format(p.get("battery_pct", 0)), accent="gold"),
-                        ],
-                    ),
-                    Button("Test Beep", on_click=lambda: self._exec_action("beep"), variant="secondary"),
-                    Button("Test Vibrate", on_click=lambda: self._exec_action("vibrate"), variant="secondary"),
-                ],
-            )
-            title = "Display & Power"
-
+            items.append(Card("Battery Telemetry", children=[
+                KeyValue("PMIC", p.get("pmic", "USB")),
+                KeyValue("Voltage", "{} mV".format(p.get("battery_mv", 0))),
+                KeyValue("Level", "{}%".format(p.get("battery_pct", 0)), accent="gold"),
+            ]))
+            self._append_cat_fields("hardware", items)
         else:
             used_kb = max(0, int(st.get("total_kb", 0)) - int(st.get("free_kb", 0)))
-            tot_kb = max(1, int(st.get("total_kb", 1)))
-            scr = Screen(
-                "Apps & System",
-                children=[
-                    ProgressBar("LittleFS Used", used_kb, max=tot_kb, accent="cyan"),
-                    Switch("Git Auto-Pull", value=lambda: bool(cfg.get("git_sync_enabled", False)), on_change=lambda v: self._apply_kv("git_sync_enabled", v)),
-                    TextField("Git Repo", value=lambda: cfg.get("git_sync_repo", ""), on_change=lambda v: self._apply_kv("git_sync_repo", v)),
-                    Button("Sync Git Now", on_click=lambda: self._exec_action("git_sync", {"force": True}), variant="primary"),
-                    Button("Scan I2C Bus 0", on_click=lambda: self._exec_action("i2c_scan", {"port": 0}), variant="secondary"),
-                    Button("Reboot Device", on_click=lambda: self._confirm_action("sys.reboot", "Reboot", "reboot"), variant="secondary"),
-                    Button("Power Off", on_click=lambda: self._confirm_action("sys.power_off", "Power Off", "power_off"), variant="secondary"),
-                    Button("Factory Reset", on_click=lambda: self._confirm_action("sys.reset", "Erase NVS", "factory_reset"), variant="danger"),
-                ],
-            )
-            title = "Apps, Git & System"
+            items.append(ProgressBar("LittleFS Used", used_kb, max=max(1, int(st.get("total_kb", 1))), accent="cyan"))
+            self._append_cat_fields("apps", items)
+            self._append_cat_fields("system", items)
 
-        self._sub_app = App(title=title, screens=[scr], shell=self.shell)
+        scr_t, title = _CAT_HDR.get(cat_id, ("Apps & System", "Apps, Git & System"))
+        self._sub_app = App(title=title, screens=[Screen(scr_t, children=items)], shell=self.shell)
         self._sub_app._stop_req = False
 
     def handle_event(self, evt, cv):
@@ -471,9 +363,7 @@ class ControlCenterScreen:
                     else:
                         self._join_ssid = sact["ssid"]
                         self._join_modal = TextInputModal(
-                            "Pass: " + sact["ssid"][:14],
-                            cfg.get("wifi_pass", ""),
-                            password=True,
+                            "Pass: " + sact["ssid"][:14], cfg.get("wifi_pass", ""), password=True
                         )
             return
 
@@ -481,8 +371,7 @@ class ControlCenterScreen:
         if self._sub_app is not None:
             self._sub_app.handle_event(evt, cv)
             if self._sub_app._stop_req:
-                self._sub_app = None
-                self._active_cat = None
+                self._close_sub_app()
             return
 
         # 5. Top-Level Category Hub
@@ -493,23 +382,14 @@ class ControlCenterScreen:
         if kind == "back" or (kind == "select" and act == "back"):
             self._unlocked = False
             self.shell.open_screen("launcher")
-            return
-        if kind == "select":
+        elif kind == "select":
             self.open_category(act, cv=cv)
 
     def draw(self, cv):
-        if self._pin_modal is not None:
-            self._pin_modal.draw(cv)
-            return
-        if self._join_modal is not None:
-            self._join_modal.draw(cv)
-            return
-        if self._scan_menu is not None:
-            self._scan_menu.draw(cv)
-            return
-        if self._sub_app is not None:
-            self._sub_app.draw(cv)
-            return
+        for view in (self._pin_modal, self._join_modal, self._scan_menu, self._sub_app):
+            if view is not None:
+                view.draw(cv)
+                return
         self.menu.draw(cv)
         if self._toast_ticks > 0:
             if getattr(cv, "is_first_band", True):

@@ -29,6 +29,46 @@
 #include "py/stream.h"
 #include "sdkconfig.h"
 
+#if (defined(PYLOTOS_ENABLE_RF_SX1262) && PYLOTOS_ENABLE_RF_SX1262) || \
+    (defined(PYLOTOS_ENABLE_RF_CC1101) && PYLOTOS_ENABLE_RF_CC1101)
+#define PYLOTOS_HAS_RF 1
+#else
+#define PYLOTOS_HAS_RF 0
+#endif
+
+#if defined(PYLOTOS_ENABLE_NFC) && PYLOTOS_ENABLE_NFC
+#define PYLOTOS_HAS_NFC 1
+#else
+#define PYLOTOS_HAS_NFC 0
+#endif
+
+#if defined(PYLOTOS_ENABLE_GNSS) && PYLOTOS_ENABLE_GNSS
+#define PYLOTOS_HAS_GNSS 1
+#else
+#define PYLOTOS_HAS_GNSS 0
+#endif
+
+#if defined(PYLOTOS_ENABLE_AUDIO_STREAM) && PYLOTOS_ENABLE_AUDIO_STREAM
+#define PYLOTOS_HAS_AUDIO_STREAM 1
+#else
+#define PYLOTOS_HAS_AUDIO_STREAM 0
+#endif
+
+#if defined(PYLOTOS_ENABLE_ULP) && PYLOTOS_ENABLE_ULP
+#define PYLOTOS_HAS_ULP 1
+#else
+#define PYLOTOS_HAS_ULP 0
+#endif
+
+#if defined(PYLOTOS_ENABLE_CAN) && PYLOTOS_ENABLE_CAN
+#define PYLOTOS_HAS_LEGACY_CAN 1
+#else
+#define PYLOTOS_HAS_LEGACY_CAN 0
+#endif
+
+extern mp_obj_t hal_str(const char *s);
+extern void hal_dict_put_cstr(mp_obj_t d, const char *k, mp_obj_t v);
+
 /* Implement weak platform wakeup hook called from C HAL ISR / FreeRTOS callbacks */
 void hal_wireless_platform_wake(bool from_isr) {
     if (from_isr) {
@@ -38,14 +78,14 @@ void hal_wireless_platform_wake(bool from_isr) {
     }
 }
 
-/* Deterministic `esp_err_t` / `hal_werr_t` -> MicroPython exception mapping */
-static void hal_check_err(esp_err_t err) {
+/* Shared deterministic `esp_err_t` / `hal_werr_t` -> MicroPython exception mapping */
+void hal_check_err(esp_err_t err) {
     if (err == ESP_OK) {
         return;
     }
     switch (err) {
         case ESP_ERR_INVALID_ARG:
-            mp_raise_ValueError(MP_ERROR_TEXT("invalid wireless HAL argument"));
+            mp_raise_ValueError(MP_ERROR_TEXT("invalid HAL argument"));
         case ESP_ERR_TIMEOUT:
             mp_raise_OSError(MP_ETIMEDOUT);
         case HAL_ERR_PIN_CONFLICT:
@@ -64,10 +104,43 @@ static void hal_check_err(esp_err_t err) {
     }
 }
 
-/* Helper to store string key into dict without extra QSTR bloat for dynamic schemas */
-static void dict_set_str(mp_obj_t d, const char *k, mp_obj_t v) {
-    mp_obj_dict_store(d, mp_obj_new_str(k, strlen(k)), v);
+/* Shared compile-time stub objects reused across disabled wireless/wired sub-objects */
+static mp_obj_t hal_stub_notsup_var(size_t n_args, const mp_obj_t *args) {
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_EOPNOTSUPP);
 }
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_stub_notsup_obj, 0, 8, hal_stub_notsup_var);
+
+static mp_obj_t hal_stub_notsup_kw(size_t n_args, const mp_obj_t *pos, mp_map_t *kw) {
+    (void)n_args; (void)pos; (void)kw;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+}
+MP_DEFINE_CONST_FUN_OBJ_KW(hal_stub_notsup_kw_obj, 0, hal_stub_notsup_kw);
+
+static mp_obj_t hal_stub_enodev_var(size_t n_args, const mp_obj_t *args) {
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_ENODEV);
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_stub_enodev_obj, 0, 8, hal_stub_enodev_var);
+
+static mp_obj_t hal_stub_eio_var(size_t n_args, const mp_obj_t *args) {
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_EIO);
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_stub_eio_obj, 0, 4, hal_stub_eio_var);
+
+static mp_obj_t hal_stub_true_0(void) {
+    return mp_const_true;
+}
+MP_DEFINE_CONST_FUN_OBJ_0(hal_stub_true_0_obj, hal_stub_true_0);
+
+static mp_obj_t hal_stub_zero_var(size_t n_args, const mp_obj_t *args) {
+    (void)n_args; (void)args;
+    return MP_OBJ_NEW_SMALL_INT(0);
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_stub_zero_obj, 0, 4, hal_stub_zero_var);
+
+#define dict_set_str hal_dict_put_cstr
 
 /* --------------------------------------------------------------------------
  * Pollable C Stream Handle (`MP_STREAM_POLL`) for Zero-Alloc `asyncio` Wakeup
@@ -377,6 +450,17 @@ const mp_obj_module_t hal_submod_espnow = {
  * 4. `hal.rf` — Sub-GHz / LoRa (SX1262, CC1101) + Pin-Guarded `attach`
  * -------------------------------------------------------------------------- */
 
+static mp_obj_t rf_set_region_py(mp_obj_t reg_obj) {
+    hal_rf_region_t r;
+    if (!hal_rf_region_from_str(mp_obj_str_get_str(reg_obj), &r)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("unknown ISM region"));
+    }
+    hal_rf_reg_init(hal_wireless_rf_reg(), r);
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(rf_set_region_obj, rf_set_region_py);
+
+#if PYLOTOS_HAS_RF
 static hal_wdev_t *active_rf(void) {
     int slot = hal_wireless_find_by_class(HAL_WCLASS_RF);
     return (slot >= 0) ? hal_wireless_get_slot(slot) : NULL;
@@ -390,6 +474,20 @@ static mp_obj_t rf_open_py(void) {
 static MP_DEFINE_CONST_FUN_OBJ_0(rf_open_obj, rf_open_py);
 
 static mp_obj_t rf_attach_py(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum {
+        ARG_driver,
+        ARG_port,
+        ARG_spi_host,
+        ARG_cs,
+        ARG_rst,
+        ARG_busy,
+        ARG_irq,
+        ARG_rf_sw_port,
+        ARG_rf_sw_addr,
+        ARG_rf_sw_pin,
+        ARG_dio2_sw,
+        ARG_dio3_tcxo,
+    };
     static const mp_arg_t allowed[] = {
         { MP_QSTR_driver,     MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_rom_obj = MP_ROM_NONE} },
         { MP_QSTR_port,       MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
@@ -409,22 +507,23 @@ static mp_obj_t rf_attach_py(size_t n_args, const mp_obj_t *pos_args, mp_map_t *
 
     hal_rf_hw_cfg_t hw;
     memset(&hw, 0, sizeof(hw));
-    hw.driver_name = mp_obj_str_get_str(vals[0].u_obj);
-    hw.spi_host = (int8_t)vals[2].u_int;
+    hw.driver_name = mp_obj_str_get_str(vals[ARG_driver].u_obj);
+    hw.spi_host = (int8_t)vals[ARG_spi_host].u_int;
     hw.sck_gpio = -1;
     hw.mosi_gpio = -1;
     hw.miso_gpio = -1;
-    hw.cs_gpio = (int8_t)vals[3].u_int;
-    hw.rst_gpio = (int8_t)vals[4].u_int;
-    hw.busy_gpio = (int8_t)vals[5].u_int;
-    hw.irq_gpio = (int8_t)vals[6].u_int;
-    hw.rf_sw_i2c_port = (int8_t)vals[7].u_int;
-    hw.rf_sw_i2c_addr = (uint8_t)vals[8].u_int;
-    hw.rf_sw_pin = (uint8_t)vals[9].u_int;
-    hw.dio2_rf_switch = vals[10].u_bool;
-    hw.dio3_tcxo = vals[11].u_bool;
+    hw.cs_gpio = (int8_t)vals[ARG_cs].u_int;
+    hw.rst_gpio = (int8_t)vals[ARG_rst].u_int;
+    hw.busy_gpio = (int8_t)vals[ARG_busy].u_int;
+    hw.irq_gpio = (int8_t)vals[ARG_irq].u_int;
+    hw.rf_sw_i2c_port = (int8_t)vals[ARG_rf_sw_port].u_int;
+    hw.rf_sw_i2c_addr = (uint8_t)vals[ARG_rf_sw_addr].u_int;
+    hw.rf_sw_pin = (uint8_t)vals[ARG_rf_sw_pin].u_int;
+    hw.dio2_rf_switch = vals[ARG_dio2_sw].u_bool;
+    hw.dio3_tcxo = vals[ARG_dio3_tcxo].u_bool;
 
-    const char *port_name = (vals[1].u_obj != mp_const_none) ? mp_obj_str_get_str(vals[1].u_obj) : NULL;
+    const char *port_name = (vals[ARG_port].u_obj != mp_const_none)
+        ? mp_obj_str_get_str(vals[ARG_port].u_obj) : NULL;
     hal_wdev_t *dev = NULL;
     hal_check_err(hal_rf_attach(&hw, port_name, &dev));
     return mp_const_true;
@@ -439,34 +538,6 @@ static mp_obj_t rf_detach_py(void) {
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(rf_detach_obj, rf_detach_py);
-
-static mp_obj_t rf_set_region_py(mp_obj_t reg_obj) {
-    hal_rf_region_t r;
-    if (!hal_rf_region_from_str(mp_obj_str_get_str(reg_obj), &r)) {
-        mp_raise_ValueError(MP_ERROR_TEXT("unknown ISM region"));
-    }
-    hal_rf_reg_init(hal_wireless_rf_reg(), r);
-    return mp_const_true;
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(rf_set_region_obj, rf_set_region_py);
-
-static mp_obj_t rf_duty_info_py(void) {
-    hal_rf_reg_state_t *st = hal_wireless_rf_reg();
-    hal_wdev_t *dev = active_rf();
-    uint32_t freq = dev ? dev->freq_hz : 868100000UL;
-    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
-    uint32_t used = hal_rf_reg_used_airtime_ms(st, now_ms);
-    uint32_t budget = hal_rf_reg_hourly_budget_ms(st->region, freq);
-    mp_obj_t d = mp_obj_new_dict(5);
-    const char *rn = hal_rf_region_to_str(st->region);
-    dict_set_str(d, "region", mp_obj_new_str(rn, strlen(rn)));
-    dict_set_str(d, "max_dbm", MP_OBJ_NEW_SMALL_INT(hal_rf_reg_max_dbm(st->region, freq)));
-    dict_set_str(d, "used_ms", mp_obj_new_int_from_uint(used));
-    dict_set_str(d, "budget_ms", mp_obj_new_int_from_uint(budget));
-    dict_set_str(d, "remaining_ms", mp_obj_new_int_from_uint((budget > used) ? (budget - used) : 0));
-    return d;
-}
-static MP_DEFINE_CONST_FUN_OBJ_0(rf_duty_info_obj, rf_duty_info_py);
 
 static mp_obj_t rf_set_freq_py(mp_obj_t hz_obj) {
     hal_wdev_t *dev = active_rf();
@@ -577,15 +648,55 @@ static mp_obj_t rf_wakeup_py(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(rf_wakeup_obj, rf_wakeup_py);
 
-static mp_obj_t rf_stats_py(void) {
-    return build_ring_stats(active_rf());
-}
-static MP_DEFINE_CONST_FUN_OBJ_0(rf_stats_obj, rf_stats_py);
-
 static mp_obj_t rf_stream_py(void) {
     return make_wstream(active_rf(), HAL_WCLASS_RF);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(rf_stream_obj, rf_stream_py);
+#else /* !PYLOTOS_HAS_RF */
+#define rf_open_obj      hal_stub_notsup_obj
+#define rf_attach_obj    hal_stub_notsup_kw_obj
+#define rf_detach_obj    hal_stub_true_0_obj
+#define rf_set_freq_obj  hal_stub_enodev_obj
+#define rf_set_power_obj hal_stub_enodev_obj
+#define rf_set_param_obj hal_stub_enodev_obj
+#define rf_get_param_obj hal_stub_enodev_obj
+#define rf_send_obj      hal_stub_enodev_obj
+#define rf_start_rx_obj  hal_stub_enodev_obj
+#define rf_recv_into_obj hal_stub_enodev_obj
+#define rf_sleep_obj     hal_stub_enodev_obj
+#define rf_wakeup_obj    hal_stub_enodev_obj
+#define rf_stream_obj    hal_stub_enodev_obj
+#endif /* PYLOTOS_HAS_RF */
+
+static mp_obj_t rf_duty_info_py(void) {
+    hal_rf_reg_state_t *st = hal_wireless_rf_reg();
+#if PYLOTOS_HAS_RF
+    hal_wdev_t *dev = active_rf();
+    uint32_t freq = dev ? dev->freq_hz : 868100000UL;
+#else
+    uint32_t freq = 868100000UL;
+#endif
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    uint32_t used = hal_rf_reg_used_airtime_ms(st, now_ms);
+    uint32_t budget = hal_rf_reg_hourly_budget_ms(st->region, freq);
+    mp_obj_t d = mp_obj_new_dict(5);
+    dict_set_str(d, "region", hal_str(hal_rf_region_to_str(st->region)));
+    dict_set_str(d, "max_dbm", MP_OBJ_NEW_SMALL_INT(hal_rf_reg_max_dbm(st->region, freq)));
+    dict_set_str(d, "used_ms", mp_obj_new_int_from_uint(used));
+    dict_set_str(d, "budget_ms", mp_obj_new_int_from_uint(budget));
+    dict_set_str(d, "remaining_ms", mp_obj_new_int_from_uint((budget > used) ? (budget - used) : 0));
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(rf_duty_info_obj, rf_duty_info_py);
+
+static mp_obj_t rf_stats_py(void) {
+#if PYLOTOS_HAS_RF
+    return build_ring_stats(active_rf());
+#else
+    return build_ring_stats(NULL);
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(rf_stats_obj, rf_stats_py);
 
 static const mp_rom_map_elem_t hal_rf_globals[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),   MP_ROM_QSTR(MP_QSTR_rf) },
@@ -616,6 +727,7 @@ const mp_obj_module_t hal_submod_rf = {
  * 5. `hal.nfc` — WS1850S / MFRC522 / PN532
  * -------------------------------------------------------------------------- */
 
+#if PYLOTOS_HAS_NFC
 static hal_wdev_t *active_nfc(void) {
     int slot = hal_wireless_find_by_class(HAL_WCLASS_NFC);
     return (slot >= 0) ? hal_wireless_get_slot(slot) : NULL;
@@ -629,6 +741,14 @@ static mp_obj_t nfc_open_py(void) {
 static MP_DEFINE_CONST_FUN_OBJ_0(nfc_open_obj, nfc_open_py);
 
 static mp_obj_t nfc_attach_py(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum {
+        ARG_driver,
+        ARG_port,
+        ARG_bus_port,
+        ARG_addr,
+        ARG_use_spi,
+        ARG_cs,
+    };
     static const mp_arg_t allowed[] = {
         { MP_QSTR_driver,   MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_rom_obj = MP_ROM_NONE} },
         { MP_QSTR_port,     MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
@@ -642,14 +762,15 @@ static mp_obj_t nfc_attach_py(size_t n_args, const mp_obj_t *pos_args, mp_map_t 
 
     hal_nfc_hw_cfg_t hw;
     memset(&hw, 0, sizeof(hw));
-    hw.driver_name = mp_obj_str_get_str(vals[0].u_obj);
-    hw.bus_port = (int8_t)vals[2].u_int;
-    hw.i2c_addr = (uint8_t)vals[3].u_int;
-    hw.use_spi = vals[4].u_bool;
-    hw.cs_gpio = (int8_t)vals[5].u_int;
+    hw.driver_name = mp_obj_str_get_str(vals[ARG_driver].u_obj);
+    hw.bus_port = (int8_t)vals[ARG_bus_port].u_int;
+    hw.i2c_addr = (uint8_t)vals[ARG_addr].u_int;
+    hw.use_spi = vals[ARG_use_spi].u_bool;
+    hw.cs_gpio = (int8_t)vals[ARG_cs].u_int;
     hw.rst_gpio = -1;
     hw.irq_gpio = -1;
-    const char *port_name = (vals[1].u_obj != mp_const_none) ? mp_obj_str_get_str(vals[1].u_obj) : NULL;
+    const char *port_name = (vals[ARG_port].u_obj != mp_const_none)
+        ? mp_obj_str_get_str(vals[ARG_port].u_obj) : NULL;
     hal_wdev_t *dev = NULL;
     hal_check_err(hal_nfc_attach(&hw, port_name, &dev));
     return mp_const_true;
@@ -710,6 +831,15 @@ static mp_obj_t nfc_sleep_py(void) {
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(nfc_sleep_obj, nfc_sleep_py);
+#else /* !PYLOTOS_HAS_NFC */
+#define nfc_open_obj          hal_stub_notsup_obj
+#define nfc_attach_obj        hal_stub_notsup_kw_obj
+#define nfc_detach_obj        hal_stub_true_0_obj
+#define nfc_poll_tag_into_obj hal_stub_enodev_obj
+#define nfc_read_block_obj    hal_stub_enodev_obj
+#define nfc_write_block_obj   hal_stub_enodev_obj
+#define nfc_sleep_obj         hal_stub_true_0_obj
+#endif /* PYLOTOS_HAS_NFC */
 
 static const mp_rom_map_elem_t hal_nfc_globals[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),      MP_ROM_QSTR(MP_QSTR_nfc) },
@@ -799,6 +929,7 @@ const mp_obj_module_t hal_submod_ir = {
  * 7. `hal.gnss` — UART NMEA/UBX Fix Engine
  * -------------------------------------------------------------------------- */
 
+#if PYLOTOS_HAS_GNSS
 static mp_obj_t gnss_open_py(size_t n_args, const mp_obj_t *args) {
     if (n_args == 0) {
         hal_check_err(hal_gnss_open(NULL, NULL, NULL));
@@ -842,6 +973,12 @@ static mp_obj_t gnss_stream_py(void) {
     return make_wstream(hal_gnss_dev(), HAL_WCLASS_GNSS);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(gnss_stream_obj, gnss_stream_py);
+#else /* !PYLOTOS_HAS_GNSS */
+#define gnss_open_obj   hal_stub_notsup_obj
+#define gnss_close_obj  hal_stub_true_0_obj
+#define gnss_poll_obj   hal_stub_notsup_obj
+#define gnss_stream_obj hal_stub_enodev_obj
+#endif /* PYLOTOS_HAS_GNSS */
 
 static const mp_rom_map_elem_t hal_gnss_globals[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_gnss) },
@@ -860,6 +997,7 @@ const mp_obj_module_t hal_submod_gnss = {
  * 8. `hal.ieee802154` — ESP32-C6 Raw MAC
  * -------------------------------------------------------------------------- */
 
+#if CONFIG_IEEE802154_ENABLED
 static mp_obj_t z_open_py(size_t n_args, const mp_obj_t *args) {
     uint8_t ch = (uint8_t)mp_obj_get_int(args[0]);
     uint16_t pan = (n_args >= 2) ? (uint16_t)mp_obj_get_int(args[1]) : 0x1234;
@@ -901,6 +1039,13 @@ static mp_obj_t z_stream_py(void) {
     return make_wstream(hal_802154_dev(), HAL_WCLASS_IEEE802154);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(z_stream_obj, z_stream_py);
+#else /* !CONFIG_IEEE802154_ENABLED */
+#define z_open_obj      hal_stub_notsup_obj
+#define z_close_obj     hal_stub_true_0_obj
+#define z_send_obj      hal_stub_notsup_obj
+#define z_recv_into_obj hal_stub_zero_obj
+#define z_stream_obj    hal_stub_enodev_obj
+#endif /* CONFIG_IEEE802154_ENABLED */
 
 static const mp_rom_map_elem_t hal_802154_globals[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),  MP_ROM_QSTR(MP_QSTR_ieee802154) },
@@ -929,32 +1074,47 @@ static mp_obj_t hal_py_wireless_reset_app_handles(void) {
 MP_DEFINE_CONST_FUN_OBJ_0(hal_py_wireless_reset_app_handles_obj, hal_py_wireless_reset_app_handles);
 
 static mp_obj_t hal_py_audio_open(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_AUDIO_STREAM
     uint32_t rate = (n_args >= 1) ? (uint32_t)mp_obj_get_int(args[0]) : 16000;
     uint8_t ch = (n_args >= 2) ? (uint8_t)mp_obj_get_int(args[1]) : 2;
     bool rx = (n_args >= 3) ? mp_obj_is_true(args[2]) : false;
     uint8_t vol = (n_args >= 4) ? (uint8_t)mp_obj_get_int(args[3]) : 80;
     hal_check_err(hal_audio_open(rate, ch, rx, vol));
     return mp_const_true;
+#else
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_audio_open_obj, 0, 4, hal_py_audio_open);
 
 static mp_obj_t hal_py_audio_write(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_AUDIO_STREAM
     mp_buffer_info_t buf;
     mp_get_buffer_raise(args[0], &buf, MP_BUFFER_READ);
     uint32_t to = (n_args >= 2) ? (uint32_t)mp_obj_get_int(args[1]) : 20;
     int32_t n = hal_audio_write((const uint8_t *)buf.buf, buf.len, to);
     if (n < 0) mp_raise_OSError(MP_ENODEV);
     return MP_OBJ_NEW_SMALL_INT(n);
+#else
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_ENODEV);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_audio_write_obj, 1, 2, hal_py_audio_write);
 
 static mp_obj_t hal_py_audio_read_into(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_AUDIO_STREAM
     mp_buffer_info_t buf;
     mp_get_buffer_raise(args[0], &buf, MP_BUFFER_WRITE);
     uint32_t to = (n_args >= 2) ? (uint32_t)mp_obj_get_int(args[1]) : 20;
     int32_t n = hal_audio_read_into((uint8_t *)buf.buf, buf.len, to);
     if (n < 0) mp_raise_OSError(MP_ENODEV);
     return MP_OBJ_NEW_SMALL_INT(n);
+#else
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_ENODEV);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_audio_read_into_obj, 1, 2, hal_py_audio_read_into);
 
@@ -987,12 +1147,26 @@ MP_DEFINE_CONST_FUN_OBJ_0(hal_py_audio_info_obj, hal_py_audio_info);
 
 static mp_obj_t hal_py_ulp_info(void) {
     hal_ulp_info_t info;
+#if PYLOTOS_HAS_ULP
     hal_ulp_get_info(&info);
+#else
+    memset(&info, 0, sizeof(info));
+#if CONFIG_IDF_TARGET_ESP32S3
+    info.supported = true;
+    info.arch = "ulp_riscv";
+#elif CONFIG_IDF_TARGET_ESP32C6
+    info.supported = true;
+    info.arch = "lp_core";
+#else
+    info.supported = false;
+    info.arch = "none";
+#endif
+#endif
     mp_obj_t d = mp_obj_new_dict(6);
     dict_set_str(d, "supported", mp_obj_new_bool(info.supported));
     dict_set_str(d, "enabled", mp_obj_new_bool(info.enabled));
     dict_set_str(d, "running", mp_obj_new_bool(info.running));
-    dict_set_str(d, "arch", mp_obj_new_str(info.arch, strlen(info.arch)));
+    dict_set_str(d, "arch", hal_str(info.arch));
     dict_set_str(d, "loaded_bytes", mp_obj_new_int_from_uint((mp_uint_t)info.loaded_bytes));
     dict_set_str(d, "period_us", mp_obj_new_int_from_uint(info.period_us));
     return d;
@@ -1000,37 +1174,61 @@ static mp_obj_t hal_py_ulp_info(void) {
 MP_DEFINE_CONST_FUN_OBJ_0(hal_py_ulp_info_obj, hal_py_ulp_info);
 
 static mp_obj_t hal_py_ulp_load(mp_obj_t bin_obj) {
+#if PYLOTOS_HAS_ULP
     mp_buffer_info_t buf;
     mp_get_buffer_raise(bin_obj, &buf, MP_BUFFER_READ);
     hal_check_err(hal_ulp_load((const uint8_t *)buf.buf, buf.len));
     return mp_obj_new_int_from_uint(buf.len);
+#else
+    (void)bin_obj;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_1(hal_py_ulp_load_obj, hal_py_ulp_load);
 
 static mp_obj_t hal_py_ulp_run(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_ULP
     uint32_t period = (n_args >= 1) ? (uint32_t)mp_obj_get_int(args[0]) : 1000000;
     bool wake = (n_args >= 2) ? mp_obj_is_true(args[1]) : true;
     hal_check_err(hal_ulp_run(period, wake));
     return mp_const_true;
+#else
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_ulp_run_obj, 0, 2, hal_py_ulp_run);
 
 static mp_obj_t hal_py_ulp_stop(void) {
+#if PYLOTOS_HAS_ULP
     hal_check_err(hal_ulp_stop());
     return mp_const_true;
+#else
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_0(hal_py_ulp_stop_obj, hal_py_ulp_stop);
 
 static mp_obj_t hal_py_ulp_write_shared(mp_obj_t idx_obj, mp_obj_t val_obj) {
+#if PYLOTOS_HAS_ULP
     hal_check_err(hal_ulp_write_shared((uint32_t)mp_obj_get_int(idx_obj), (uint32_t)mp_obj_get_int(val_obj)));
     return mp_const_true;
+#else
+    (void)idx_obj; (void)val_obj;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_2(hal_py_ulp_write_shared_obj, hal_py_ulp_write_shared);
 
 static mp_obj_t hal_py_ulp_read_shared(mp_obj_t idx_obj) {
+#if PYLOTOS_HAS_ULP
     uint32_t val = 0;
     hal_check_err(hal_ulp_read_shared((uint32_t)mp_obj_get_int(idx_obj), &val));
     return mp_obj_new_int_from_uint(val);
+#else
+    (void)idx_obj;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_1(hal_py_ulp_read_shared_obj, hal_py_ulp_read_shared);
 
@@ -1048,13 +1246,17 @@ mp_obj_t hal_build_usb_dict(void) {
 #else
     const char *mode = "serial_jtag";
 #endif
-    dict_set_str(d, "mode", mp_obj_new_str(mode, strlen(mode)));
+    dict_set_str(d, "mode", hal_str(mode));
 #if PYLOTOS_ENABLE_EDGE_AI
     dict_set_str(d, "edge_ai", mp_const_true);
 #else
     dict_set_str(d, "edge_ai", mp_const_false);
 #endif
+#if PYLOTOS_HAS_LEGACY_CAN
     dict_set_str(d, "can_active", mp_obj_new_bool(hal_can_is_active()));
+#else
+    dict_set_str(d, "can_active", mp_const_false);
+#endif
     return d;
 }
 
@@ -1064,22 +1266,30 @@ static mp_obj_t hal_py_usb_info(void) {
 MP_DEFINE_CONST_FUN_OBJ_0(hal_py_usb_info_obj, hal_py_usb_info);
 
 static mp_obj_t hal_py_can_init(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_LEGACY_CAN
     int tx = mp_obj_get_int(args[0]);
     int rx = mp_obj_get_int(args[1]);
     uint32_t br = (n_args >= 3) ? (uint32_t)mp_obj_get_int(args[2]) : 500000;
     bool lo = (n_args >= 4) ? mp_obj_is_true(args[3]) : false;
     hal_check_err(hal_can_init(tx, rx, br, lo));
     return mp_const_true;
+#else
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_can_init_obj, 2, 4, hal_py_can_init);
 
 static mp_obj_t hal_py_can_deinit(void) {
+#if PYLOTOS_HAS_LEGACY_CAN
     hal_check_err(hal_can_deinit());
+#endif
     return mp_const_true;
 }
 MP_DEFINE_CONST_FUN_OBJ_0(hal_py_can_deinit_obj, hal_py_can_deinit);
 
 static mp_obj_t hal_py_can_send(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_LEGACY_CAN
     mp_buffer_info_t data;
     mp_get_buffer_raise(args[1], &data, MP_BUFFER_READ);
     if (data.len > 8) mp_raise_ValueError(MP_ERROR_TEXT("CAN DLC must be <= 8"));
@@ -1093,10 +1303,15 @@ static mp_obj_t hal_py_can_send(size_t n_args, const mp_obj_t *args) {
     if (data.len > 0) memcpy(f.data, data.buf, data.len);
     hal_check_err(hal_can_send(&f, to));
     return mp_const_true;
+#else
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_can_send_obj, 2, 5, hal_py_can_send);
 
 static mp_obj_t hal_py_can_recv_into(size_t n_args, const mp_obj_t *args) {
+#if PYLOTOS_HAS_LEGACY_CAN
     mp_buffer_info_t buf;
     mp_get_buffer_raise(args[0], &buf, MP_BUFFER_WRITE);
     uint32_t to = (n_args >= 2) ? (uint32_t)mp_obj_get_int(args[1]) : 0;
@@ -1114,6 +1329,10 @@ static mp_obj_t hal_py_can_recv_into(size_t n_args, const mp_obj_t *args) {
         mp_obj_new_bool(f.extended),
     };
     return mp_obj_new_tuple(3, t);
+#else
+    (void)n_args; (void)args;
+    mp_raise_OSError(MP_EOPNOTSUPP);
+#endif
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_can_recv_into_obj, 1, 2, hal_py_can_recv_into);
 
@@ -1125,16 +1344,15 @@ mp_obj_t hal_build_wireless_dict(void) {
     const hal_wireless_board_cfg_t *bc = hal_wireless_get_board_cfg();
     hal_rf_reg_state_t *reg = hal_wireless_rf_reg();
     mp_obj_t w = mp_obj_new_dict(6);
-    const char *rn = hal_rf_region_to_str(reg->region);
-    dict_set_str(w, "rf_region", mp_obj_new_str(rn, strlen(rn)));
-    dict_set_str(w, "ble_stack", mp_obj_new_str("nimble", 6));
+    dict_set_str(w, "rf_region", hal_str(hal_rf_region_to_str(reg->region)));
+    dict_set_str(w, "ble_stack", hal_str("nimble"));
 
     mp_obj_t rf_list = mp_obj_new_list(0, NULL);
-    for (int i = 0; i < HAL_PIN_GUARD_MAX_SLOTS; ++i) {
+    for (int i = 0; i < HAL_PIN_GUARD_WIRELESS_SLOTS; ++i) {
         hal_wdev_t *d = hal_wireless_get_slot(i);
         if (d && d->active && d->wclass == HAL_WCLASS_RF) {
             mp_obj_t e = mp_obj_new_dict(4);
-            dict_set_str(e, "driver", mp_obj_new_str(d->driver_name, strlen(d->driver_name)));
+            dict_set_str(e, "driver", hal_str(d->driver_name));
             dict_set_str(e, "attached", mp_obj_new_bool(d->attached_runtime));
             dict_set_str(e, "freq_hz", mp_obj_new_int_from_uint(d->freq_hz));
             dict_set_str(e, "sf", MP_OBJ_NEW_SMALL_INT(d->sf));
@@ -1143,11 +1361,9 @@ mp_obj_t hal_build_wireless_dict(void) {
     }
     dict_set_str(w, "rf_active", rf_list);
     dict_set_str(w, "onboard_rf", (bc && bc->onboard_rf)
-        ? mp_obj_new_str(bc->onboard_rf->driver_name, strlen(bc->onboard_rf->driver_name))
-        : mp_const_none);
+        ? hal_str(bc->onboard_rf->driver_name) : mp_const_none);
     dict_set_str(w, "onboard_nfc", (bc && bc->onboard_nfc)
-        ? mp_obj_new_str(bc->onboard_nfc->driver_name, strlen(bc->onboard_nfc->driver_name))
-        : mp_const_none);
+        ? hal_str(bc->onboard_nfc->driver_name) : mp_const_none);
     dict_set_str(w, "onboard_ir_tx", MP_OBJ_NEW_SMALL_INT(
         (bc && bc->onboard_ir) ? bc->onboard_ir->tx_gpio : -1));
     return w;
@@ -1164,8 +1380,8 @@ mp_obj_t hal_build_exp_ports_list(void) {
     for (size_t i = 0; i < bc->exp_port_count; ++i) {
         const hal_exp_port_t *ep = &bc->exp_ports[i];
         mp_obj_t d = mp_obj_new_dict(4);
-        dict_set_str(d, "name", mp_obj_new_str(ep->name, strlen(ep->name)));
-        dict_set_str(d, "modes", mp_obj_new_str(ep->modes, strlen(ep->modes)));
+        dict_set_str(d, "name", hal_str(ep->name));
+        dict_set_str(d, "modes", hal_str(ep->modes));
         mp_obj_t pins = mp_obj_new_list(0, NULL);
         bool busy = false;
         for (int p = 0; p < 6 && ep->pins[p] >= 0; ++p) {

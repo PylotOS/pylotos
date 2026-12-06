@@ -6,6 +6,125 @@ if(NOT PYLOTOS_VERSION)
     set(PYLOTOS_VERSION "0.1.0-dev")
 endif()
 
+# Resolve active board directory (works with both tools/build.py and standalone idf.py)
+if(DEFINED MICROPY_BOARD_DIR AND EXISTS "${MICROPY_BOARD_DIR}/board.json")
+    set(_PYLOT_BOARD_DIR "${MICROPY_BOARD_DIR}")
+elseif(DEFINED MICROPY_BOARD AND EXISTS "${PYLOTOS_ROOT}/boards/${MICROPY_BOARD}/board.json")
+    set(_PYLOT_BOARD_DIR "${PYLOTOS_ROOT}/boards/${MICROPY_BOARD}")
+else()
+    get_filename_component(_PYLOT_BOARD_DIR "${CMAKE_PARENT_LIST_FILE}" DIRECTORY)
+endif()
+
+set(_PYLOT_BOARD_JSON_PATH "${_PYLOT_BOARD_DIR}/board.json")
+set(_PYLOT_BOARD_INIT_PATH "${_PYLOT_BOARD_DIR}/board_init.c")
+if(EXISTS "${_PYLOT_BOARD_JSON_PATH}" AND EXISTS "${_PYLOT_BOARD_INIT_PATH}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${_PYLOT_BOARD_JSON_PATH}" "${_PYLOT_BOARD_INIT_PATH}"
+    )
+endif()
+
+# Parse flash_mb from board.json (CMake >= 3.19 native JSON)
+if(NOT DEFINED PYLOTOS_FLASH_MB)
+    set(PYLOTOS_FLASH_MB 4)
+    if(EXISTS "${_PYLOT_BOARD_JSON_PATH}")
+        file(READ "${_PYLOT_BOARD_JSON_PATH}" _PYLOT_BOARD_JSON)
+        string(JSON PYLOTOS_FLASH_MB ERROR_VARIABLE _PYLOT_JSON_ERR GET "${_PYLOT_BOARD_JSON}" flash_mb)
+        if(_PYLOT_JSON_ERR)
+            set(PYLOTOS_FLASH_MB 4)
+        endif()
+    endif()
+endif()
+
+# Single-source-of-truth hardware capability derivation from boards/<board>/board_init.c
+if(EXISTS "${_PYLOT_BOARD_INIT_PATH}")
+    file(READ "${_PYLOT_BOARD_INIT_PATH}" _PYLOT_INIT_SRC)
+
+    macro(_pylot_derive_cap VAR NEEDLE)
+        if(NOT DEFINED ${VAR})
+            string(FIND "${_PYLOT_INIT_SRC}" "${NEEDLE}" _pylot_idx)
+            if(_pylot_idx GREATER -1)
+                set(${VAR} 1)
+            else()
+                set(${VAR} 0)
+            endif()
+        endif()
+    endmacro()
+
+    macro(_pylot_derive_regex VAR PATTERN)
+        if(NOT DEFINED ${VAR})
+            if(_PYLOT_INIT_SRC MATCHES "${PATTERN}")
+                set(${VAR} 1)
+            else()
+                set(${VAR} 0)
+            endif()
+        endif()
+    endmacro()
+
+    _pylot_derive_cap(PYLOTOS_HAS_DISPLAY      "hal_panel_bind(")
+    _pylot_derive_cap(PYLOTOS_HAS_OLED         "HAL_PANEL_SSD1306_I2C")
+    _pylot_derive_cap(PYLOTOS_PANEL_ST7789V2   "HAL_PANEL_ST7789V2")
+    _pylot_derive_cap(PYLOTOS_PANEL_ILI9342C   "HAL_PANEL_ILI9342C")
+    _pylot_derive_cap(PYLOTOS_PANEL_ILI9341    "HAL_PANEL_ILI9341")
+    _pylot_derive_cap(PYLOTOS_PANEL_GC9107     "HAL_PANEL_GC9107")
+    _pylot_derive_cap(PYLOTOS_PANEL_GC9A01     "HAL_PANEL_GC9A01")
+    _pylot_derive_cap(PYLOTOS_HAS_AXP192       "HAL_AXP_VAR_CORE2")
+    _pylot_derive_cap(PYLOTOS_HAS_AXP_PMIC     "HAL_PWR_AXP_AUTODETECT")
+    _pylot_derive_cap(PYLOTOS_HAS_POWER_DRIVER "hal_power_bind(")
+    _pylot_derive_cap(PYLOTOS_HAS_SDCARD       "HAL_CAP_SDCARD")
+    _pylot_derive_cap(PYLOTOS_HAS_I2S_AUDIO    "HAL_AUDIO_I2S_")
+    _pylot_derive_cap(PYLOTOS_HAS_BUZZER       "HAL_AUDIO_PWM_BUZZER")
+    _pylot_derive_cap(PYLOTOS_HAS_KBD_TCA8418  "HAL_KBD_TCA8418")
+    _pylot_derive_cap(PYLOTOS_HAS_KBD_74HC138  "HAL_KBD_74HC138")
+    _pylot_derive_cap(PYLOTOS_HAS_KBD_TDECK    "HAL_KBD_TDECK_I2C")
+    _pylot_derive_cap(PYLOTOS_HAS_TOUCH        "HAL_CAP_TOUCH")
+    _pylot_derive_cap(PYLOTOS_HAS_TOUCH_XPT2046 "HAL_TOUCH_XPT2046")
+    _pylot_derive_cap(PYLOTOS_HAS_TOUCH_GT911  "HAL_TOUCH_GT911")
+    _pylot_derive_regex(PYLOTOS_HAS_ENCODER    "\\.enc_a_gpio[ \t]*=[ \t]*[^- \t]")
+    _pylot_derive_regex(PYLOTOS_HAS_TRACKBALL  "\\.trackball_enabled[ \t]*=[ \t]*true")
+
+    if(NOT DEFINED PYLOTOS_HAS_SPI_LCD)
+        if(PYLOTOS_HAS_DISPLAY AND NOT PYLOTOS_HAS_OLED)
+            set(PYLOTOS_HAS_SPI_LCD 1)
+        else()
+            set(PYLOTOS_HAS_SPI_LCD 0)
+        endif()
+    endif()
+    if(NOT DEFINED PYLOTOS_HAS_AXP2101)
+        if(PYLOTOS_HAS_AXP_PMIC)
+            set(PYLOTOS_HAS_AXP2101 1)
+        else()
+            set(PYLOTOS_HAS_AXP2101 0)
+        endif()
+    endif()
+    if(NOT DEFINED PYLOTOS_HAS_AUDIO)
+        if(PYLOTOS_HAS_I2S_AUDIO OR PYLOTOS_HAS_BUZZER)
+            set(PYLOTOS_HAS_AUDIO 1)
+        else()
+            set(PYLOTOS_HAS_AUDIO 0)
+        endif()
+    endif()
+    if(NOT DEFINED PYLOTOS_HAS_TOUCH_FT_CST)
+        if(PYLOTOS_HAS_TOUCH AND NOT PYLOTOS_HAS_TOUCH_XPT2046 AND NOT PYLOTOS_HAS_TOUCH_GT911)
+            set(PYLOTOS_HAS_TOUCH_FT_CST 1)
+        else()
+            set(PYLOTOS_HAS_TOUCH_FT_CST 0)
+        endif()
+    endif()
+else()
+    foreach(_f DISPLAY OLED SPI_LCD AXP192 AXP2101 AXP_PMIC POWER_DRIVER SDCARD
+               I2S_AUDIO BUZZER AUDIO KBD_TCA8418 KBD_74HC138 KBD_TDECK
+               TOUCH TOUCH_XPT2046 TOUCH_GT911 TOUCH_FT_CST ENCODER TRACKBALL)
+        if(NOT DEFINED PYLOTOS_HAS_${_f})
+            set(PYLOTOS_HAS_${_f} 1)
+        endif()
+    endforeach()
+    foreach(_p ST7789V2 ILI9342C ILI9341 GC9107 GC9A01)
+        if(NOT DEFINED PYLOTOS_PANEL_${_p})
+            set(PYLOTOS_PANEL_${_p} 1)
+        endif()
+    endforeach()
+endif()
+
 # Register additional ESP-IDF components required by PylotOS C drivers & modules
 # during ESP-IDF's early component-discovery phase.
 list(APPEND IDF_COMPONENTS
@@ -15,28 +134,47 @@ list(APPEND IDF_COMPONENTS
     esp_https_server
     http_parser
     esp-tls
-    esp_lcd
     esp_adc
     nvs_flash
-    sdmmc
     esp_pm
     espcoredump
     esp_driver_rmt
-    esp_driver_i2s
     esp_driver_uart
     esp_coex
 )
+if(PYLOTOS_HAS_SPI_LCD)
+    list(APPEND IDF_COMPONENTS esp_lcd)
+endif()
+if(PYLOTOS_HAS_SDCARD)
+    list(APPEND IDF_COMPONENTS sdmmc)
+endif()
+if(PYLOTOS_HAS_I2S_AUDIO)
+    list(APPEND IDF_COMPONENTS esp_driver_i2s)
+endif()
 
 # Apply common PylotOS sdkconfig defaults (Asym-OTA rollback, TLS CRT bundle, HTTPS, Core Dump)
 list(APPEND SDKCONFIG_DEFAULTS
     ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.common
 )
 
+# Drop unused Berkeley DB btree (~40-45 KiB) by default (allow -DMICROPY_PY_BTREE=ON opt-in)
+if(NOT DEFINED MICROPY_PY_BTREE)
+    set(MICROPY_PY_BTREE OFF)
+endif()
+
+# Apply chip-agnostic 4 MiB slimming to ALL 14 four-MiB boards (ESP32, C3, C6, S3)
+if(PYLOTOS_FLASH_MB LESS_EQUAL 4)
+    list(APPEND SDKCONFIG_DEFAULTS
+        ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.4mb_slim
+    )
+    if(NOT DEFINED MICROPY_FROZEN_MANIFEST OR MICROPY_FROZEN_MANIFEST STREQUAL "${PYLOTOS_ROOT}/kernel/manifest.py")
+        set(MICROPY_FROZEN_MANIFEST "${PYLOTOS_ROOT}/kernel/manifest_4mb.py" CACHE FILEPATH "" FORCE)
+    endif()
+endif()
+
 # Feature dead-stripping: keep 4 MiB / 0 PSRAM RISC-V targets lean while enabling full
 # onboard + runtime-attach wireless/audio drivers on 8-16 MiB Xtensa targets.
 if(IDF_TARGET STREQUAL "esp32c6")
-    # Drop unused Berkeley DB btree (~45 KiB) so 4 MiB C6 + NimBLE BLE has ample ota_0 headroom
-    set(MICROPY_PY_BTREE OFF)
     list(APPEND SDKCONFIG_DEFAULTS
         ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.c6_4mb_nimble
     )
@@ -49,7 +187,6 @@ if(IDF_TARGET STREQUAL "esp32c6")
         PYLOTOS_ENABLE_AUDIO_STREAM=0
     )
 elseif(IDF_TARGET STREQUAL "esp32c3")
-    set(MICROPY_PY_BTREE OFF)
     list(APPEND MICROPY_DEF_BOARD
         PYLOTOS_ENABLE_IR=1
         PYLOTOS_ENABLE_RF_SX1262=0
@@ -60,14 +197,14 @@ elseif(IDF_TARGET STREQUAL "esp32c3")
     )
 else()
     # ESP32 & ESP32-S3: full Phase 4 wireless C HAL (SX1262, CC1101, WS1850S/MFRC522/PN532, RMT IR, GNSS)
-    # plus Core 0 DMA full-duplex I2S audio subsystem.
+    # plus Core 0 DMA full-duplex I2S audio subsystem on I2S-equipped boards.
     list(APPEND MICROPY_DEF_BOARD
         PYLOTOS_ENABLE_IR=1
         PYLOTOS_ENABLE_RF_SX1262=1
         PYLOTOS_ENABLE_RF_CC1101=1
         PYLOTOS_ENABLE_NFC=1
         PYLOTOS_ENABLE_GNSS=1
-        PYLOTOS_ENABLE_AUDIO_STREAM=1
+        PYLOTOS_ENABLE_AUDIO_STREAM=${PYLOTOS_HAS_I2S_AUDIO}
     )
 endif()
 
@@ -155,43 +292,111 @@ if(PYLOTOS_ENABLE_WIREGUARD)
     list(APPEND SDKCONFIG_DEFAULTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.wireguard)
 endif()
 
-# Expose PylotOS version macro and drivers/include to board and C module sources
+# Expose PylotOS version macro, derived hardware capability flags, and drivers/include
 list(APPEND MICROPY_DEF_BOARD
     PYLOTOS_VERSION="${PYLOTOS_VERSION}"
+    PYLOTOS_HAS_DISPLAY=${PYLOTOS_HAS_DISPLAY}
+    PYLOTOS_HAS_OLED=${PYLOTOS_HAS_OLED}
+    PYLOTOS_HAS_SPI_LCD=${PYLOTOS_HAS_SPI_LCD}
+    PYLOTOS_PANEL_ST7789V2=${PYLOTOS_PANEL_ST7789V2}
+    PYLOTOS_PANEL_ILI9342C=${PYLOTOS_PANEL_ILI9342C}
+    PYLOTOS_PANEL_ILI9341=${PYLOTOS_PANEL_ILI9341}
+    PYLOTOS_PANEL_GC9107=${PYLOTOS_PANEL_GC9107}
+    PYLOTOS_PANEL_GC9A01=${PYLOTOS_PANEL_GC9A01}
+    PYLOTOS_HAS_AXP192=${PYLOTOS_HAS_AXP192}
+    PYLOTOS_HAS_AXP2101=${PYLOTOS_HAS_AXP2101}
+    PYLOTOS_HAS_AXP_PMIC=${PYLOTOS_HAS_AXP_PMIC}
+    PYLOTOS_HAS_POWER_DRIVER=${PYLOTOS_HAS_POWER_DRIVER}
+    PYLOTOS_HAS_SDCARD=${PYLOTOS_HAS_SDCARD}
+    PYLOTOS_HAS_I2S_AUDIO=${PYLOTOS_HAS_I2S_AUDIO}
+    PYLOTOS_HAS_BUZZER=${PYLOTOS_HAS_BUZZER}
+    PYLOTOS_HAS_AUDIO=${PYLOTOS_HAS_AUDIO}
+    PYLOTOS_HAS_KBD_TCA8418=${PYLOTOS_HAS_KBD_TCA8418}
+    PYLOTOS_HAS_KBD_74HC138=${PYLOTOS_HAS_KBD_74HC138}
+    PYLOTOS_HAS_KBD_TDECK=${PYLOTOS_HAS_KBD_TDECK}
+    PYLOTOS_HAS_TOUCH=${PYLOTOS_HAS_TOUCH}
+    PYLOTOS_HAS_TOUCH_XPT2046=${PYLOTOS_HAS_TOUCH_XPT2046}
+    PYLOTOS_HAS_TOUCH_GT911=${PYLOTOS_HAS_TOUCH_GT911}
+    PYLOTOS_HAS_TOUCH_FT_CST=${PYLOTOS_HAS_TOUCH_FT_CST}
+    PYLOTOS_HAS_ENCODER=${PYLOTOS_HAS_ENCODER}
+    PYLOTOS_HAS_TRACKBALL=${PYLOTOS_HAS_TRACKBALL}
 )
+if(NOT PYLOTOS_HAS_SDCARD)
+    list(APPEND MICROPY_DEF_BOARD
+        MICROPY_PY_MACHINE_SDCARD=0
+        MICROPY_HW_ENABLE_SDCARD=0
+    )
+endif()
+if(NOT PYLOTOS_HAS_I2S_AUDIO)
+    list(APPEND MICROPY_DEF_BOARD
+        MICROPY_PY_MACHINE_I2S=0
+    )
+endif()
 
 list(APPEND MICROPY_INC_CORE
     ${PYLOTOS_ROOT}/drivers/include
-    $ENV{IDF_PATH}/components/esp_lcd/include
     $ENV{IDF_PATH}/components/esp_coex/include
     $ENV{IDF_PATH}/components/esp_wifi/include
     $ENV{IDF_PATH}/components/esp_eth/include
     $ENV{IDF_PATH}/components/esp_driver_rmt/include
-    $ENV{IDF_PATH}/components/esp_driver_i2s/include
     $ENV{IDF_PATH}/components/esp_driver_uart/include
 )
+if(PYLOTOS_HAS_SPI_LCD)
+    list(APPEND MICROPY_INC_CORE $ENV{IDF_PATH}/components/esp_lcd/include)
+endif()
+if(PYLOTOS_HAS_I2S_AUDIO)
+    list(APPEND MICROPY_INC_CORE $ENV{IDF_PATH}/components/esp_driver_i2s/include)
+endif()
 
-# Compile reusable pure-C PylotOS hardware drivers once into the main firmware target
+# Compile reusable pure-C PylotOS hardware drivers conditionally based on board capabilities
 list(APPEND MICROPY_SOURCE_BOARD
     ${PYLOTOS_ROOT}/drivers/bus/hal_bus.c
-    ${PYLOTOS_ROOT}/drivers/bus/hal_can_twai.c
-    ${PYLOTOS_ROOT}/drivers/pmic/axp192.c
-    ${PYLOTOS_ROOT}/drivers/pmic/axp2101.c
-    ${PYLOTOS_ROOT}/drivers/pmic/hal_power.c
-    ${PYLOTOS_ROOT}/drivers/display/panel_mipi_spi.c
-    ${PYLOTOS_ROOT}/drivers/display/boot_splash.c
     ${PYLOTOS_ROOT}/drivers/input/hal_input.c
-    ${PYLOTOS_ROOT}/drivers/audio/hal_tone.c
-    ${PYLOTOS_ROOT}/drivers/storage/hal_sdcard.c
-    ${PYLOTOS_ROOT}/drivers/ulp/hal_ulp.c
     ${PYLOTOS_ROOT}/drivers/wireless/hal_wireless_core.c
     ${PYLOTOS_ROOT}/drivers/wireless/hal_ir_rmt.c
-    ${PYLOTOS_ROOT}/drivers/wireless/hal_rf_sx1262.c
-    ${PYLOTOS_ROOT}/drivers/wireless/hal_rf_cc1101.c
-    ${PYLOTOS_ROOT}/drivers/wireless/hal_nfc_mfrc522.c
-    ${PYLOTOS_ROOT}/drivers/wireless/hal_gnss.c
-    ${PYLOTOS_ROOT}/drivers/wireless/hal_802154.c
     ${PYLOTOS_ROOT}/drivers/wired/hal_net_wired.c
-    ${PYLOTOS_ROOT}/drivers/wired/hal_can_bus.c
-    ${PYLOTOS_ROOT}/drivers/wired/hal_rs485.c
 )
+if(PYLOTOS_HAS_POWER_DRIVER)
+    list(APPEND MICROPY_SOURCE_BOARD ${PYLOTOS_ROOT}/drivers/pmic/hal_power.c)
+endif()
+if(PYLOTOS_HAS_AXP192)
+    list(APPEND MICROPY_SOURCE_BOARD ${PYLOTOS_ROOT}/drivers/pmic/axp192.c)
+endif()
+if(PYLOTOS_HAS_AXP2101)
+    list(APPEND MICROPY_SOURCE_BOARD ${PYLOTOS_ROOT}/drivers/pmic/axp2101.c)
+endif()
+if(PYLOTOS_HAS_DISPLAY)
+    list(APPEND MICROPY_SOURCE_BOARD
+        ${PYLOTOS_ROOT}/drivers/display/panel_mipi_spi.c
+        ${PYLOTOS_ROOT}/drivers/display/boot_splash.c
+    )
+endif()
+if(PYLOTOS_HAS_AUDIO)
+    list(APPEND MICROPY_SOURCE_BOARD ${PYLOTOS_ROOT}/drivers/audio/hal_tone.c)
+endif()
+if(PYLOTOS_HAS_SDCARD)
+    list(APPEND MICROPY_SOURCE_BOARD ${PYLOTOS_ROOT}/drivers/storage/hal_sdcard.c)
+endif()
+if(PYLOTOS_ENABLE_ULP)
+    list(APPEND MICROPY_SOURCE_BOARD ${PYLOTOS_ROOT}/drivers/ulp/hal_ulp.c)
+endif()
+if(PYLOTOS_ENABLE_CAN OR PYLOTOS_ENABLE_CAN_SPI)
+    list(APPEND MICROPY_SOURCE_BOARD
+        ${PYLOTOS_ROOT}/drivers/bus/hal_can_twai.c
+        ${PYLOTOS_ROOT}/drivers/wired/hal_can_bus.c
+    )
+endif()
+if(PYLOTOS_ENABLE_RS485 OR NOT (IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c3"))
+    list(APPEND MICROPY_SOURCE_BOARD ${PYLOTOS_ROOT}/drivers/wired/hal_rs485.c)
+endif()
+if(NOT (IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c3"))
+    list(APPEND MICROPY_SOURCE_BOARD
+        ${PYLOTOS_ROOT}/drivers/wireless/hal_rf_sx1262.c
+        ${PYLOTOS_ROOT}/drivers/wireless/hal_rf_cc1101.c
+        ${PYLOTOS_ROOT}/drivers/wireless/hal_nfc_mfrc522.c
+        ${PYLOTOS_ROOT}/drivers/wireless/hal_gnss.c
+    )
+endif()
+if(DEFINED PYLOTOS_WIRELESS_PROFILE AND (PYLOTOS_WIRELESS_PROFILE STREQUAL "802154" OR PYLOTOS_WIRELESS_PROFILE STREQUAL "thread" OR PYLOTOS_WIRELESS_PROFILE STREQUAL "zigbee"))
+    list(APPEND MICROPY_SOURCE_BOARD ${PYLOTOS_ROOT}/drivers/wireless/hal_802154.c)
+endif()

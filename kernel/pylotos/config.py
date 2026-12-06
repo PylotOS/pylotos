@@ -8,12 +8,9 @@ NVS v2 `NVS_TYPE_STR` records at partition offset `0x9000`, settings configured
 during browser flashing appear immediately on first boot.
 """
 
-try:
-    import json
-except ImportError:
-    import ujson as json  # type: ignore
-
 import hal
+
+from pylotos._compat import json, parse_bool
 
 NVS_NAMESPACE = "pylotos"
 NVS_KEY = "cfg"
@@ -105,8 +102,7 @@ def _default_hostname():
         bid = hal.board_info().get("board_id", "esp32")
     except Exception:
         bid = "esp32"
-    short = bid.replace("m5stack_", "").replace("_", "-")
-    return "pylot-" + short
+    return "pylot-" + bid.replace("m5stack_", "").replace("_", "-")
 
 
 class ConfigStore:
@@ -119,31 +115,32 @@ class ConfigStore:
     def reload(self):
         """Reload configuration from ESP-IDF NVS, merging missing defaults."""
         merged = dict(DEFAULTS)
+        merged["overlays"] = []
         merged["hostname"] = _default_hostname()
         raw = None
         if hasattr(hal, "nvs_get_str"):
             try:
                 raw = hal.nvs_get_str(NVS_NAMESPACE, NVS_KEY)
             except Exception:
-                raw = None
+                pass
         if raw:
             try:
                 loaded = json.loads(raw)
                 if isinstance(loaded, dict):
                     for k, v in loaded.items():
-                        if k in merged and v is not None:
-                            if k == "hostname" and not v:
-                                continue
-                            merged[k] = v
+                        if k in merged and v is not None and not (k == "hostname" and not v):
+                            merged[k] = list(v) if k == "overlays" and isinstance(v, list) else v
             except Exception:
                 pass
         # Keep unified Admin Password / Fleet OTA Key synchronized
-        if merged.get("admin_pass") and not merged.get("ota_key"):
-            merged["ota_key"] = merged["admin_pass"]
-        elif merged.get("ota_key") and not merged.get("admin_pass"):
-            merged["admin_pass"] = merged["ota_key"]
+        pw = merged.get("admin_pass") or merged.get("ota_key")
+        if pw:
+            if not merged.get("ota_key"):
+                merged["ota_key"] = pw
+            if not merged.get("admin_pass"):
+                merged["admin_pass"] = pw
         self._data = merged
-        return self._data
+        return merged
 
     def get(self, key, default=None):
         """Return the active value for `key`."""
@@ -158,10 +155,7 @@ class ConfigStore:
         if key in DEFAULTS:
             tmpl = DEFAULTS[key]
             if isinstance(tmpl, bool):
-                if isinstance(value, str):
-                    value = value.strip().lower() in ("1", "true", "yes", "on")
-                else:
-                    value = bool(value)
+                value = parse_bool(value)
             elif isinstance(tmpl, int):
                 value = int(value)
             elif isinstance(tmpl, str):
@@ -183,9 +177,7 @@ class ConfigStore:
                 hal.power_set_charge_ma(int(value))
             except Exception:
                 pass
-        if save:
-            return self.save()
-        return True
+        return self.save() if save else True
 
     def update(self, mapping, save=True):
         """Bulk-update multiple configuration keys and save once."""
@@ -196,10 +188,9 @@ class ConfigStore:
     def save(self):
         """Serialize and commit the current configuration dictionary into NVS."""
         self._data["ver"] = SCHEMA_VERSION
-        payload = json.dumps(self._data)
         if hasattr(hal, "nvs_set_str"):
             try:
-                return bool(hal.nvs_set_str(NVS_NAMESPACE, NVS_KEY, payload))
+                return bool(hal.nvs_set_str(NVS_NAMESPACE, NVS_KEY, json.dumps(self._data)))
             except Exception:
                 return False
         return False
@@ -223,10 +214,7 @@ class ConfigStore:
         """Return a copy of all settings with Wi-Fi passwords masked."""
         out = {}
         for k, v in self._data.items():
-            if k in SECRET_KEYS:
-                out[k] = "********" if v else ""
-            else:
-                out[k] = v
+            out[k] = ("********" if v else "") if k in SECRET_KEYS else v
         return out
 
     def raw_dict(self):

@@ -6,16 +6,6 @@ optional `max_heap_kb` memory guard, cooperative `start()`/`stop()`, and
 `pylotos.events` `TOPIC_SERVICE_STATE` notifications.
 """
 
-try:
-    import asyncio
-except ImportError:
-    import uasyncio as asyncio  # type: ignore
-
-try:
-    import json
-except ImportError:
-    import ujson as json  # type: ignore
-
 import gc
 import os
 import sys
@@ -23,24 +13,8 @@ import sys
 import hal
 
 from pylotos import app_config, app_store
+from pylotos._compat import asleep_ms, asyncio, create_task, is_coro, json, mem_free
 from pylotos.events import TOPIC_SERVICE_STATE, events
-
-
-def _create_task(coro):
-    if hasattr(asyncio, "create_task"):
-        return asyncio.create_task(coro)
-    return asyncio.get_event_loop().create_task(coro)
-
-
-async def _sleep_ms(ms):
-    if hasattr(asyncio, "sleep_ms"):
-        await asyncio.sleep_ms(ms)
-    else:
-        await asyncio.sleep(ms / 1000.0)
-
-
-def _is_coro(obj):
-    return obj is not None and (hasattr(obj, "send") or hasattr(obj, "__next__"))
 
 
 def _free_heap_kb():
@@ -49,13 +23,7 @@ def _free_heap_kb():
             return int(hal.mem_info().get("heap_free_bytes", 0)) // 1024
     except Exception:
         pass
-    fn = getattr(gc, "mem_free", None)
-    if callable(fn):
-        try:
-            return int(fn()) // 1024
-        except Exception:
-            pass
-    return 0
+    return mem_free() // 1024
 
 
 class ServiceContext:
@@ -110,8 +78,7 @@ class ServiceManager:
                 continue
             if not isinstance(raw, dict):
                 continue
-            is_svc = str(raw.get("type", "")).lower() == "service" or bool(raw.get("service", False))
-            if not is_svc:
+            if str(raw.get("type", "")).lower() != "service" and not raw.get("service"):
                 continue
             try:
                 name = app_store.normalize_app_name(raw.get("id") or item)
@@ -128,7 +95,7 @@ class ServiceManager:
                 "entry": entry,
                 "entry_abs": entry_abs,
                 "pkg_dir": pkg,
-                "on_boot": bool(raw.get("on_boot", False)),
+                "on_boot": bool(raw.get("on_boot")),
                 "delay_s": max(0.0, float(raw.get("delay_s", 0) or 0)),
                 "max_heap_kb": max(0, int(raw.get("max_heap_kb", 0) or 0)),
                 "min_free_heap_kb": max(0, int(raw.get("min_free_heap_kb", 24) or 24)),
@@ -143,6 +110,12 @@ class ServiceManager:
             {"service": name, "state": state, "error": str(error or "")},
         )
 
+    def _set_state(self, name, proc, state, error=""):
+        proc["state"] = state
+        if error:
+            proc["error"] = error
+        self._emit_state(name, state, error)
+
     async def _run_service(self, spec, proc):
         name = spec["name"]
         delay_ms = int(spec.get("delay_s", 0) * 1000)
@@ -153,28 +126,25 @@ class ServiceManager:
         cancelled_exc = getattr(asyncio, "CancelledError", BaseException)
         try:
             if delay_ms > 0 and proc.get("boot_launch"):
-                proc["state"] = "delayed"
-                self._emit_state(name, "delayed")
+                self._set_state(name, proc, "delayed")
                 elapsed = 0
                 while elapsed < delay_ms and not proc["stop"][0]:
                     step = min(100, delay_ms - elapsed)
-                    await _sleep_ms(step)
+                    await asleep_ms(step)
                     elapsed += step
                 if proc["stop"][0]:
-                    proc["state"] = "stopped"
-                    self._emit_state(name, "stopped")
+                    self._set_state(name, proc, "stopped")
                     return
 
             free_kb = _free_heap_kb()
             min_free = int(spec.get("min_free_heap_kb", 24) or 0)
             if free_kb > 0 and min_free > 0 and free_kb < min_free:
-                proc["state"] = "oom_guarded"
-                proc["error"] = "Insufficient heap ({} KB < {} KB)".format(free_kb, min_free)
-                self._emit_state(name, "oom_guarded", proc["error"])
+                self._set_state(
+                    name, proc, "oom_guarded", "Insufficient heap ({} KB < {} KB)".format(free_kb, min_free)
+                )
                 return
 
-            proc["state"] = "running"
-            self._emit_state(name, "running")
+            self._set_state(name, proc, "running")
             if pkg_dir not in sys.path:
                 sys.path.insert(0, pkg_dir)
                 added_path = True
@@ -194,18 +164,15 @@ class ServiceManager:
             fn = ns.get("run") or ns.get("main")
             if callable(fn):
                 res = fn(ctx) if ns.get("run") is fn else fn()
-                if _is_coro(res):
+                if is_coro(res):
                     await res
-            proc["state"] = "stopped"
-            self._emit_state(name, "stopped")
+            self._set_state(name, proc, "stopped")
         except cancelled_exc:
-            proc["state"] = "stopped"
-            self._emit_state(name, "stopped")
+            self._set_state(name, proc, "stopped")
         except Exception as exc:
-            proc["state"] = "error"
-            proc["error"] = "{}: {}".format(type(exc).__name__, exc)
-            app_store.log_buf.append("[SVC:{} ERROR] {}".format(name, proc["error"]), "error")
-            self._emit_state(name, "error", proc["error"])
+            err = "{}: {}".format(type(exc).__name__, exc)
+            app_store.log_buf.append("[SVC:{} ERROR] {}".format(name, err), "error")
+            self._set_state(name, proc, "error", err)
         finally:
             if added_path and pkg_dir in sys.path:
                 try:
@@ -246,7 +213,7 @@ class ServiceManager:
             "boot_launch": bool(boot_launch),
         }
         self._procs[key] = proc
-        proc["task"] = _create_task(self._run_service(spec, proc))
+        proc["task"] = create_task(self._run_service(spec, proc))
         return True
 
     async def stop(self, name):
@@ -266,7 +233,7 @@ class ServiceManager:
             for _ in range(10):
                 if proc.get("task") is None:
                     break
-                await _sleep_ms(15)
+                await asleep_ms(15)
         proc["state"] = "stopped"
         return True
 
@@ -289,35 +256,39 @@ class ServiceManager:
                     )
         return started
 
+    def _fmt_status(self, key, spec):
+        proc = self._procs.get(key) or {}
+        st = proc.get("state", "stopped")
+        return {
+            "name": key,
+            "title": spec["title"],
+            "version": spec["version"],
+            "on_boot": spec["on_boot"],
+            "delay_s": spec["delay_s"],
+            "max_heap_kb": spec["max_heap_kb"],
+            "state": st,
+            "running": st in ("running", "delayed"),
+            "error": proc.get("error", ""),
+            "heap_delta_kb": proc.get("heap_delta_kb", 0),
+        }
+
     def status(self, name=None):
         """Return JSON-serializable runtime status for one or all services."""
+        if name is None:
+            return {"services": self.list_services()}
         self.discover()
-        if name is not None:
-            key = app_store.normalize_app_name(name)
-            spec = self._specs.get(key)
-            if spec is None:
-                raise OSError("Service not found: " + key)
-            proc = self._procs.get(key) or {}
-            return {
-                "name": key,
-                "title": spec["title"],
-                "version": spec["version"],
-                "on_boot": spec["on_boot"],
-                "delay_s": spec["delay_s"],
-                "max_heap_kb": spec["max_heap_kb"],
-                "state": proc.get("state", "stopped"),
-                "running": proc.get("state") in ("running", "delayed"),
-                "error": proc.get("error", ""),
-                "heap_delta_kb": proc.get("heap_delta_kb", 0),
-            }
-        return {"services": self.list_services()}
+        key = app_store.normalize_app_name(name)
+        spec = self._specs.get(key)
+        if spec is None:
+            raise OSError("Service not found: " + key)
+        return self._fmt_status(key, spec)
 
     def list_services(self):
         """Return list of all discovered services with live runtime status."""
         self.discover()
         out = []
         for name in sorted(self._specs):
-            out.append(self.status(name))
+            out.append(self._fmt_status(name, self._specs[name]))
         return out
 
 

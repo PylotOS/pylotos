@@ -4,34 +4,34 @@ Runs strictly while the First-Boot Rescue SoftAP (`192.168.4.1`) is active so ph
 tablets, and laptops automatically open PylotOS's Setup Control Center (`:8080`) on connect.
 """
 
-try:
-    import socket
-except ImportError:
-    import usocket as socket  # type: ignore
+from pylotos._compat import socket
+
+_DEF_IP = "192.168.4.1"
+_DEF_IP_B = b"\xc0\xa8\x04\x01"
 
 
 def _ipv4_to_bytes(ip_str):
-    parts = str(ip_str or "192.168.4.1").strip().split(".")
+    parts = str(ip_str or _DEF_IP).strip().split(".")
     if len(parts) != 4:
-        return b"\xc0\xa8\x04\x01"
+        return _DEF_IP_B
     out = bytearray(4)
     for i in range(4):
-        v = int(parts[i])
+        try:
+            v = int(parts[i])
+        except ValueError:
+            return _DEF_IP_B
         if v < 0 or v > 255:
-            return b"\xc0\xa8\x04\x01"
+            return _DEF_IP_B
         out[i] = v
     return bytes(out)
 
 
-def build_dns_response(query, ip_str="192.168.4.1"):
+def build_dns_response(query, ip_str=_DEF_IP):
     """Build a minimal RFC 1035 DNS A-record response pointing any domain to `ip_str`.
 
     Returns `None` if `query` is truncated or malformed.
     """
-    if not query or len(query) < 12:
-        return None
-    qdcount = (query[4] << 8) | query[5]
-    if qdcount < 1:
+    if not query or len(query) < 12 or ((query[4] << 8) | query[5]) < 1:
         return None
 
     # Walk the first Question QNAME to find the exact end of the Question section
@@ -50,36 +50,17 @@ def build_dns_response(query, ip_str="192.168.4.1"):
     if q_end > n:
         return None
 
-    txid = query[0:2]
-    question = query[12:q_end]
-    ip_bytes = _ipv4_to_bytes(ip_str)
-
     # Header: QR=1, AA=1, RD=copied, RA=0, RCODE=0 | QDCOUNT=1, ANCOUNT=1, NS=0, AR=0
-    flags_hi = 0x84 | (query[2] & 0x01)
-    header = bytes([
-        txid[0],
-        txid[1],
-        flags_hi,
-        0x00,
-        0x00,
-        0x01,
-        0x00,
-        0x01,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-    ])
+    header = bytes((query[0], query[1], 0x84 | (query[2] & 1))) + b"\x00\x00\x01\x00\x01\x00\x00\x00\x00"
     # Answer: pointer 0xC00C -> QNAME, TYPE=A (1), CLASS=IN (1), TTL=60s, RDLENGTH=4, RDATA
-    answer = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + ip_bytes
-    return header + question + answer
+    return header + query[12:q_end] + b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + _ipv4_to_bytes(ip_str)
 
 
 class CaptiveDnsServer:
     """Non-blocking wildcard UDP DNS responder polled from the OS cooperative loop."""
 
-    def __init__(self, ip="192.168.4.1", port=53):
-        self.ip = str(ip or "192.168.4.1")
+    def __init__(self, ip=_DEF_IP, port=53):
+        self.ip = str(ip or _DEF_IP)
         self.port = int(port)
         self.bound_port = self.port
         self._sock = None

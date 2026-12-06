@@ -17,8 +17,25 @@
 extern "C" {
 #endif
 
-#define HAL_PIN_GUARD_MAX_SLOTS 16
-#define HAL_PIN_GUARD_MAX_GPIO  64
+#define HAL_PIN_GUARD_MAX_SLOTS      16
+#define HAL_PIN_GUARD_MAX_GPIO       64
+
+/* Non-overlapping slot partition across wireless dynamic pool & wired fixed slots:
+ *   [0 .. HAL_PIN_GUARD_WIRELESS_SLOTS - 1] : dynamic wireless devices (RF/NFC/ESP-NOW/etc.)
+ *   HAL_PIN_GUARD_CAN_SLOT                  : dedicated hal.can slot
+ *   HAL_PIN_GUARD_RS485_SLOT                : dedicated hal.rs485 slot
+ */
+#define HAL_PIN_GUARD_WIRELESS_SLOTS 8
+#define HAL_PIN_GUARD_CAN_SLOT       (HAL_PIN_GUARD_MAX_SLOTS - 2)
+#define HAL_PIN_GUARD_RS485_SLOT     (HAL_PIN_GUARD_MAX_SLOTS - 1)
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(HAL_PIN_GUARD_WIRELESS_SLOTS <= HAL_PIN_GUARD_CAN_SLOT,
+               "wireless pin-guard pool overlaps CAN slot");
+_Static_assert(HAL_PIN_GUARD_CAN_SLOT < HAL_PIN_GUARD_RS485_SLOT &&
+                   HAL_PIN_GUARD_RS485_SLOT < HAL_PIN_GUARD_MAX_SLOTS,
+               "wired pin-guard slots out of bounds");
+#endif
 
 /** @brief Bitmask helper for a single GPIO (`gpio < 0` or `>= 64` evaluates to `0`). */
 static inline uint64_t hal_gpio_bit(int gpio) {

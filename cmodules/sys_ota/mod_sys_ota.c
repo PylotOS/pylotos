@@ -36,9 +36,6 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
-#include "mbedtls/md.h"
-#include "mbedtls/pk.h"
-#include "mbedtls/sha256.h"
 #include "nvs.h"
 
 #include "py/mpthread.h"
@@ -51,28 +48,7 @@
 #ifdef PYLOTOS_OTA_PUBKEY_PEM
 static bool verify_ota_ecdsa_sig(const char sha_hex[PYLOT_SHA256_HEX_LEN + 1],
                                  const char *sig_hex) {
-    uint8_t der[72];
-    size_t der_len = 0;
-    if (sig_hex == NULL || !pylot_ota_rs_hex_to_der(sig_hex, der, &der_len)) {
-        return false;
-    }
-    char msg[sizeof(PYLOT_SIG_DOMAIN_PREFIX) + PYLOT_SHA256_HEX_LEN];
-    memcpy(msg, PYLOT_SIG_DOMAIN_PREFIX, sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1);
-    memcpy(msg + sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1, sha_hex, PYLOT_SHA256_HEX_LEN);
-
-    uint8_t msg_hash[32];
-    mbedtls_sha256((const unsigned char *)msg,
-                   (sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1) + PYLOT_SHA256_HEX_LEN, msg_hash, 0);
-
-    mbedtls_pk_context pk;
-    mbedtls_pk_init(&pk);
-    const char *pem = PYLOTOS_OTA_PUBKEY_PEM;
-    int rc = mbedtls_pk_parse_public_key(&pk, (const unsigned char *)pem, strlen(pem) + 1);
-    if (rc == 0) {
-        rc = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, msg_hash, sizeof(msg_hash), der, der_len);
-    }
-    mbedtls_pk_free(&pk);
-    return rc == 0;
+    return pylot_ota_verify_ecdsa_sig(sha_hex, sig_hex, PYLOTOS_OTA_PUBKEY_PEM);
 }
 #define PYLOT_OTA_SIG_ENFORCED true
 #else
@@ -128,17 +104,6 @@ static bool partition_has_valid_app(const esp_partition_t *part) {
     return pylot_ota_validate_app_header(hdr, sizeof(hdr));
 }
 
-static void nvs_get_str_safe(nvs_handle_t h, const char *key, char *dst, size_t cap) {
-    if (dst == NULL || cap == 0) {
-        return;
-    }
-    dst[0] = '\0';
-    size_t len = cap;
-    if (nvs_get_str(h, key, dst, &len) != ESP_OK) {
-        dst[0] = '\0';
-    }
-}
-
 /**
  * @brief Mirror Wi-Fi and static IP settings from `"pylotos":"cfg"` JSON into `pylot_ota`.
  *
@@ -146,57 +111,20 @@ static void nvs_get_str_safe(nvs_handle_t h, const char *key, char *dst, size_t 
  * Recovery is guaranteed to have network credentials before rebooting into `ota_1`.
  */
 static bool mirror_wifi_cfg_to_ota_nvs(nvs_handle_t ota_h) {
-    char ssid1[33] = { 0 };
-    char pass1[65] = { 0 };
-    char ssid2[33] = { 0 };
-    char pass2[65] = { 0 };
-    char host[33] = { 0 };
-    char ip_mode[16] = { 0 };
-    char ip_addr[20] = { 0 };
-    char ip_mask[20] = { 0 };
-    char ip_gw[20] = { 0 };
-    char ip_dns1[20] = { 0 };
+    pylot_ota_wifi_cfg_t wcfg;
+    memset(&wcfg, 0, sizeof(wcfg));
+    (void)pylot_ota_wifi_cfg_load_cfg_json_nvs(&wcfg);
 
-    nvs_handle_t cfg_h = 0;
-    if (nvs_open(PYLOT_CFG_NVS_NS, NVS_READONLY, &cfg_h) == ESP_OK) {
-        size_t jlen = 0;
-        if (nvs_get_str(cfg_h, PYLOT_CFG_NVS_KEY, NULL, &jlen) == ESP_OK && jlen > 2 &&
-            jlen <= 4096) {
-            char *jbuf = (char *)malloc(jlen);
-            if (jbuf != NULL && nvs_get_str(cfg_h, PYLOT_CFG_NVS_KEY, jbuf, &jlen) == ESP_OK) {
-                (void)pylot_ota_json_extract_str(jbuf, "wifi_ssid", ssid1, sizeof(ssid1));
-                (void)pylot_ota_json_extract_str(jbuf, "wifi_pass", pass1, sizeof(pass1));
-                (void)pylot_ota_json_extract_str(jbuf, "wifi2_ssid", ssid2, sizeof(ssid2));
-                (void)pylot_ota_json_extract_str(jbuf, "wifi2_pass", pass2, sizeof(pass2));
-                (void)pylot_ota_json_extract_str(jbuf, "hostname", host, sizeof(host));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_mode", ip_mode, sizeof(ip_mode));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_addr", ip_addr, sizeof(ip_addr));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_mask", ip_mask, sizeof(ip_mask));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_gw", ip_gw, sizeof(ip_gw));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_dns1", ip_dns1, sizeof(ip_dns1));
-            }
-            free(jbuf);
-        }
-        nvs_close(cfg_h);
-    }
-
-    if (ssid1[0] == '\0' && ssid2[0] == '\0') {
+    if (wcfg.wifi_ssid[0] == '\0' && wcfg.wifi2_ssid[0] == '\0') {
         /* Fall back to previously mirrored keys if present. */
-        nvs_get_str_safe(ota_h, PYLOT_NVS_KEY_WIFI_SSID, ssid1, sizeof(ssid1));
-        nvs_get_str_safe(ota_h, PYLOT_NVS_KEY_WIFI2_SSID, ssid2, sizeof(ssid2));
-        return (ssid1[0] != '\0' || ssid2[0] != '\0');
+        pylot_ota_nvs_get_str_safe(ota_h, PYLOT_NVS_KEY_WIFI_SSID, wcfg.wifi_ssid,
+                                   sizeof(wcfg.wifi_ssid));
+        pylot_ota_nvs_get_str_safe(ota_h, PYLOT_NVS_KEY_WIFI2_SSID, wcfg.wifi2_ssid,
+                                   sizeof(wcfg.wifi2_ssid));
+        return (wcfg.wifi_ssid[0] != '\0' || wcfg.wifi2_ssid[0] != '\0');
     }
 
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_WIFI_SSID, ssid1);
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_WIFI_PASS, pass1);
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_WIFI2_SSID, ssid2);
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_WIFI2_PASS, pass2);
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_HOSTNAME, host);
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_IP_MODE, ip_mode);
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_IP_ADDR, ip_addr);
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_IP_MASK, ip_mask);
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_IP_GW, ip_gw);
-    (void)nvs_set_str(ota_h, PYLOT_NVS_KEY_IP_DNS1, ip_dns1);
+    pylot_ota_wifi_cfg_save_nvs(ota_h, &wcfg);
     return true;
 }
 
@@ -231,7 +159,7 @@ static mp_obj_t sys_ota_status(void) {
         (void)nvs_get_u8(h, PYLOT_NVS_KEY_STATE, &ota_state_u8);
         (void)nvs_get_u8(h, PYLOT_NVS_KEY_BOOT_FAILS, &boot_fails);
         (void)nvs_get_i32(h, PYLOT_NVS_KEY_LAST_ERR, &last_err);
-        nvs_get_str_safe(h, PYLOT_NVS_KEY_LKG_URL, lkg_url, sizeof(lkg_url));
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_LKG_URL, lkg_url, sizeof(lkg_url));
         nvs_close(h);
     }
 
@@ -289,8 +217,8 @@ static mp_obj_t sys_ota_confirm_boot(void) {
         if (st == PYLOT_OTA_VERIFYING) {
             char t_url[257] = { 0 };
             char t_sha[PYLOT_SHA256_HEX_LEN + 1] = { 0 };
-            nvs_get_str_safe(h, PYLOT_NVS_KEY_TARGET_URL, t_url, sizeof(t_url));
-            nvs_get_str_safe(h, PYLOT_NVS_KEY_TARGET_SHA, t_sha, sizeof(t_sha));
+            pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_TARGET_URL, t_url, sizeof(t_url));
+            pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_TARGET_SHA, t_sha, sizeof(t_sha));
             if (t_url[0] != '\0' && t_sha[0] != '\0') {
                 (void)nvs_set_str(h, PYLOT_NVS_KEY_LKG_URL, t_url);
                 (void)nvs_set_str(h, PYLOT_NVS_KEY_LKG_SHA, t_sha);
@@ -367,6 +295,71 @@ static mp_obj_t sys_ota_boot_fail_clear(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_ota_boot_fail_clear_obj, sys_ota_boot_fail_clear);
 
+static mp_obj_t stage_ota_common(pylot_ota_state_t state, const char *url, const char *norm_sha,
+                                 const char *sig, const char *tok, mp_int_t port,
+                                 mp_int_t image_size, bool do_reboot) {
+    const esp_partition_t *ota0 = find_ota_slot(ESP_PARTITION_SUBTYPE_APP_OTA_0);
+    const esp_partition_t *ota1 = find_ota_slot(ESP_PARTITION_SUBTYPE_APP_OTA_1);
+    if (ota0 == NULL || ota1 == NULL) {
+        mp_raise_OSError(ESP_ERR_NOT_FOUND);
+    }
+    if (!partition_has_valid_app(ota1)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Recovery firmware missing in ota_1; reflash full.bin"));
+    }
+    if (image_size > 0 && (uint32_t)image_size > ota0->size) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Firmware image exceeds ota_0 capacity"));
+    }
+
+    nvs_handle_t h = 0;
+    esp_err_t err = nvs_open(PYLOT_OTA_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        mp_raise_OSError(err);
+    }
+    if (!mirror_wifi_cfg_to_ota_nvs(h)) {
+        nvs_close(h);
+        mp_raise_ValueError(MP_ERROR_TEXT("Wi-Fi credentials must be configured before OTA"));
+    }
+
+    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_URL, url ? url : "");
+    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SHA, norm_sha);
+    (void)nvs_set_u32(h, PYLOT_NVS_KEY_TARGET_SZ, (uint32_t)image_size);
+    if (state == PYLOT_OTA_PULL_PENDING) {
+        (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SIG, sig ? sig : "");
+    } else {
+        (void)nvs_set_str(h, PYLOT_NVS_KEY_PUSH_TOK, tok ? tok : "");
+        (void)nvs_set_u16(h, PYLOT_NVS_KEY_PUSH_PORT, (uint16_t)port);
+    }
+    (void)nvs_set_u8(h, PYLOT_NVS_KEY_STATE, (uint8_t)state);
+    (void)nvs_set_u8(h, PYLOT_NVS_KEY_RETRY, 0);
+    (void)nvs_set_i32(h, PYLOT_NVS_KEY_LAST_ERR, ESP_OK);
+    err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) {
+        mp_raise_OSError(err);
+    }
+
+    err = esp_ota_set_boot_partition(ota1);
+    if (err != ESP_OK) {
+        mp_raise_OSError(err);
+    }
+
+    if (do_reboot) {
+        esp_restart();
+    }
+
+    mp_obj_t d = mp_obj_new_dict(4);
+    mp_obj_dict_store(d, mp_obj_new_str("staged", 6), mp_const_true);
+    if (state == PYLOT_OTA_PULL_PENDING) {
+        mp_obj_dict_store(d, mp_obj_new_str("mode", 4), mp_obj_new_str("asym_pull", 9));
+        mp_obj_dict_store(d, mp_obj_new_str("target_slot", 11), mp_obj_new_str("ota_0", 5));
+    } else {
+        mp_obj_dict_store(d, mp_obj_new_str("mode", 4), mp_obj_new_str("asym_push", 9));
+        mp_obj_dict_store(d, mp_obj_new_str("port", 4), mp_obj_new_int(port));
+    }
+    mp_obj_dict_store(d, mp_obj_new_str("ota_0_size", 10), mp_obj_new_int_from_uint(ota0->size));
+    return d;
+}
+
 /**
  * @brief Python binding: `sys_ota.stage_pull(url, sha256, image_size=0, reboot=False, sig="") -> dict`
  *
@@ -397,56 +390,8 @@ static mp_obj_t sys_ota_stage_pull(size_t n_args, const mp_obj_t *args) {
         mp_raise_ValueError(MP_ERROR_TEXT("image_size must be non-negative"));
     }
 
-    const esp_partition_t *ota0 = find_ota_slot(ESP_PARTITION_SUBTYPE_APP_OTA_0);
-    const esp_partition_t *ota1 = find_ota_slot(ESP_PARTITION_SUBTYPE_APP_OTA_1);
-    if (ota0 == NULL || ota1 == NULL) {
-        mp_raise_OSError(ESP_ERR_NOT_FOUND);
-    }
-    if (!partition_has_valid_app(ota1)) {
-        mp_raise_ValueError(MP_ERROR_TEXT("Recovery firmware missing in ota_1; reflash full.bin"));
-    }
-    if (image_size > 0 && (uint32_t)image_size > ota0->size) {
-        mp_raise_ValueError(MP_ERROR_TEXT("Firmware image exceeds ota_0 capacity"));
-    }
-
-    nvs_handle_t h = 0;
-    esp_err_t err = nvs_open(PYLOT_OTA_NVS_NS, NVS_READWRITE, &h);
-    if (err != ESP_OK) {
-        mp_raise_OSError(err);
-    }
-    if (!mirror_wifi_cfg_to_ota_nvs(h)) {
-        nvs_close(h);
-        mp_raise_ValueError(MP_ERROR_TEXT("Wi-Fi credentials must be configured before OTA"));
-    }
-
-    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_URL, url);
-    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SHA, norm_sha);
-    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SIG, sig ? sig : "");
-    (void)nvs_set_u32(h, PYLOT_NVS_KEY_TARGET_SZ, (uint32_t)image_size);
-    (void)nvs_set_u8(h, PYLOT_NVS_KEY_STATE, PYLOT_OTA_PULL_PENDING);
-    (void)nvs_set_u8(h, PYLOT_NVS_KEY_RETRY, 0);
-    (void)nvs_set_i32(h, PYLOT_NVS_KEY_LAST_ERR, ESP_OK);
-    err = nvs_commit(h);
-    nvs_close(h);
-    if (err != ESP_OK) {
-        mp_raise_OSError(err);
-    }
-
-    err = esp_ota_set_boot_partition(ota1);
-    if (err != ESP_OK) {
-        mp_raise_OSError(err);
-    }
-
-    if (do_reboot) {
-        esp_restart();
-    }
-
-    mp_obj_t d = mp_obj_new_dict(4);
-    mp_obj_dict_store(d, mp_obj_new_str("staged", 6), mp_const_true);
-    mp_obj_dict_store(d, mp_obj_new_str("mode", 4), mp_obj_new_str("asym_pull", 9));
-    mp_obj_dict_store(d, mp_obj_new_str("target_slot", 11), mp_obj_new_str("ota_0", 5));
-    mp_obj_dict_store(d, mp_obj_new_str("ota_0_size", 10), mp_obj_new_int_from_uint(ota0->size));
-    return d;
+    return stage_ota_common(PYLOT_OTA_PULL_PENDING, url, norm_sha, sig, NULL, 0, image_size,
+                            do_reboot);
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_stage_pull_obj, 2, 5, sys_ota_stage_pull);
 
@@ -475,57 +420,8 @@ static mp_obj_t sys_ota_stage_push(size_t n_args, const mp_obj_t *args) {
         mp_raise_ValueError(MP_ERROR_TEXT("invalid image_size or push port"));
     }
 
-    const esp_partition_t *ota0 = find_ota_slot(ESP_PARTITION_SUBTYPE_APP_OTA_0);
-    const esp_partition_t *ota1 = find_ota_slot(ESP_PARTITION_SUBTYPE_APP_OTA_1);
-    if (ota0 == NULL || ota1 == NULL) {
-        mp_raise_OSError(ESP_ERR_NOT_FOUND);
-    }
-    if (!partition_has_valid_app(ota1)) {
-        mp_raise_ValueError(MP_ERROR_TEXT("Recovery firmware missing in ota_1; reflash full.bin"));
-    }
-    if (image_size > 0 && (uint32_t)image_size > ota0->size) {
-        mp_raise_ValueError(MP_ERROR_TEXT("Firmware image exceeds ota_0 capacity"));
-    }
-
-    nvs_handle_t h = 0;
-    esp_err_t err = nvs_open(PYLOT_OTA_NVS_NS, NVS_READWRITE, &h);
-    if (err != ESP_OK) {
-        mp_raise_OSError(err);
-    }
-    if (!mirror_wifi_cfg_to_ota_nvs(h)) {
-        nvs_close(h);
-        mp_raise_ValueError(MP_ERROR_TEXT("Wi-Fi credentials must be configured before OTA"));
-    }
-
-    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_URL, "");
-    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SHA, norm_sha);
-    (void)nvs_set_u32(h, PYLOT_NVS_KEY_TARGET_SZ, (uint32_t)image_size);
-    (void)nvs_set_str(h, PYLOT_NVS_KEY_PUSH_TOK, tok);
-    (void)nvs_set_u16(h, PYLOT_NVS_KEY_PUSH_PORT, (uint16_t)port);
-    (void)nvs_set_u8(h, PYLOT_NVS_KEY_STATE, PYLOT_OTA_PUSH_PENDING);
-    (void)nvs_set_u8(h, PYLOT_NVS_KEY_RETRY, 0);
-    (void)nvs_set_i32(h, PYLOT_NVS_KEY_LAST_ERR, ESP_OK);
-    err = nvs_commit(h);
-    nvs_close(h);
-    if (err != ESP_OK) {
-        mp_raise_OSError(err);
-    }
-
-    err = esp_ota_set_boot_partition(ota1);
-    if (err != ESP_OK) {
-        mp_raise_OSError(err);
-    }
-
-    if (do_reboot) {
-        esp_restart();
-    }
-
-    mp_obj_t d = mp_obj_new_dict(4);
-    mp_obj_dict_store(d, mp_obj_new_str("staged", 6), mp_const_true);
-    mp_obj_dict_store(d, mp_obj_new_str("mode", 4), mp_obj_new_str("asym_push", 9));
-    mp_obj_dict_store(d, mp_obj_new_str("port", 4), mp_obj_new_int(port));
-    mp_obj_dict_store(d, mp_obj_new_str("ota_0_size", 10), mp_obj_new_int_from_uint(ota0->size));
-    return d;
+    return stage_ota_common(PYLOT_OTA_PUSH_PENDING, "", norm_sha, NULL, tok, port, image_size,
+                            do_reboot);
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_stage_push_obj, 2, 5, sys_ota_stage_push);
 
@@ -535,79 +431,42 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_stage_push_obj, 2, 5, sys_ota
  * ========================================================================= */
 
 typedef struct {
-    const esp_partition_t *ota1;
-    esp_ota_handle_t handle;
-    mbedtls_sha256_context sha;
-    bool began;
-    size_t written;
-    uint8_t hdr[PYLOT_HDR_CHECK_LEN];
-    size_t hdr_len;
+    pylot_ota_stream_t stream;
     esp_err_t err;
     const char *err_msg;
 } rec_upd_ctx_t;
 
 static esp_err_t rec_http_event_handler(esp_http_client_event_t *evt) {
     rec_upd_ctx_t *ctx = (rec_upd_ctx_t *)evt->user_data;
-    if (ctx == NULL || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0) {
+    if (ctx == NULL) {
+        return ESP_OK;
+    }
+    if (ctx->err != ESP_OK) {
+        return ctx->err;
+    }
+    if (evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0) {
         return ESP_OK;
     }
     if (esp_http_client_get_status_code(evt->client) != 200) {
         return ESP_OK;
     }
 
-    const uint8_t *data = (const uint8_t *)evt->data;
-    size_t len = (size_t)evt->data_len;
-
-    if (ctx->hdr_len < PYLOT_HDR_CHECK_LEN) {
-        size_t take = PYLOT_HDR_CHECK_LEN - ctx->hdr_len;
-        if (take > len) {
-            take = len;
-        }
-        memcpy(ctx->hdr + ctx->hdr_len, data, take);
-        ctx->hdr_len += take;
-        if (ctx->hdr_len < PYLOT_HDR_CHECK_LEN) {
-            return ESP_OK;
-        }
-        if (!pylot_ota_validate_app_header(ctx->hdr, ctx->hdr_len)) {
+    esp_err_t werr =
+        pylot_ota_stream_write(&ctx->stream, (const uint8_t *)evt->data, (size_t)evt->data_len);
+    if (werr != ESP_OK) {
+        if (werr == ESP_ERR_OTA_VALIDATE_FAILED) {
             ctx->err = ESP_ERR_INVALID_ARG;
             ctx->err_msg = "invalid recovery image header (expected recovery-<mcu>.bin)";
-            return ctx->err;
+        } else if (werr == ESP_ERR_INVALID_SIZE) {
+            ctx->err = ESP_ERR_INVALID_SIZE;
+            ctx->err_msg = "recovery image exceeds ota_1 capacity";
+        } else {
+            ctx->err = werr;
+            ctx->err_msg =
+                ctx->stream.began ? "esp_ota_write(ota_1) failed" : "esp_ota_begin(ota_1) failed";
         }
-        esp_err_t berr = esp_ota_begin(ctx->ota1, OTA_WITH_SEQUENTIAL_WRITES, &ctx->handle);
-        if (berr != ESP_OK) {
-            ctx->err = berr;
-            ctx->err_msg = "esp_ota_begin(ota_1) failed";
-            return berr;
-        }
-        ctx->began = true;
-        mbedtls_sha256_update(&ctx->sha, ctx->hdr, ctx->hdr_len);
-        esp_err_t w0 = esp_ota_write(ctx->handle, ctx->hdr, ctx->hdr_len);
-        if (w0 != ESP_OK) {
-            ctx->err = w0;
-            ctx->err_msg = "esp_ota_write(ota_1) failed";
-            return w0;
-        }
-        ctx->written += ctx->hdr_len;
-        data += take;
-        len -= take;
-        if (len == 0) {
-            return ESP_OK;
-        }
-    }
-
-    if (ctx->written + len > ctx->ota1->size) {
-        ctx->err = ESP_ERR_INVALID_SIZE;
-        ctx->err_msg = "recovery image exceeds ota_1 capacity";
         return ctx->err;
     }
-    mbedtls_sha256_update(&ctx->sha, data, len);
-    esp_err_t werr = esp_ota_write(ctx->handle, data, len);
-    if (werr != ESP_OK) {
-        ctx->err = werr;
-        ctx->err_msg = "esp_ota_write(ota_1) failed";
-        return werr;
-    }
-    ctx->written += len;
     return ESP_OK;
 }
 
@@ -636,10 +495,8 @@ static mp_obj_t sys_ota_update_recovery(mp_obj_t url_obj, mp_obj_t sha_obj) {
 
     rec_upd_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
-    ctx.ota1 = ota1;
+    pylot_ota_stream_init(&ctx.stream, ota1, ota1->size);
     ctx.err = ESP_OK;
-    mbedtls_sha256_init(&ctx.sha);
-    mbedtls_sha256_starts(&ctx.sha, 0);
 
     esp_http_client_config_t hcfg = {
         .url = url,
@@ -654,7 +511,7 @@ static mp_obj_t sys_ota_update_recovery(mp_obj_t url_obj, mp_obj_t sha_obj) {
 
     esp_http_client_handle_t client = esp_http_client_init(&hcfg);
     if (client == NULL) {
-        mbedtls_sha256_free(&ctx.sha);
+        pylot_ota_stream_free_sha(&ctx.stream);
         mp_raise_OSError(ESP_ERR_NO_MEM);
     }
 
@@ -665,31 +522,26 @@ static mp_obj_t sys_ota_update_recovery(mp_obj_t url_obj, mp_obj_t sha_obj) {
     int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
 
-    uint8_t digest[32];
     char got_sha[PYLOT_SHA256_HEX_LEN + 1];
-    mbedtls_sha256_finish(&ctx.sha, digest);
-    mbedtls_sha256_free(&ctx.sha);
-    pylot_ota_digest_to_hex(digest, got_sha);
+    pylot_ota_stream_finish_sha(&ctx.stream, got_sha);
 
-    if (ctx.err != ESP_OK || perr != ESP_OK || status != 200 || !ctx.began) {
-        if (ctx.began) {
-            PYLOT_GIL_EXIT();
-            (void)esp_ota_abort(ctx.handle);
-            PYLOT_GIL_ENTER();
-        }
+    if (ctx.err != ESP_OK || perr != ESP_OK || status != 200 || !ctx.stream.began) {
+        PYLOT_GIL_EXIT();
+        pylot_ota_stream_abort(&ctx.stream);
+        PYLOT_GIL_ENTER();
         raise_for_ota_err(ctx.err != ESP_OK ? ctx.err : (perr != ESP_OK ? perr : ESP_FAIL),
                           ctx.err_msg ? ctx.err_msg : "Recovery HTTPS download failed");
     }
 
     if (!pylot_ota_const_time_eq(got_sha, norm_sha)) {
         PYLOT_GIL_EXIT();
-        (void)esp_ota_abort(ctx.handle);
+        pylot_ota_stream_abort(&ctx.stream);
         PYLOT_GIL_ENTER();
         mp_raise_ValueError(MP_ERROR_TEXT("Recovery SHA-256 verification failed"));
     }
 
     PYLOT_GIL_EXIT();
-    esp_err_t eerr = esp_ota_end(ctx.handle);
+    esp_err_t eerr = esp_ota_end(ctx.stream.handle);
     PYLOT_GIL_ENTER();
     if (eerr != ESP_OK) {
         mp_raise_OSError(eerr);
@@ -701,43 +553,38 @@ static MP_DEFINE_CONST_FUN_OBJ_2(sys_ota_update_recovery_obj, sys_ota_update_rec
 
 /* =========================================================================
  * Offline Streaming Recovery Flash into `ota_1` (e.g. from `/sd/pylotos-recovery.bin`)
+ * Dynamically allocated while active (`-368 B` permanent `.bss` saved).
  * ========================================================================= */
 
 typedef struct {
-    bool active;
-    bool began;
-    const esp_partition_t *ota1;
-    esp_ota_handle_t handle;
-    mbedtls_sha256_context sha;
+    pylot_ota_stream_t stream;
     size_t expected_size;
-    size_t written;
     char expected_sha[PYLOT_SHA256_HEX_LEN + 1];
-    char expected_sig[PYLOT_SIG_HEX_LEN + 1];
-    uint8_t hdr[PYLOT_HDR_CHECK_LEN];
-    size_t hdr_len;
 } rec_stream_ctx_t;
 
-static rec_stream_ctx_t s_rec_stream = { 0 };
+static rec_stream_ctx_t *s_rec_stream = NULL;
 
 static void rec_stream_reset(bool abort_ota) {
-    if (s_rec_stream.active) {
-        if (abort_ota && s_rec_stream.began) {
-            PYLOT_GIL_EXIT();
-            (void)esp_ota_abort(s_rec_stream.handle);
-            PYLOT_GIL_ENTER();
-        }
-        mbedtls_sha256_free(&s_rec_stream.sha);
+    if (s_rec_stream == NULL) {
+        return;
     }
-    memset(&s_rec_stream, 0, sizeof(s_rec_stream));
+    if (abort_ota) {
+        PYLOT_GIL_EXIT();
+        pylot_ota_stream_abort(&s_rec_stream->stream);
+        PYLOT_GIL_ENTER();
+    } else {
+        pylot_ota_stream_free_sha(&s_rec_stream->stream);
+    }
+    free(s_rec_stream);
+    s_rec_stream = NULL;
 }
 
 /**
  * @brief Python binding: `sys_ota.flash_recovery_begin(image_size, sha256, sig="") -> dict`
  */
 static mp_obj_t sys_ota_flash_recovery_begin(size_t n_args, const mp_obj_t *args) {
-    if (s_rec_stream.active) {
-        rec_stream_reset(true);
-    }
+    rec_stream_reset(true);
+
     mp_int_t image_size = mp_obj_get_int(args[0]);
     const char *sha_in = mp_obj_str_get_str(args[1]);
     const char *sig_in =
@@ -756,20 +603,17 @@ static mp_obj_t sys_ota_flash_recovery_begin(size_t n_args, const mp_obj_t *args
     if (ota1 == NULL || running == NULL || running == ota1) {
         mp_raise_ValueError(MP_ERROR_TEXT("Cannot overwrite active ota_1 recovery partition"));
     }
-    if (image_size <= PYLOT_HDR_CHECK_LEN || (size_t)image_size > ota1->size) {
+    if (image_size <= (mp_int_t)PYLOT_HDR_CHECK_LEN || (size_t)image_size > ota1->size) {
         mp_raise_ValueError(MP_ERROR_TEXT("Recovery image size out of bounds for ota_1"));
     }
 
-    memset(&s_rec_stream, 0, sizeof(s_rec_stream));
-    s_rec_stream.active = true;
-    s_rec_stream.ota1 = ota1;
-    s_rec_stream.expected_size = (size_t)image_size;
-    memcpy(s_rec_stream.expected_sha, norm_sha, sizeof(norm_sha));
-    if (sig_in != NULL && sig_in[0] != '\0') {
-        (void)pylot_ota_normalize_sig_hex(sig_in, s_rec_stream.expected_sig);
+    s_rec_stream = (rec_stream_ctx_t *)calloc(1, sizeof(*s_rec_stream));
+    if (s_rec_stream == NULL) {
+        mp_raise_OSError(ESP_ERR_NO_MEM);
     }
-    mbedtls_sha256_init(&s_rec_stream.sha);
-    mbedtls_sha256_starts(&s_rec_stream.sha, 0);
+    pylot_ota_stream_init(&s_rec_stream->stream, ota1, (size_t)image_size);
+    s_rec_stream->expected_size = (size_t)image_size;
+    memcpy(s_rec_stream->expected_sha, norm_sha, sizeof(norm_sha));
 
     mp_obj_t d = mp_obj_new_dict(2);
     mp_obj_dict_store(d, mp_obj_new_str("slot", 4), mp_obj_new_str("ota_1", 5));
@@ -783,71 +627,33 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sys_ota_flash_recovery_begin_obj, 2, 
  * @brief Python binding: `sys_ota.flash_recovery_write(chunk) -> int`
  */
 static mp_obj_t sys_ota_flash_recovery_write(mp_obj_t chunk_obj) {
-    if (!s_rec_stream.active) {
+    if (s_rec_stream == NULL) {
         mp_raise_ValueError(MP_ERROR_TEXT("No active recovery flash session"));
     }
     mp_buffer_info_t bi;
     mp_get_buffer_raise(chunk_obj, &bi, MP_BUFFER_READ);
-    const uint8_t *data = (const uint8_t *)bi.buf;
-    size_t len = bi.len;
-    if (len == 0) {
-        return mp_obj_new_int_from_uint(s_rec_stream.written);
+    if (bi.len == 0) {
+        return mp_obj_new_int_from_uint(s_rec_stream->stream.written);
     }
 
-    if (s_rec_stream.hdr_len < PYLOT_HDR_CHECK_LEN) {
-        size_t take = PYLOT_HDR_CHECK_LEN - s_rec_stream.hdr_len;
-        if (take > len) {
-            take = len;
-        }
-        memcpy(s_rec_stream.hdr + s_rec_stream.hdr_len, data, take);
-        s_rec_stream.hdr_len += take;
-        if (s_rec_stream.hdr_len < PYLOT_HDR_CHECK_LEN) {
-            return mp_obj_new_int_from_uint(s_rec_stream.written);
-        }
-        if (!pylot_ota_validate_app_header(s_rec_stream.hdr, s_rec_stream.hdr_len)) {
-            rec_stream_reset(false);
-            mp_raise_ValueError(MP_ERROR_TEXT("Invalid ESP-IDF app header (expected 0xE9 + 0xABCD5432)"));
-        }
-        PYLOT_GIL_EXIT();
-        esp_err_t berr = esp_ota_begin(s_rec_stream.ota1, OTA_WITH_SEQUENTIAL_WRITES, &s_rec_stream.handle);
-        PYLOT_GIL_ENTER();
-        if (berr != ESP_OK) {
-            rec_stream_reset(false);
-            mp_raise_OSError(berr);
-        }
-        s_rec_stream.began = true;
-        mbedtls_sha256_update(&s_rec_stream.sha, s_rec_stream.hdr, s_rec_stream.hdr_len);
-        PYLOT_GIL_EXIT();
-        esp_err_t w0 = esp_ota_write(s_rec_stream.handle, s_rec_stream.hdr, s_rec_stream.hdr_len);
-        PYLOT_GIL_ENTER();
-        if (w0 != ESP_OK) {
-            rec_stream_reset(true);
-            mp_raise_OSError(w0);
-        }
-        s_rec_stream.written += s_rec_stream.hdr_len;
-        data += take;
-        len -= take;
-        if (len == 0) {
-            return mp_obj_new_int_from_uint(s_rec_stream.written);
-        }
-    }
-
-    if (s_rec_stream.written + len > s_rec_stream.expected_size ||
-        s_rec_stream.written + len > s_rec_stream.ota1->size) {
-        rec_stream_reset(true);
-        mp_raise_ValueError(MP_ERROR_TEXT("Recovery stream exceeds expected_size"));
-    }
-
-    mbedtls_sha256_update(&s_rec_stream.sha, data, len);
     PYLOT_GIL_EXIT();
-    esp_err_t werr = esp_ota_write(s_rec_stream.handle, data, len);
+    esp_err_t werr =
+        pylot_ota_stream_write(&s_rec_stream->stream, (const uint8_t *)bi.buf, bi.len);
     PYLOT_GIL_ENTER();
+
     if (werr != ESP_OK) {
-        rec_stream_reset(true);
+        bool began = s_rec_stream->stream.began;
+        rec_stream_reset(began);
+        if (werr == ESP_ERR_OTA_VALIDATE_FAILED) {
+            mp_raise_ValueError(
+                MP_ERROR_TEXT("Invalid ESP-IDF app header (expected 0xE9 + 0xABCD5432)"));
+        }
+        if (werr == ESP_ERR_INVALID_SIZE) {
+            mp_raise_ValueError(MP_ERROR_TEXT("Recovery stream exceeds expected_size"));
+        }
         mp_raise_OSError(werr);
     }
-    s_rec_stream.written += len;
-    return mp_obj_new_int_from_uint(s_rec_stream.written);
+    return mp_obj_new_int_from_uint(s_rec_stream->stream.written);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(sys_ota_flash_recovery_write_obj, sys_ota_flash_recovery_write);
 
@@ -855,26 +661,25 @@ static MP_DEFINE_CONST_FUN_OBJ_1(sys_ota_flash_recovery_write_obj, sys_ota_flash
  * @brief Python binding: `sys_ota.flash_recovery_finish() -> str`
  */
 static mp_obj_t sys_ota_flash_recovery_finish(void) {
-    if (!s_rec_stream.active || !s_rec_stream.began) {
+    if (s_rec_stream == NULL || !s_rec_stream->stream.began) {
         rec_stream_reset(true);
         mp_raise_ValueError(MP_ERROR_TEXT("No active recovery flash stream to finish"));
     }
-    if (s_rec_stream.written != s_rec_stream.expected_size) {
+    if (s_rec_stream->expected_size > 0u &&
+        s_rec_stream->stream.written != s_rec_stream->expected_size) {
         rec_stream_reset(true);
         mp_raise_ValueError(MP_ERROR_TEXT("Recovery stream truncated before expected_size"));
     }
 
-    uint8_t digest[32];
     char got_sha[PYLOT_SHA256_HEX_LEN + 1];
-    mbedtls_sha256_finish(&s_rec_stream.sha, digest);
-    pylot_ota_digest_to_hex(digest, got_sha);
+    pylot_ota_stream_finish_sha(&s_rec_stream->stream, got_sha);
 
-    if (!pylot_ota_const_time_eq(got_sha, s_rec_stream.expected_sha)) {
+    if (!pylot_ota_const_time_eq(got_sha, s_rec_stream->expected_sha)) {
         rec_stream_reset(true);
         mp_raise_ValueError(MP_ERROR_TEXT("Recovery SHA-256 verification failed"));
     }
 
-    esp_ota_handle_t h = s_rec_stream.handle;
+    esp_ota_handle_t h = s_rec_stream->stream.handle;
     rec_stream_reset(false);
     PYLOT_GIL_EXIT();
     esp_err_t eerr = esp_ota_end(h);
@@ -894,6 +699,28 @@ static mp_obj_t sys_ota_flash_recovery_abort(void) {
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sys_ota_flash_recovery_abort_obj, sys_ota_flash_recovery_abort);
+
+/**
+ * @brief Python binding: `sys_ota.verify_ecdsa(digest, sig) -> bool`
+ *
+ * Verifies a 128-char IEEE P1363 `r||s` ECDSA-P256 hex signature over
+ * `PYLOT_SIG_DOMAIN_PREFIX + lowercase(digest)` against `PYLOTOS_OTA_PUBKEY_PEM`.
+ * Strictly fail-closed (`False`) when unsigned or when hex syntax is invalid.
+ */
+static mp_obj_t sys_ota_verify_ecdsa(mp_obj_t digest_obj, mp_obj_t sig_obj) {
+    const char *digest = mp_obj_str_get_str(digest_obj);
+    const char *sig = mp_obj_str_get_str(sig_obj);
+    char norm_sha[PYLOT_SHA256_HEX_LEN + 1];
+    if (!pylot_ota_normalize_sha256_hex(digest, norm_sha) || sig[0] == '\0') {
+        return mp_const_false;
+    }
+#ifdef PYLOTOS_OTA_PUBKEY_PEM
+    return mp_obj_new_bool(pylot_ota_verify_ecdsa_sig(norm_sha, sig, PYLOTOS_OTA_PUBKEY_PEM));
+#else
+    return mp_const_false;
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(sys_ota_verify_ecdsa_obj, sys_ota_verify_ecdsa);
 
 /* =========================================================================
  * Verified-TLS HTTPS GET (`sys_ota.http_get`)
@@ -1085,6 +912,7 @@ static const mp_rom_map_elem_t sys_ota_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_flash_recovery_finish), MP_ROM_PTR(&sys_ota_flash_recovery_finish_obj) },
     { MP_ROM_QSTR(MP_QSTR_flash_recovery_abort),  MP_ROM_PTR(&sys_ota_flash_recovery_abort_obj) },
     { MP_ROM_QSTR(MP_QSTR_http_get),              MP_ROM_PTR(&sys_ota_http_get_obj) },
+    { MP_ROM_QSTR(MP_QSTR_verify_ecdsa),          MP_ROM_PTR(&sys_ota_verify_ecdsa_obj) },
 };
 static MP_DEFINE_CONST_DICT(sys_ota_module_globals, sys_ota_module_globals_table);
 

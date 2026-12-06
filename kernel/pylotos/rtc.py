@@ -10,9 +10,7 @@ configured POSIX/ISO `tz` offset (`cfg.get("tz", "UTC0")`), and battery-backed
 
 import time
 
-import hal
-
-from pylotos.bus import SharedI2C
+from pylotos.bus import SharedI2C, i2c_port_ready
 from pylotos.config import cfg
 
 BM8563_ADDR = 0x51
@@ -28,8 +26,8 @@ def _bin2bcd(val):
     return ((v // 10) << 4) | (v % 10)
 
 
-def _is_leap(y):
-    return (y % 4 == 0 and y % 100 != 0) or (y % 400 == 0)
+def _fmt_utc(y, mo, d, h, mi, s):
+    return "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z".format(y, mo, d, h, mi, s)
 
 
 def ymdhms_to_unix(year, month, day, hour=0, minute=0, second=0):
@@ -39,17 +37,16 @@ def ymdhms_to_unix(year, month, day, hour=0, minute=0, second=0):
     d = max(1, min(31, int(day)))
     # Days from 1970-01-01 to y-01-01
     y_prev = y - 1
-    leaps = (y_prev // 4 - 1969 // 4) - (y_prev // 100 - 1969 // 100) + (y_prev // 400 - 1969 // 400)
+    leaps = (y_prev // 4 - 492) - (y_prev // 100 - 19) + (y_prev // 400 - 4)
     days = (y - 1970) * 365 + leaps + _DAYS_BEFORE_MONTH[m - 1] + (d - 1)
-    if m > 2 and _is_leap(y):
+    if m > 2 and ((y % 4 == 0 and y % 100 != 0) or y % 400 == 0):
         days += 1
     return days * 86400 + int(hour) * 3600 + int(minute) * 60 + int(second)
 
 
 def unix_to_ymdhms(unix_sec):
     """Convert 1970 Unix epoch seconds to `(year, month, day, hour, minute, second, weekday_mon0)`."""
-    ts = int(unix_sec)
-    days, rem = divmod(ts, 86400)
+    days, rem = divmod(int(unix_sec), 86400)
     hour, rem = divmod(rem, 3600)
     minute, second = divmod(rem, 60)
     wday_mon0 = (days + 3) % 7  # 1970-01-01 was Thursday (3)
@@ -66,15 +63,7 @@ def unix_to_ymdhms(unix_sec):
     month = mp + (3 if mp < 10 else -9)
     if month <= 2:
         y += 1
-    return (int(y), int(month), int(day), int(hour), int(minute), int(second), int(wday_mon0))
-
-
-def _is_alpha(ch):
-    return ("A" <= ch <= "Z") or ("a" <= ch <= "z")
-
-
-def _is_digit(ch):
-    return "0" <= ch <= "9"
+    return (y, month, day, hour, minute, second, wday_mon0)
 
 
 def parse_tz_offset_sec(tz_str):
@@ -88,25 +77,23 @@ def parse_tz_offset_sec(tz_str):
     if not s:
         return 0
 
-    iso_mode = s[0] in ("+", "-")
+    iso_mode = s[0] in "+-"
     i = 0
     n = len(s)
     if not iso_mode:
-        while i < n and _is_alpha(s[i]):
+        while i < n and (("A" <= s[i] <= "Z") or ("a" <= s[i] <= "z")):
             i += 1
         if i >= n:
             return 0
 
     sign = 1
-    if i < n and s[i] == "-":
-        sign = -1
-        i += 1
-    elif i < n and s[i] == "+":
-        sign = 1
+    if i < n and s[i] in "+-":
+        if s[i] == "-":
+            sign = -1
         i += 1
 
     h_start = i
-    while i < n and _is_digit(s[i]):
+    while i < n and "0" <= s[i] <= "9":
         i += 1
     if i == h_start:
         return 0
@@ -115,7 +102,7 @@ def parse_tz_offset_sec(tz_str):
     if i < n and s[i] == ":":
         i += 1
         m_start = i
-        while i < n and _is_digit(s[i]):
+        while i < n and "0" <= s[i] <= "9":
             i += 1
         if i > m_start:
             minutes = int(s[m_start:i])
@@ -134,46 +121,40 @@ class BM8563:
     def read_utc(self):
         """Read `(year, month, day, hour, minute, second, vl_low)` from `BM8563`."""
         raw = self.bus.readfrom_mem(self.addr, 0x02, 7)
-        vl_low = (raw[0] & 0x80) != 0
-        sec = _bcd2bin(raw[0] & 0x7F)
-        minute = _bcd2bin(raw[1] & 0x7F)
-        hour = _bcd2bin(raw[2] & 0x3F)
-        day = _bcd2bin(raw[3] & 0x3F)
-        month = _bcd2bin(raw[5] & 0x1F)
-        year = (1900 if (raw[5] & 0x80) else 2000) + _bcd2bin(raw[6])
-        return (year, month, day, hour, minute, sec, vl_low)
+        return (
+            (1900 if (raw[5] & 0x80) else 2000) + _bcd2bin(raw[6]),
+            _bcd2bin(raw[5] & 0x1F),
+            _bcd2bin(raw[3] & 0x3F),
+            _bcd2bin(raw[2] & 0x3F),
+            _bcd2bin(raw[1] & 0x7F),
+            _bcd2bin(raw[0] & 0x7F),
+            (raw[0] & 0x80) != 0,
+        )
 
     def write_utc(self, year, month, day, hour, minute, second, wday_mon0=0):
         """Write UTC date/time into `BM8563` and clear the Voltage-Low (`VL`) flag."""
         y = int(year)
-        century_bit = 0x80 if y < 2000 else 0x00
-        yy = (y - 1900) if y < 2000 else (y - 2000)
-        # BM8563 weekday is 0=Sunday..6=Saturday
-        wday_sun0 = (int(wday_mon0) + 1) % 7
         self.bus.writeto_mem(self.addr, 0x00, b"\x00\x00")
-        payload = bytes((
-            _bin2bcd(second) & 0x7F,
-            _bin2bcd(minute) & 0x7F,
-            _bin2bcd(hour) & 0x3F,
-            _bin2bcd(day) & 0x3F,
-            wday_sun0 & 0x07,
-            (_bin2bcd(month) & 0x1F) | century_bit,
-            _bin2bcd(yy % 100),
-        ))
-        self.bus.writeto_mem(self.addr, 0x02, payload)
+        self.bus.writeto_mem(
+            self.addr,
+            0x02,
+            bytes((
+                _bin2bcd(second) & 0x7F,
+                _bin2bcd(minute) & 0x7F,
+                _bin2bcd(hour) & 0x3F,
+                _bin2bcd(day) & 0x3F,
+                ((int(wday_mon0) + 1) % 7) & 0x07,
+                (_bin2bcd(month) & 0x1F) | (0x80 if y < 2000 else 0),
+                _bin2bcd((y - (1900 if y < 2000 else 2000)) % 100),
+            )),
+        )
 
 
 def probe_hw_rtc(port=0):
     """Return a `BM8563` instance if `0x51` responds on `I2C0`, else `None`."""
     p = int(port)
-    if hasattr(hal, "bus_info"):
-        ready = False
-        for ent in hal.bus_info().get("i2c", ()):
-            if ent.get("port") == p and ent.get("ready"):
-                ready = True
-                break
-        if not ready:
-            return None
+    if not i2c_port_ready(p):
+        return None
     try:
         bus = SharedI2C(p, auto_init=False)
         if BM8563_ADDR in bus.scan():
@@ -185,7 +166,7 @@ def probe_hw_rtc(port=0):
 
 def _system_utc_tuple():
     t = time.gmtime()
-    return (int(t[0]), int(t[1]), int(t[2]), int(t[3]), int(t[4]), int(t[5]))
+    return (t[0], t[1], t[2], t[3], t[4], t[5])
 
 
 def _set_system_utc(year, month, day, hour, minute, second, wday_mon0=0):
@@ -209,15 +190,10 @@ def sync_from_hw_rtc():
         return {"present": False, "restored": False}
     try:
         y, mo, d, h, mi, s, vl = chip.read_utc()
-        valid = (not vl) and (2025 <= y <= 2099) and (1 <= mo <= 12) and (1 <= d <= 31)
-        if valid:
-            _, _, _, _, _, _, wd = unix_to_ymdhms(ymdhms_to_unix(y, mo, d, h, mi, s))
+        if (not vl) and (2025 <= y <= 2099) and (1 <= mo <= 12) and (1 <= d <= 31):
+            wd = unix_to_ymdhms(ymdhms_to_unix(y, mo, d, h, mi, s))[6]
             _set_system_utc(y, mo, d, h, mi, s, wd)
-            return {
-                "present": True,
-                "restored": True,
-                "utc": "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z".format(y, mo, d, h, mi, s),
-            }
+            return {"present": True, "restored": True, "utc": _fmt_utc(y, mo, d, h, mi, s)}
         return {"present": True, "restored": False, "vl_low": vl, "year": y}
     except Exception as exc:
         return {"present": True, "restored": False, "error": str(exc)}
@@ -232,7 +208,7 @@ def sync_to_hw_rtc(utc_tuple=None):
         y, mo, d, h, mi, s = utc_tuple or _system_utc_tuple()
         if y < 2025:
             return False
-        _, _, _, _, _, _, wd = unix_to_ymdhms(ymdhms_to_unix(y, mo, d, h, mi, s))
+        wd = unix_to_ymdhms(ymdhms_to_unix(y, mo, d, h, mi, s))[6]
         chip.write_utc(y, mo, d, h, mi, s, wd)
         return True
     except Exception:
@@ -247,25 +223,22 @@ def status():
     off_sec = parse_tz_offset_sec(tz_str)
     ly, lmo, ld, lh, lmi, ls, _ = unix_to_ymdhms(unix_utc + off_sec)
 
-    off_sign = "+" if off_sec >= 0 else "-"
     abs_off = abs(off_sec)
-    off_lbl = "{}{:02d}:{:02d}".format(off_sign, abs_off // 3600, (abs_off % 3600) // 60)
+    off_lbl = "{}{:02d}:{:02d}".format("+" if off_sec >= 0 else "-", abs_off // 3600, (abs_off % 3600) // 60)
 
     hw_chip = probe_hw_rtc(0)
     hw_info = {"present": hw_chip is not None, "chip": "BM8563" if hw_chip is not None else None}
     if hw_chip is not None:
         try:
             hy, hmo, hd, hh, hmi, hs, vl = hw_chip.read_utc()
-            hw_info["utc"] = "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z".format(
-                hy, hmo, hd, hh, hmi, hs
-            )
+            hw_info["utc"] = _fmt_utc(hy, hmo, hd, hh, hmi, hs)
             hw_info["vl_low"] = vl
         except Exception as exc:
             hw_info["error"] = str(exc)
 
     return {
         "synced": y >= 2025,
-        "utc": "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z".format(y, mo, d, h, mi, s),
+        "utc": _fmt_utc(y, mo, d, h, mi, s),
         "local": "{:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d} ({})".format(
             ly, lmo, ld, lh, lmi, ls, off_lbl
         ),

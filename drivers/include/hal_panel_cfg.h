@@ -47,6 +47,17 @@ typedef struct {
     uint8_t i2c_addr;      /**< 7-bit I2C address (`0x3C` default for SSD1306) */
 } hal_panel_cfg_t;
 
+#ifndef PYLOTOS_HAS_DISPLAY
+#define PYLOTOS_HAS_DISPLAY 1
+#endif
+
+/**
+ * @brief Callback sink receiving ASCII-framed RLE-565 USB display stream packets (`@@PYFB:...`).
+ */
+typedef void (*hal_panel_stream_tx_fn_t)(const char *data, size_t len);
+
+#if PYLOTOS_HAS_DISPLAY
+
 /**
  * @brief Initialize the SPI bus + MIPI-DCS panel and return its @ref hal_display_ops_t vtable.
  */
@@ -57,11 +68,6 @@ const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg);
  *        directly to the active display using DMA byte-swapping.
  */
 esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *pixels_le);
-
-/**
- * @brief Callback sink receiving ASCII-framed RLE-565 USB display stream packets (`@@PYFB:...`).
- */
-typedef void (*hal_panel_stream_tx_fn_t)(const char *data, size_t len);
 
 /**
  * @brief Register or clear the live USB display stream sink (`NULL` disables streaming).
@@ -107,6 +113,63 @@ void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_lab
  */
 void hal_boot_splash_progress(const hal_display_ops_t *disp, const char *step_label,
                               const char *detail_label, uint8_t pct, bool ok);
+
+#else /* !PYLOTOS_HAS_DISPLAY */
+
+static inline const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg) {
+    (void)cfg;
+    return NULL;
+}
+
+static inline esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h,
+                                                 const uint16_t *pixels_le) {
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)pixels_le;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+static inline void hal_panel_set_stream_sink(hal_panel_stream_tx_fn_t tx_fn) {
+    (void)tx_fn;
+}
+
+static inline bool hal_panel_stream_enabled(void) {
+    return false;
+}
+
+static inline void hal_panel_stream_emit_rect_to(hal_panel_stream_tx_fn_t tx_fn, int x, int y,
+                                                 int w, int h, const uint16_t *pixels_le) {
+    (void)tx_fn;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)pixels_le;
+}
+
+static inline void hal_panel_stream_emit_snap_to(hal_panel_stream_tx_fn_t tx_fn) {
+    (void)tx_fn;
+}
+
+static inline void hal_boot_splash_render(const hal_display_ops_t *disp, const char *board_label,
+                                          const char *version_str) {
+    (void)disp;
+    (void)board_label;
+    (void)version_str;
+}
+
+static inline void hal_boot_splash_progress(const hal_display_ops_t *disp, const char *step_label,
+                                            const char *detail_label, uint8_t pct, bool ok) {
+    (void)disp;
+    (void)step_label;
+    (void)detail_label;
+    (void)pct;
+    (void)ok;
+}
+
+#endif /* PYLOTOS_HAS_DISPLAY */
 
 #ifdef __cplusplus
 }

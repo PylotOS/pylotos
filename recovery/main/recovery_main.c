@@ -44,11 +44,6 @@
 #include "freertos/task.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
-#include "mbedtls/sha256.h"
-#ifdef PYLOTOS_OTA_PUBKEY_PEM
-#include "mbedtls/md.h"
-#include "mbedtls/pk.h"
-#endif
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -61,28 +56,7 @@ extern const uint8_t github_roots_pem_start[] asm("_binary_github_roots_pem_star
 #ifdef PYLOTOS_OTA_PUBKEY_PEM
 static bool verify_recovery_ecdsa_sig(const char sha_hex[PYLOT_SHA256_HEX_LEN + 1],
                                       const char *sig_hex) {
-    uint8_t der[72];
-    size_t der_len = 0;
-    if (sig_hex == NULL || !pylot_ota_rs_hex_to_der(sig_hex, der, &der_len)) {
-        return false;
-    }
-    char msg[sizeof(PYLOT_SIG_DOMAIN_PREFIX) + PYLOT_SHA256_HEX_LEN];
-    memcpy(msg, PYLOT_SIG_DOMAIN_PREFIX, sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1);
-    memcpy(msg + sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1, sha_hex, PYLOT_SHA256_HEX_LEN);
-
-    uint8_t msg_hash[32];
-    mbedtls_sha256((const unsigned char *)msg,
-                   (sizeof(PYLOT_SIG_DOMAIN_PREFIX) - 1) + PYLOT_SHA256_HEX_LEN, msg_hash, 0);
-
-    mbedtls_pk_context pk;
-    mbedtls_pk_init(&pk);
-    const char *pem = PYLOTOS_OTA_PUBKEY_PEM;
-    int rc = mbedtls_pk_parse_public_key(&pk, (const unsigned char *)pem, strlen(pem) + 1);
-    if (rc == 0) {
-        rc = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, msg_hash, sizeof(msg_hash), der, der_len);
-    }
-    mbedtls_pk_free(&pk);
-    return rc == 0;
+    return pylot_ota_verify_ecdsa_sig(sha_hex, sig_hex, PYLOTOS_OTA_PUBKEY_PEM);
 }
 #endif
 
@@ -91,6 +65,7 @@ static bool verify_recovery_ecdsa_sig(const char sha_hex[PYLOT_SHA256_HEX_LEN + 
 #define WIFI_CONNECT_MS    15000
 #define HTTP_BUF_RX        8192
 #define HTTP_BUF_TX        2048
+#define PUSH_HDR_BUF_SIZE  2048
 #define PUSH_CHUNK_SIZE    4096
 #define FATAL_SLEEP_US     (60ULL * 1000000ULL)
 
@@ -107,16 +82,7 @@ typedef struct {
     char push_token[PYLOT_PUSH_TOKEN_MAX + 1];
     char lkg_url[257];
     char lkg_sha[PYLOT_SHA256_HEX_LEN + 1];
-    char wifi_ssid[33];
-    char wifi_pass[65];
-    char wifi2_ssid[33];
-    char wifi2_pass[65];
-    char hostname[33];
-    char ip_mode[16];
-    char ip_addr[20];
-    char ip_mask[20];
-    char ip_gw[20];
-    char ip_dns1[20];
+    pylot_ota_wifi_cfg_t wifi;
 } recovery_cfg_t;
 
 static EventGroupHandle_t s_wifi_ev = NULL;
@@ -125,17 +91,6 @@ static int s_wifi_disc_count = 0;
 
 static void feed_wdt(void) {
     (void)esp_task_wdt_reset();
-}
-
-static void nvs_read_str_opt(nvs_handle_t h, const char *key, char *dst, size_t cap) {
-    if (dst == NULL || cap == 0) {
-        return;
-    }
-    dst[0] = '\0';
-    size_t len = cap;
-    if (nvs_get_str(h, key, dst, &len) != ESP_OK) {
-        dst[0] = '\0';
-    }
 }
 
 static void nvs_save_state(uint8_t state, uint8_t retry_cnt, int32_t last_err) {
@@ -163,52 +118,25 @@ static void load_recovery_cfg(recovery_cfg_t *rc) {
         if (nvs_get_u16(h, PYLOT_NVS_KEY_PUSH_PORT, &port) == ESP_OK && port > 0) {
             rc->push_port = port;
         }
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_TARGET_URL, rc->target_url, sizeof(rc->target_url));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_TARGET_SHA, rc->target_sha, sizeof(rc->target_sha));
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_TARGET_URL, rc->target_url,
+                                   sizeof(rc->target_url));
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_TARGET_SHA, rc->target_sha,
+                                   sizeof(rc->target_sha));
 #ifdef PYLOTOS_OTA_PUBKEY_PEM
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_TARGET_SIG, rc->target_sig, sizeof(rc->target_sig));
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_TARGET_SIG, rc->target_sig,
+                                   sizeof(rc->target_sig));
 #endif
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_PUSH_TOK, rc->push_token, sizeof(rc->push_token));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_LKG_URL, rc->lkg_url, sizeof(rc->lkg_url));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_LKG_SHA, rc->lkg_sha, sizeof(rc->lkg_sha));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_WIFI_SSID, rc->wifi_ssid, sizeof(rc->wifi_ssid));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_WIFI_PASS, rc->wifi_pass, sizeof(rc->wifi_pass));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_WIFI2_SSID, rc->wifi2_ssid, sizeof(rc->wifi2_ssid));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_WIFI2_PASS, rc->wifi2_pass, sizeof(rc->wifi2_pass));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_HOSTNAME, rc->hostname, sizeof(rc->hostname));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_IP_MODE, rc->ip_mode, sizeof(rc->ip_mode));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_IP_ADDR, rc->ip_addr, sizeof(rc->ip_addr));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_IP_MASK, rc->ip_mask, sizeof(rc->ip_mask));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_IP_GW, rc->ip_gw, sizeof(rc->ip_gw));
-        nvs_read_str_opt(h, PYLOT_NVS_KEY_IP_DNS1, rc->ip_dns1, sizeof(rc->ip_dns1));
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_PUSH_TOK, rc->push_token,
+                                   sizeof(rc->push_token));
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_LKG_URL, rc->lkg_url, sizeof(rc->lkg_url));
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_LKG_SHA, rc->lkg_sha, sizeof(rc->lkg_sha));
+        pylot_ota_wifi_cfg_load_nvs(h, &rc->wifi);
         nvs_close(h);
     }
 
     /* Fallback: parse Web Flasher JSON config from `"pylotos":"cfg"` if Wi-Fi wasn't mirrored. */
-    if (rc->wifi_ssid[0] == '\0' && nvs_open(PYLOT_CFG_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        size_t jlen = 0;
-        if (nvs_get_str(h, PYLOT_CFG_NVS_KEY, NULL, &jlen) == ESP_OK && jlen > 2 && jlen <= 4096) {
-            char *jbuf = (char *)malloc(jlen);
-            if (jbuf != NULL && nvs_get_str(h, PYLOT_CFG_NVS_KEY, jbuf, &jlen) == ESP_OK) {
-                (void)pylot_ota_json_extract_str(jbuf, "wifi_ssid", rc->wifi_ssid,
-                                                 sizeof(rc->wifi_ssid));
-                (void)pylot_ota_json_extract_str(jbuf, "wifi_pass", rc->wifi_pass,
-                                                 sizeof(rc->wifi_pass));
-                (void)pylot_ota_json_extract_str(jbuf, "wifi2_ssid", rc->wifi2_ssid,
-                                                 sizeof(rc->wifi2_ssid));
-                (void)pylot_ota_json_extract_str(jbuf, "wifi2_pass", rc->wifi2_pass,
-                                                 sizeof(rc->wifi2_pass));
-                (void)pylot_ota_json_extract_str(jbuf, "hostname", rc->hostname,
-                                                 sizeof(rc->hostname));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_mode", rc->ip_mode, sizeof(rc->ip_mode));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_addr", rc->ip_addr, sizeof(rc->ip_addr));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_mask", rc->ip_mask, sizeof(rc->ip_mask));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_gw", rc->ip_gw, sizeof(rc->ip_gw));
-                (void)pylot_ota_json_extract_str(jbuf, "ip_dns1", rc->ip_dns1, sizeof(rc->ip_dns1));
-            }
-            free(jbuf);
-        }
-        nvs_close(h);
+    if (rc->wifi.wifi_ssid[0] == '\0') {
+        (void)pylot_ota_wifi_cfg_load_cfg_json_nvs(&rc->wifi);
     }
 }
 
@@ -256,7 +184,8 @@ static bool wifi_try_ssid(const char *ssid, const char *pass) {
 }
 
 static bool connect_wifi(const recovery_cfg_t *rc) {
-    if (rc->wifi_ssid[0] == '\0' && rc->wifi2_ssid[0] == '\0') {
+    const pylot_ota_wifi_cfg_t *w = &rc->wifi;
+    if (w->wifi_ssid[0] == '\0' && w->wifi2_ssid[0] == '\0') {
         ESP_LOGE(TAG, "No Wi-Fi SSID configured in NVS");
         return false;
     }
@@ -266,15 +195,15 @@ static bool connect_wifi(const recovery_cfg_t *rc) {
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_sta_netif = esp_netif_create_default_wifi_sta();
 
-    if (rc->hostname[0] != '\0') {
-        (void)esp_netif_set_hostname(s_sta_netif, rc->hostname);
+    if (w->hostname[0] != '\0') {
+        (void)esp_netif_set_hostname(s_sta_netif, w->hostname);
     }
 
     /* Apply static IPv4 when configured so LAN Push reaches the exact expected IP. */
-    if (strcmp(rc->ip_mode, "static") == 0) {
+    if (strcmp(w->ip_mode, "static") == 0) {
         uint8_t ip4[4], mk4[4], gw4[4], dn4[4];
-        if (pylot_ota_parse_ipv4(rc->ip_addr, ip4) && pylot_ota_parse_ipv4(rc->ip_mask, mk4) &&
-            pylot_ota_parse_ipv4(rc->ip_gw, gw4)) {
+        if (pylot_ota_parse_ipv4(w->ip_addr, ip4) && pylot_ota_parse_ipv4(w->ip_mask, mk4) &&
+            pylot_ota_parse_ipv4(w->ip_gw, gw4)) {
             esp_netif_ip_info_t info;
             memset(&info, 0, sizeof(info));
             IP4_ADDR(&info.ip, ip4[0], ip4[1], ip4[2], ip4[3]);
@@ -282,7 +211,7 @@ static bool connect_wifi(const recovery_cfg_t *rc) {
             IP4_ADDR(&info.gw, gw4[0], gw4[1], gw4[2], gw4[3]);
             (void)esp_netif_dhcpc_stop(s_sta_netif);
             (void)esp_netif_set_ip_info(s_sta_netif, &info);
-            if (pylot_ota_parse_ipv4(rc->ip_dns1, dn4)) {
+            if (pylot_ota_parse_ipv4(w->ip_dns1, dn4)) {
                 esp_netif_dns_info_t dns;
                 memset(&dns, 0, sizeof(dns));
                 dns.ip.type = ESP_IPADDR_TYPE_V4;
@@ -301,11 +230,11 @@ static bool connect_wifi(const recovery_cfg_t *rc) {
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    if (wifi_try_ssid(rc->wifi_ssid, rc->wifi_pass)) {
+    if (wifi_try_ssid(w->wifi_ssid, w->wifi_pass)) {
         return true;
     }
     feed_wdt();
-    if (rc->wifi2_ssid[0] != '\0' && wifi_try_ssid(rc->wifi2_ssid, rc->wifi2_pass)) {
+    if (w->wifi2_ssid[0] != '\0' && wifi_try_ssid(w->wifi2_ssid, w->wifi2_pass)) {
         return true;
     }
     return false;
@@ -316,75 +245,35 @@ static bool connect_wifi(const recovery_cfg_t *rc) {
  * ========================================================================= */
 
 typedef struct {
-    const esp_partition_t *ota0;
-    esp_ota_handle_t handle;
-    mbedtls_sha256_context sha;
-    bool began;
-    size_t written;
-    uint8_t hdr[PYLOT_HDR_CHECK_LEN];
-    size_t hdr_len;
+    pylot_ota_stream_t stream;
     esp_err_t err;
 } pull_ctx_t;
 
 static esp_err_t pull_http_event(esp_http_client_event_t *evt) {
     pull_ctx_t *ctx = (pull_ctx_t *)evt->user_data;
-    if (ctx == NULL || evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0) {
+    if (ctx == NULL) {
+        return ESP_OK;
+    }
+    if (ctx->err != ESP_OK) {
+        return ctx->err;
+    }
+    if (evt->event_id != HTTP_EVENT_ON_DATA || evt->data_len <= 0) {
         return ESP_OK;
     }
     if (esp_http_client_get_status_code(evt->client) != 200) {
         return ESP_OK;
     }
 
-    const uint8_t *data = (const uint8_t *)evt->data;
     size_t len = (size_t)evt->data_len;
-
-    if (ctx->hdr_len < PYLOT_HDR_CHECK_LEN) {
-        size_t take = PYLOT_HDR_CHECK_LEN - ctx->hdr_len;
-        if (take > len) {
-            take = len;
-        }
-        memcpy(ctx->hdr + ctx->hdr_len, data, take);
-        ctx->hdr_len += take;
-        if (ctx->hdr_len < PYLOT_HDR_CHECK_LEN) {
-            return ESP_OK;
-        }
-        if (!pylot_ota_validate_app_header(ctx->hdr, ctx->hdr_len)) {
-            ESP_LOGE(TAG, "Invalid ESP-IDF app header (expected *-ota.bin)");
-            ctx->err = ESP_ERR_OTA_VALIDATE_FAILED;
-            return ctx->err;
-        }
-        esp_err_t berr = esp_ota_begin(ctx->ota0, OTA_WITH_SEQUENTIAL_WRITES, &ctx->handle);
-        if (berr != ESP_OK) {
-            ctx->err = berr;
-            return berr;
-        }
-        ctx->began = true;
-        mbedtls_sha256_update(&ctx->sha, ctx->hdr, ctx->hdr_len);
-        esp_err_t w0 = esp_ota_write(ctx->handle, ctx->hdr, ctx->hdr_len);
-        if (w0 != ESP_OK) {
-            ctx->err = w0;
-            return w0;
-        }
-        ctx->written += ctx->hdr_len;
-        data += take;
-        len -= take;
-        if (len == 0) {
-            return ESP_OK;
-        }
-    }
-
-    if (ctx->written + len > ctx->ota0->size) {
-        ctx->err = ESP_ERR_INVALID_SIZE;
-        return ctx->err;
-    }
-    mbedtls_sha256_update(&ctx->sha, data, len);
-    esp_err_t werr = esp_ota_write(ctx->handle, data, len);
+    esp_err_t werr = pylot_ota_stream_write(&ctx->stream, (const uint8_t *)evt->data, len);
     if (werr != ESP_OK) {
+        if (werr == ESP_ERR_OTA_VALIDATE_FAILED) {
+            ESP_LOGE(TAG, "Invalid ESP-IDF app header (expected *-ota.bin)");
+        }
         ctx->err = werr;
         return werr;
     }
-    ctx->written += len;
-    if ((ctx->written & 0x3FFFu) < len) {
+    if ((ctx->stream.written & 0x3FFFu) < len) {
         feed_wdt();
     }
     return ESP_OK;
@@ -403,10 +292,8 @@ static esp_err_t run_pull_ota(const esp_partition_t *ota0, const char *url,
 
     pull_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
-    ctx.ota0 = ota0;
+    pylot_ota_stream_init(&ctx.stream, ota0, ota0->size);
     ctx.err = ESP_OK;
-    mbedtls_sha256_init(&ctx.sha);
-    mbedtls_sha256_starts(&ctx.sha, 0);
 
     esp_http_client_config_t hcfg;
     memset(&hcfg, 0, sizeof(hcfg));
@@ -422,7 +309,7 @@ static esp_err_t run_pull_ota(const esp_partition_t *ota0, const char *url,
 
     esp_http_client_handle_t client = esp_http_client_init(&hcfg);
     if (client == NULL) {
-        mbedtls_sha256_free(&ctx.sha);
+        pylot_ota_stream_free_sha(&ctx.stream);
         return ESP_ERR_NO_MEM;
     }
 
@@ -431,34 +318,29 @@ static esp_err_t run_pull_ota(const esp_partition_t *ota0, const char *url,
     int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
 
-    uint8_t digest[32];
     char got_sha[PYLOT_SHA256_HEX_LEN + 1];
-    mbedtls_sha256_finish(&ctx.sha, digest);
-    mbedtls_sha256_free(&ctx.sha);
-    pylot_ota_digest_to_hex(digest, got_sha);
+    pylot_ota_stream_finish_sha(&ctx.stream, got_sha);
 
-    if (ctx.err != ESP_OK || perr != ESP_OK || status != 200 || !ctx.began) {
-        if (ctx.began) {
-            (void)esp_ota_abort(ctx.handle);
-        }
+    if (ctx.err != ESP_OK || perr != ESP_OK || status != 200 || !ctx.stream.began) {
+        pylot_ota_stream_abort(&ctx.stream);
         return (ctx.err != ESP_OK) ? ctx.err : (perr != ESP_OK ? perr : ESP_FAIL);
     }
 
     if (!pylot_ota_const_time_eq(got_sha, norm_sha)) {
         ESP_LOGE(TAG, "SHA-256 mismatch: got %.16s expected %.16s", got_sha, norm_sha);
-        (void)esp_ota_abort(ctx.handle);
+        pylot_ota_stream_abort(&ctx.stream);
         return ESP_ERR_OTA_VALIDATE_FAILED;
     }
 
 #ifdef PYLOTOS_OTA_PUBKEY_PEM
     if (expected_sig != NULL && !verify_recovery_ecdsa_sig(got_sha, expected_sig)) {
         ESP_LOGE(TAG, "ECDSA-P256 OTA signature verification failed");
-        (void)esp_ota_abort(ctx.handle);
+        pylot_ota_stream_abort(&ctx.stream);
         return ESP_ERR_OTA_VALIDATE_FAILED;
     }
 #endif
 
-    esp_err_t eerr = esp_ota_end(ctx.handle);
+    esp_err_t eerr = esp_ota_end(ctx.stream.handle);
     if (eerr != ESP_OK) {
         return eerr;
     }
@@ -567,12 +449,14 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
              (unsigned)PYLOT_OTA_PUSH_TIMEOUT_SEC);
 
     int64_t deadline_us = esp_timer_get_time() + ((int64_t)PYLOT_OTA_PUSH_TIMEOUT_SEC * 1000000LL);
-    uint8_t *rx_buf = (uint8_t *)malloc(PUSH_CHUNK_SIZE);
-    if (rx_buf == NULL) {
+    uint8_t *io_buf = (uint8_t *)malloc(PUSH_HDR_BUF_SIZE + PUSH_CHUNK_SIZE);
+    if (io_buf == NULL) {
         close(srv);
         *out_err = ESP_ERR_NO_MEM;
         return PUSH_RES_IDLE_TIMEOUT;
     }
+    char *hbuf = (char *)io_buf;
+    uint8_t *rx_buf = io_buf + PUSH_HDR_BUF_SIZE;
 
     push_result_t result = PUSH_RES_IDLE_TIMEOUT;
 
@@ -593,11 +477,10 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
         struct timeval rtv = { .tv_sec = 15, .tv_usec = 0 };
         (void)setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
 
-        char hbuf[2048];
         size_t hlen = 0;
         char *body_start = NULL;
-        while (hlen + 1 < sizeof(hbuf)) {
-            int n = recv(cli, hbuf + hlen, sizeof(hbuf) - 1 - hlen, 0);
+        while (hlen + 1 < PUSH_HDR_BUF_SIZE) {
+            int n = recv(cli, hbuf + hlen, PUSH_HDR_BUF_SIZE - 1 - hlen, 0);
             if (n <= 0) {
                 break;
             }
@@ -661,58 +544,26 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
             continue;
         }
 
-        /* Buffer initial bytes (already read + socket) to verify 0xE9 + 0xABCD5432 BEFORE erase. */
+        /* Stream pre-buffered tail + socket bytes via shared pre-erase header validator. */
+        pylot_ota_stream_t stream;
+        pylot_ota_stream_init(&stream, ota0, content_len);
+
         size_t pre_len = hlen - (size_t)(body_start - hbuf);
-        uint8_t hdr36[PYLOT_HDR_CHECK_LEN];
-        size_t hdr_have = (pre_len < PYLOT_HDR_CHECK_LEN) ? pre_len : PYLOT_HDR_CHECK_LEN;
-        memcpy(hdr36, body_start, hdr_have);
-        while (hdr_have < PYLOT_HDR_CHECK_LEN) {
-            int n = recv(cli, hdr36 + hdr_have, PYLOT_HDR_CHECK_LEN - hdr_have, 0);
-            if (n <= 0) {
+        if (pre_len > content_len) {
+            pre_len = content_len;
+        }
+        esp_err_t err = ESP_OK;
+        if (pre_len > 0) {
+            err = pylot_ota_stream_write(&stream, (const uint8_t *)body_start, pre_len);
+        }
+
+        while (err == ESP_OK) {
+            size_t received = stream.began ? stream.written : stream.hdr_len;
+            if (received >= content_len) {
                 break;
             }
-            hdr_have += (size_t)n;
-        }
-        if (!pylot_ota_validate_app_header(hdr36, hdr_have)) {
-            send_http_resp(cli, 422, "Unprocessable Entity",
-                           "{\"error\":\"Invalid ESP-IDF OTA app header (expected *-ota.bin)\"}");
-            close(cli);
-            continue;
-        }
-
-        /* Header & token valid: begin erasing & streaming `ota_0`. */
-        esp_ota_handle_t handle = 0;
-        esp_err_t err = esp_ota_begin(ota0, OTA_WITH_SEQUENTIAL_WRITES, &handle);
-        if (err != ESP_OK) {
-            send_http_resp(cli, 500, "Internal Server Error",
-                           "{\"error\":\"esp_ota_begin failed\"}");
-            close(cli);
-            *out_err = err;
-            result = PUSH_RES_WRITE_FAILED;
-            break;
-        }
-
-        mbedtls_sha256_context sha;
-        mbedtls_sha256_init(&sha);
-        mbedtls_sha256_starts(&sha, 0);
-
-        mbedtls_sha256_update(&sha, hdr36, PYLOT_HDR_CHECK_LEN);
-        err = esp_ota_write(handle, hdr36, PYLOT_HDR_CHECK_LEN);
-        size_t written = PYLOT_HDR_CHECK_LEN;
-
-        if (err == ESP_OK && pre_len > PYLOT_HDR_CHECK_LEN) {
-            size_t tail = pre_len - PYLOT_HDR_CHECK_LEN;
-            if (written + tail > content_len) {
-                tail = content_len - written;
-            }
-            mbedtls_sha256_update(&sha, (const uint8_t *)body_start + PYLOT_HDR_CHECK_LEN, tail);
-            err = esp_ota_write(handle, (const uint8_t *)body_start + PYLOT_HDR_CHECK_LEN, tail);
-            written += tail;
-        }
-
-        while (err == ESP_OK && written < content_len) {
             feed_wdt();
-            size_t want = content_len - written;
+            size_t want = content_len - received;
             if (want > PUSH_CHUNK_SIZE) {
                 want = PUSH_CHUNK_SIZE;
             }
@@ -721,19 +572,31 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
                 err = ESP_ERR_TIMEOUT;
                 break;
             }
-            mbedtls_sha256_update(&sha, rx_buf, (size_t)n);
-            err = esp_ota_write(handle, rx_buf, (size_t)n);
-            written += (size_t)n;
+            err = pylot_ota_stream_write(&stream, rx_buf, (size_t)n);
         }
 
-        uint8_t digest[32];
-        char got_sha[PYLOT_SHA256_HEX_LEN + 1];
-        mbedtls_sha256_finish(&sha, digest);
-        mbedtls_sha256_free(&sha);
-        pylot_ota_digest_to_hex(digest, got_sha);
+        if (!stream.began) {
+            pylot_ota_stream_free_sha(&stream);
+            if (err == ESP_ERR_OTA_VALIDATE_FAILED || err == ESP_ERR_TIMEOUT) {
+                send_http_resp(cli, 422, "Unprocessable Entity",
+                               "{\"error\":\"Invalid ESP-IDF OTA app header (expected *-ota.bin)\"}");
+                close(cli);
+                continue;
+            }
+            send_http_resp(cli, 500, "Internal Server Error",
+                           "{\"error\":\"esp_ota_begin failed\"}");
+            close(cli);
+            *out_err = err;
+            result = PUSH_RES_WRITE_FAILED;
+            break;
+        }
 
-        if (err != ESP_OK || written != content_len || !pylot_ota_const_time_eq(got_sha, norm_sha)) {
-            (void)esp_ota_abort(handle);
+        char got_sha[PYLOT_SHA256_HEX_LEN + 1];
+        pylot_ota_stream_finish_sha(&stream, got_sha);
+
+        if (err != ESP_OK || stream.written != content_len ||
+            !pylot_ota_const_time_eq(got_sha, norm_sha)) {
+            pylot_ota_stream_abort(&stream);
             send_http_resp(cli, 422, "Unprocessable Entity",
                            "{\"error\":\"Firmware stream or SHA-256 verification failed\"}");
             close(cli);
@@ -742,7 +605,7 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
             break;
         }
 
-        err = esp_ota_end(handle);
+        err = esp_ota_end(stream.handle);
         if (err == ESP_OK) {
             err = esp_ota_set_boot_partition(ota0);
         }
@@ -766,7 +629,7 @@ static push_result_t run_push_receiver(const esp_partition_t *ota0, const recove
         break;
     }
 
-    free(rx_buf);
+    free(io_buf);
     close(srv);
     return result;
 }

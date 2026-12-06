@@ -15,29 +15,41 @@ endif()
 target_include_directories(usermod_pylotos_hal INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/../../drivers/include
-    $ENV{IDF_PATH}/components/esp_lcd/include
     $ENV{IDF_PATH}/components/esp_pm/include
     $ENV{IDF_PATH}/components/espcoredump/include
     $ENV{IDF_PATH}/components/esp_coex/include
     $ENV{IDF_PATH}/components/esp_wifi/include
     $ENV{IDF_PATH}/components/esp_eth/include
     $ENV{IDF_PATH}/components/esp_driver_rmt/include
-    $ENV{IDF_PATH}/components/esp_driver_i2s/include
     $ENV{IDF_PATH}/components/esp_driver_uart/include
     $ENV{IDF_PATH}/components/esp_driver_twai/include
     ${_PYLOT_CD_PORT_INC}
 )
+if(PYLOTOS_HAS_SPI_LCD)
+    target_include_directories(usermod_pylotos_hal INTERFACE
+        $ENV{IDF_PATH}/components/esp_lcd/include
+    )
+endif()
+if(PYLOTOS_HAS_I2S_AUDIO)
+    target_include_directories(usermod_pylotos_hal INTERFACE
+        $ENV{IDF_PATH}/components/esp_driver_i2s/include
+    )
+endif()
 
 if(ESP_PLATFORM)
     target_link_libraries(usermod_pylotos_hal INTERFACE
-        $<LINK_ONLY:idf::esp_lcd>
         $<LINK_ONLY:idf::esp_pm>
         $<LINK_ONLY:idf::espcoredump>
         $<LINK_ONLY:idf::esp_coex>
         $<LINK_ONLY:idf::esp_driver_rmt>
-        $<LINK_ONLY:idf::esp_driver_i2s>
         $<LINK_ONLY:idf::esp_driver_uart>
     )
+    if(PYLOTOS_HAS_SPI_LCD)
+        target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_lcd>)
+    endif()
+    if(PYLOTOS_HAS_I2S_AUDIO)
+        target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_driver_i2s>)
+    endif()
     if(PYLOTOS_ENABLE_CAN)
         target_link_libraries(usermod_pylotos_hal INTERFACE $<LINK_ONLY:idf::esp_driver_twai>)
     endif()
