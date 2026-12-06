@@ -401,6 +401,41 @@ def test_sdkconfig_layering_and_valid_idf_v556_keys() -> None:
         assert removed_key not in c6, f"Deprecated/invalid key {removed_key} still in sdkconfig.c6_4mb_nimble"
         assert removed_key not in common, f"Deprecated/invalid key {removed_key} in sdkconfig.common"
 
+    # Level 1 zero-loss 4 MiB & C6 flash slimming (keeps full BLE roles enabled)
+    assert "CONFIG_LWIP_IPV6=n" in slim4
+    assert "CONFIG_MBEDTLS_PSK_MODES=n" in slim4
+    assert "CONFIG_LOG_TAG_LEVEL_IMPL_NONE=y" in slim4
+    assert "CONFIG_MBEDTLS_ARIA_C=" not in slim4
+
+    assert "CONFIG_BT_ENABLED=y" in c6
+    for kept_disabled_role in (
+        "CONFIG_BT_NIMBLE_ROLE_CENTRAL=n",
+        "CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n",
+        "CONFIG_BT_NIMBLE_ROLE_OBSERVER=n",
+        "CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n",
+        "CONFIG_BT_NIMBLE_SECURITY_ENABLE=n",
+    ):
+        assert kept_disabled_role not in c6
+    for stripped_nimble in (
+        "CONFIG_BT_NIMBLE_DTM_MODE_TEST=n",
+        "CONFIG_BT_NIMBLE_PRINT_ERR_NAME=n",
+        "CONFIG_BT_NIMBLE_PROX_SERVICE=n",
+        "CONFIG_BT_NIMBLE_DIS_SERVICE=n",
+    ):
+        assert stripped_nimble in c6
+
+    m4mb = (REPO_ROOT / "kernel" / "manifest_4mb.py").read_text(encoding="utf-8")
+    assert 'package("pylotos", base_path=".", opt=3)' in m4mb
+    assert 'package("pylotos/ui", base_path="../libs/pylotos-sdk/src", opt=3)' in m4mb
+    assert 'module("pylotos/wireless.py", base_path="../libs/pylotos-sdk/src", opt=3)' in m4mb
+    assert 'module("pylotos/wired.py", base_path="../libs/pylotos-sdk/src", opt=3)' in m4mb
+    assert 'module("main.py", base_path=".", opt=3)' in m4mb
+
+    cmake = (BOARDS_DIR / "common" / "pylotos_common.cmake").read_text(encoding="utf-8")
+    assert "MICROPY_PY_MACHINE_SDCARD=0" in cmake
+    assert "MICROPY_HW_ENABLE_SDCARD=0" in cmake
+    assert "MICROPY_PY_MACHINE_I2S=0" in cmake
+
 
 def test_audio_gpio0_lockstep_and_wired_bugfixes() -> None:
     """Verify P0-11 audio GPIO 0 lockstep, dead-code removal, and Ethernet teardown ordering."""

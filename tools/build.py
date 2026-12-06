@@ -32,6 +32,7 @@ BOARDS_DIR = REPO_ROOT / "boards"
 RECOVERY_DIR = REPO_ROOT / "recovery"
 CMODULES_CMAKE = REPO_ROOT / "cmodules" / "micropython.cmake"
 KERNEL_MANIFEST = REPO_ROOT / "kernel" / "manifest.py"
+KERNEL_MANIFEST_4MB = REPO_ROOT / "kernel" / "manifest_4mb.py"
 DIST_DIR = REPO_ROOT / "dist"
 
 SUPPORTED_RECOVERY_CHIPS = ("esp32", "esp32s3", "esp32c3", "esp32c6")
@@ -287,6 +288,7 @@ def build_board(
             f"({min(RECOVERY_MAX_BYTES, ota1_size):,} B)"
         )
 
+    manifest_path = KERNEL_MANIFEST_4MB if flash_mb <= 4 else KERNEL_MANIFEST
     idf_cmd = [
         "idf.py",
         "-C",
@@ -296,7 +298,7 @@ def build_board(
         f"-DMICROPY_BOARD={board}",
         f"-DMICROPY_BOARD_DIR={board_dir}",
         f"-DUSER_C_MODULES={CMODULES_CMAKE}",
-        f"-DMICROPY_FROZEN_MANIFEST={KERNEL_MANIFEST}",
+        f"-DMICROPY_FROZEN_MANIFEST={manifest_path}",
         f"-DPYLOTOS_VERSION={version}",
     ]
     if security_profile:

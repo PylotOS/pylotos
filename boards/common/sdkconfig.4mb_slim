@@ -20,3 +20,12 @@ CONFIG_LWIP_ESP_LWIP_ASSERT=n
 
 # Compact NimBLE connection cap on 4 MiB / low-RAM boards
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=2
+
+# IPv4-only on 4 MiB boards (PylotOS uses IPv4 everywhere; saves ~20-25 KiB in lwIP + mDNS)
+CONFIG_LWIP_IPV6=n
+
+# Drop unused PSK TLS cipher suites (TLS 1.2 ECDHE-RSA/ECDSA + AES-GCM/CBC/CTR + ALPN intact)
+CONFIG_MBEDTLS_PSK_MODES=n
+
+# Max log level is already ERROR: drop per-tag dynamic binary-heap log cache (~1.5-2 KiB)
+CONFIG_LOG_TAG_LEVEL_IMPL_NONE=y
