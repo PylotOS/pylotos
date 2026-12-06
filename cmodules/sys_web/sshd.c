@@ -477,9 +477,11 @@ static bool perform_kex(ssh_conn_t *c, const char *client_id,
         c->has_session_id = true;
     }
 
-    /* Sign H with persistent host ECDSA P-256 key */
+    /* Sign H with persistent host ECDSA P-256 key (RFC 5656 §3.1.2: ECDSA_Sign(SHA-256(H))) */
+    uint8_t h_digest[32];
+    if (mbedtls_sha256(H, sizeof(H), h_digest, 0) != 0) goto done;
     uint8_t rs[64];
-    if (!sys_web_ec_sign_rs(host_pk, drbg, H, rs)) goto done;
+    if (!sys_web_ec_sign_rs(host_pk, drbg, h_digest, rs)) goto done;
 
     uint8_t sig_inner[96], sig_wire[140];
     ssh_buf_t sib, swb;

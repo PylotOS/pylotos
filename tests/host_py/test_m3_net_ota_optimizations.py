@@ -293,7 +293,8 @@ def test_web_server_and_sshd_dynamic_bss_and_slot_unification() -> None:
     assert "static ssh_ring_t s_tx_ring" not in sshd_c
     assert 'sys_web_load_or_create_ec_key("ssh_hostkey"' in sshd_c
     assert "sys_web_ec_pubkey_uncompressed(" in sshd_c
-    assert "sys_web_ec_sign_rs(" in sshd_c
+    assert "sys_web_ec_sign_rs(host_pk, drbg, h_digest, rs)" in sshd_c
+    assert "mbedtls_sha256(H, sizeof(H), h_digest, 0)" in sshd_c
     for tok in (
         "ecdh-sha2-nistp256",
         "ecdsa-sha2-nistp256",
