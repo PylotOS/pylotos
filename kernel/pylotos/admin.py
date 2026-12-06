@@ -82,6 +82,8 @@ _CAT_SPEC = (
     "ssh_enabled|Native C SSHv2 (:22)|b\n"
     "ssh_port|SSH Port|i\n"
     "ssh_user|SSH Username|t\n"
+    "telnet_enabled|Telnet (:23, Unencrypted)|b\n"
+    "telnet_port|Telnet Port|i\n"
     "acme_enabled|Let's Encrypt ACME|b\n"
     "acme_staging|ACME Staging CA|b\n"
     "acme_domain|ACME Domain|t\n"
@@ -202,6 +204,7 @@ _PORT_CHECKS = (
     ("admin_enabled", "admin_http_port"),
     ("admin_https", "admin_https_port"),
     ("ssh_enabled", "ssh_port"),
+    ("telnet_enabled", "telnet_port"),
 )
 
 

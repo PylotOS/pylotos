@@ -488,6 +488,7 @@ PROTECTED_FROZEN_CORE: tuple[str, ...] = (
     'module("pylotos/post.py", base_path=".")',
     'module("pylotos/ota.py", base_path=".")',
     'module("pylotos/lan_ota.py", base_path=".")',
+    'module("pylotos/telnet_srv.py", base_path=".")',
     'module("pylotos/wifi.py", base_path=".")',
     'module("pylotos/policy.py", base_path=".")',
     'module("pylotos/events.py", base_path=".")',

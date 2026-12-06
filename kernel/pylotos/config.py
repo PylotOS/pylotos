@@ -81,6 +81,8 @@ DEFAULTS = {
     "ssh_port": 22,
     "ssh_user": "admin",
     "ssh_pubkey": "",
+    "telnet_enabled": False,
+    "telnet_port": 23,
     "charge_ma": 0,
     "theme": "dark",          # "dark" | "light" | "high_contrast"
     "apps_quota_kb": 0,       # 0 = unlimited (otherwise max KiB under /apps)

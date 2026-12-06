@@ -19,6 +19,7 @@ from pylotos.lan_ota import LanOtaServer
 from pylotos.ota import ota_mgr
 from pylotos.post import run_boot_post
 from pylotos.services import services
+from pylotos.telnet_srv import TelnetServer
 from pylotos.tty import USBTTYService, execute_command
 from pylotos.wifi import wifi
 
@@ -212,6 +213,7 @@ class PylotOSShell:
         self._ssh_cli_buf = ""
         self.tty = USBTTYService(self)
         self.lan_ota = LanOtaServer(self)
+        self.telnet = TelnetServer(self)
         self.web_svc = WebService(self) if WebService is not None else _HeadlessWebService()
         self.safe_mode = False
         self._post_health_ok = True
@@ -230,6 +232,7 @@ class PylotOSShell:
         ws = self.web_svc
         return bool(
             getattr(self.lan_ota, "is_running", False)
+            or getattr(self.telnet, "is_running", False)
             or getattr(ws, "running", False)
             or getattr(ws, "admin_running", False)
             or getattr(ws, "ssh_running", False)
@@ -718,6 +721,18 @@ class PylotOSShell:
                     elif not want_lan and self.lan_ota.is_running:
                         await self.lan_ota.stop()
 
+                    want_telnet = bool(cfg.get("telnet_enabled", False)) and net_up
+                    want_tport = int(cfg.get("telnet_port", 23) or 23)
+                    if want_telnet and (not self.telnet.is_running or self.telnet.bound_port != want_tport):
+                        try:
+                            if self.telnet.is_running:
+                                await self.telnet.stop()
+                            await self.telnet.start(port=want_tport)
+                        except Exception:
+                            pass
+                    elif not want_telnet and self.telnet.is_running:
+                        await self.telnet.stop()
+
                     ws = self.web_svc
                     want_web = bool(cfg.get("web_ui", True)) and net_up
                     self._sync_net_svc("_web_retry_after_ms", want_web, ws.running, ws.start, ws.stop, now)
@@ -773,6 +788,7 @@ class PylotOSShell:
             if mdns is not None:
                 mdns.stop()
             self.web_svc.stop_all()
+            await self.telnet.stop()
             await self.lan_ota.stop()
 
 
