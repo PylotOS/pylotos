@@ -61,7 +61,7 @@ _ADMIN_CSS = (
     ".modalbg{position:fixed;inset:0;background:rgba(6,10,20,.84);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50}"
     ".modal{background:var(--sf);border:1px solid var(--cy);border-radius:14px;padding:20px;max-width:400px;width:100%}"
     ".toast{position:fixed;right:16px;bottom:16px;background:var(--bg2);color:var(--gh);border:1px solid var(--go);padding:10px 16px;border-radius:10px;font-weight:700;z-index:60;box-shadow:0 8px 24px rgba(0,0,0,.5)}"
-    ".errbar{position:sticky;top:52px;z-index:45;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 18px;background:#450a0a;border-bottom:2px solid var(--er);color:#fecaca;font-weight:700}"
+    ".errbar{position:fixed;top:52px;left:0;right:0;z-index:55;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 18px;background:#450a0a;border-bottom:2px solid var(--er);color:#fecaca;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.45)}"
     "@media(max-width:780px){.shell,.grid2{grid-template-columns:1fr}aside{position:fixed;left:0;right:0;bottom:0;flex-direction:row;overflow-x:auto;border-right:0;border-top:1px solid var(--bd);padding:8px;z-index:30}.navbtn{white-space:nowrap;width:auto;padding:7px 11px;font-size:.8rem}}"
 )
 
@@ -94,7 +94,7 @@ const $=id=>document.getElementById(id),ON=(id,fn)=>{$(id).onclick=fn;};
 const TABS=[["dash","1. Dashboard"],["net","2. Network & IP"],["svc","3. Ports, SSL, SSH"],["sec","4. Security"],["fw","5. Firmware & OTA"],["hw","6. Hardware & Apps"],["diag","7. System & Backup"]];
 let tab="dash",snap=null,token=sessionStorage.getItem("pylot_adm_tok")||"",scanRes=[],i2cRes=[];
 const E=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
-const toast=(m,er)=>{const eb=$("errBar");if(er){$("errTxt").textContent="Error: "+m;eb.style.display="flex";return;}eb.style.display="none";const e=$("toast");e.textContent=m;e.style.borderColor="var(--go)";e.style.color="var(--gh)";e.style.display="block";clearTimeout(e._t);e._t=setTimeout(()=>e.style.display="none",3400);};
+const toast=(m,er,busy)=>{const eb=$("errBar"),et=$("errTxt");clearTimeout(eb._t);if(busy){eb.style.background="#0c2d48";eb.style.borderBottomColor="var(--cy)";eb.style.color="#bae6fd";et.textContent="... "+m;eb.style.display="flex";return;}if(er){eb.style.background="#450a0a";eb.style.borderBottomColor="var(--er)";eb.style.color="#fecaca";et.textContent="Error: "+m;eb.style.display="flex";return;}eb.style.background="#052e16";eb.style.borderBottomColor="#22c55e";eb.style.color="#bbf7d0";et.textContent="OK: "+m;eb.style.display="flex";eb._t=setTimeout(()=>eb.style.display="none",6000);};
 const K=[],H0=[],ro=(x,n)=>(x>>>n)|(x<<(32-n));
 for(let p=2;K.length<64;p++){let q=1;for(let d=2;d*d<=p;d++)if(p%d===0){q=0;break;}if(q){if(H0.length<8)H0.push(((Math.sqrt(p)%1)*4294967296)>>>0);K.push(((Math.pow(p,1/3)%1)*4294967296)>>>0);}}
 function sha256Hex(b){
@@ -131,8 +131,8 @@ const res=await api("/api/admin/auth",{method:"POST",body});
 token=res.token||"";sessionStorage.setItem("pylot_adm_tok",token);$("authModal").style.display="none";updAuth();toast("Authenticated");render();
 }catch(e){$("authErr").textContent=e.message;}
 }
-async function savePatch(p){try{const r=await api("/api/admin/config",{method:"POST",body:p});if(r.snapshot)snap=r.snapshot;toast("Saved & applied ("+(r.updated||[]).length+" keys)");render();}catch(e){toast(e.message,true);}}
-async function runAct(a,ar){try{const r=await api("/api/admin/action",{method:"POST",body:{action:a,args:ar||{}}});toast(r.message||("Action "+a+" OK"));await loadState();return r;}catch(e){toast(e.message,true);return null;}}
+async function savePatch(p){toast("Saving & applying...",false,true);try{const r=await api("/api/admin/config",{method:"POST",body:p});if(r.snapshot)snap=r.snapshot;toast("Saved & applied ("+(r.updated||[]).length+" keys)");render();}catch(e){toast(e.message,true);}}
+async function runAct(a,ar){toast("Running "+a+"...",false,true);try{const r=await api("/api/admin/action",{method:"POST",body:{action:a,args:ar||{}}});toast(r.message||("Action "+a+" completed"));await loadState();return r;}catch(e){toast(e.message,true);return null;}}
 async function loadState(){
 try{
 snap=await api("/api/admin/state?logs=1");
