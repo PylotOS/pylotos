@@ -103,21 +103,17 @@ jobs:
           . /opt/esp/idf/export.sh
           SHORT_SHA="$(printf '%.7s' "$GITHUB_SHA")"
           BUILD_VERSION="0.1.0-custom.${{ github.run_number }}.${SHORT_SHA}"
-          EXTRA_ARGS=()
+          set -- --board "${{ inputs.board }}" --profile "${{ inputs.profile }}" --version "$BUILD_VERSION"
           if [ -n "${{ inputs.modules }}" ]; then
-            EXTRA_ARGS+=(--modules "${{ inputs.modules }}")
+            set -- "$@" --modules "${{ inputs.modules }}"
           fi
           if [ "${{ inputs.security_profile }}" != "none" ]; then
-            EXTRA_ARGS+=(--security-profile "${{ inputs.security_profile }}")
+            set -- "$@" --security-profile "${{ inputs.security_profile }}"
           fi
           if [ "${{ inputs.usb_mode }}" != "jtag" ]; then
-            EXTRA_ARGS+=(--usb-mode "${{ inputs.usb_mode }}")
+            set -- "$@" --usb-mode "${{ inputs.usb_mode }}"
           fi
-          python3 tools/build.py \
-            --board "${{ inputs.board }}" \
-            --profile "${{ inputs.profile }}" \
-            --version "$BUILD_VERSION" \
-            "${EXTRA_ARGS[@]}"
+          python3 tools/build.py "$@"
 
       - name: Publish build summary
         run: |

@@ -1315,7 +1315,8 @@ int main(void) {
 
     (rec_stubs / "esp_ota_ops.h").write_text(
         (rec_stubs / "esp_ota_ops.h").read_text(encoding="utf-8")
-        + "#define ESP_ERR_OTA_ROLLBACK_FAILED 0x1504\n",
+        + "#define ESP_ERR_OTA_ROLLBACK_FAILED 0x1504\n"
+        + "#define ESP_ERR_NOT_ALLOWED 0x109\n",
         encoding="utf-8",
     )
     (rec_stubs / "esp_log.h").write_text(
