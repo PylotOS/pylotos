@@ -299,7 +299,6 @@ bool sys_web_load_or_create_ec_key(const char *nvs_key, mbedtls_pk_context *pk,
     free(pem);
     return true;
 }
-#endif
 
 bool sys_web_ec_pubkey_uncompressed(mbedtls_pk_context *pk, uint8_t out_q[65]) {
     if (pk == NULL || out_q == NULL) {
@@ -372,9 +371,6 @@ static esp_err_t h_favicon(httpd_req_t *req) {
 #endif
 }
 
-static esp_err_t start_admin_https_locked(void);
-
-#if PYLOTOS_MOD_WEB_UI
 static esp_err_t h_acme_http01(httpd_req_t *req) {
     const char *prefix = "/.well-known/acme-challenge/";
     size_t plen = strlen(prefix);
