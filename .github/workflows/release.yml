@@ -202,21 +202,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ needs.prepare.outputs.tag }}"
+          VER="${{ needs.prepare.outputs.version }}"
           PRERELEASE_FLAG=""
           if [ "${{ needs.prepare.outputs.prerelease }}" = "true" ]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          NOTES="Multi-board **PylotOS ${TAG}** release (`asym-v1` Unified Asymmetric Recovery-OTA) built with ESP-IDF v5.5.6 and MicroPython v1.29.0.
+          cat > release_notes.md <<EOF
+          Multi-board **PylotOS ${VER}** (\`${TAG}\`) release (\`asym-v1\` Unified Asymmetric Recovery-OTA) built with ESP-IDF v5.5.6 and MicroPython v1.29.0.
 
           - **1-Click Browser Web Flasher:** https://pylotos.org/flash/
-          - **Full USB images (`*-full.bin`):** Includes `ota_0` main OS + `ota_1` pure-C Recovery. Flash at \`0x0\` (ESP32-S3 / ESP32-C3 / ESP32-C6) or \`0x1000\` (ESP32).
-          - **OTA app images (`*-ota.bin`) & Recovery (`recovery-<chip>.bin`):** Indexed in \`manifest.json\` (`ota_schema: asym-v1`) with SHA-256 checksums in \`SHA256SUMS.txt\`."
+          - **Full USB images (\`*-full.bin\`):** Includes \`ota_0\` main OS + \`ota_1\` pure-C Recovery. Flash at \`0x0\` (ESP32-S3 / ESP32-C3 / ESP32-C6) or \`0x1000\` (ESP32).
+          - **OTA app images (\`*-ota.bin\`) & Recovery (\`recovery-<chip>.bin\`):** Indexed in \`manifest.json\` and \`${{ needs.prepare.outputs.channel }}.json\` (\`ota_schema: asym-v1\`) with SHA-256 checksums in \`SHA256SUMS.txt\`.
+          EOF
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release_assets/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release_notes.md --title "PylotOS ${VER}"
           else
             gh release create "$TAG" release_assets/* \
               --repo "$GITHUB_REPOSITORY" \
-              --title "PylotOS ${TAG}" \
-              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --title "PylotOS ${VER}" \
+              --notes-file release_notes.md \
               $PRERELEASE_FLAG
           fi
