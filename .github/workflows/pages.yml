@@ -73,13 +73,74 @@ jobs:
           find firmware_bundle -maxdepth 3 -type f | sort || true
 
       - name: Build static site and overlay channels-data manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 tools/build_site.py --out _site --firmware-dir firmware_bundle
-          mkdir -p _site/channels
+          mkdir -p _site/channels _site/flash/firmware/previews
           if [ -d "channels_overlay/channels" ]; then
             cp -r channels_overlay/channels/. _site/channels/
           fi
-          find _site/channels -type f | sort || true
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+
+          site = pathlib.Path("_site")
+          ch_root = site / "channels"
+          fw_root = site / "flash" / "firmware"
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+
+          for jf in sorted((ch_root / "branches").rglob("*.json")) if (ch_root / "branches").is_dir() else []:
+              try:
+                  data = json.loads(jf.read_text(encoding="utf-8"))
+              except Exception:
+                  continue
+              tag = str(data.get("tag") or "").strip()
+              boards = data.get("boards") or {}
+              if not tag or not isinstance(boards, dict):
+                  continue
+              prev_dir = fw_root / "previews" / tag
+              prev_dir.mkdir(parents=True, exist_ok=True)
+              changed = False
+              for bid, bmeta in boards.items():
+                  if not isinstance(bmeta, dict):
+                      continue
+                  full_url = str(bmeta.get("full_url") or "")
+                  fname = full_url.rsplit("/", 1)[-1] if "/" in full_url else ""
+                  if not fname or not fname.endswith(".bin"):
+                      continue
+                  dst = prev_dir / fname
+                  if not dst.is_file() and repo:
+                      subprocess.run(
+                          ["gh", "release", "download", tag, "--repo", repo, "--pattern", fname, "--dir", str(prev_dir), "--clobber"],
+                          check=False,
+                      )
+                  if dst.is_file():
+                      bmeta["pages_full_url"] = f"./firmware/previews/{tag}/{fname}"
+                      changed = True
+              if changed:
+                  jf.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+          for name in ("stable.json", "beta.json", "devel.json"):
+              jf = ch_root / name
+              if not jf.is_file():
+                  continue
+              try:
+                  data = json.loads(jf.read_text(encoding="utf-8"))
+              except Exception:
+                  continue
+              changed = False
+              for bmeta in (data.get("boards") or {}).values():
+                  if not isinstance(bmeta, dict):
+                      continue
+                  full_url = str(bmeta.get("full_url") or "")
+                  fname = full_url.rsplit("/", 1)[-1] if "/" in full_url else ""
+                  if fname and (fw_root / fname).is_file():
+                      bmeta["pages_full_url"] = f"./firmware/{fname}"
+                      changed = True
+              if changed:
+                  jf.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PY
+          find _site/channels _site/flash/firmware -maxdepth 3 -type f | sort || true
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

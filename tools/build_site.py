@@ -2169,18 +2169,31 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         warnEl.style.display = 'block';
       }}
     }}
-    if (man && man.boards && activeEntry && man.boards[activeEntry.board_id]) {{
-      const b = man.boards[activeEntry.board_id];
-      const merged = Object.assign({{}}, activeEntry, {{
-        version: man.version || activeEntry.version,
-        download: b.full_url || activeEntry.download,
-        ota_download: b.ota_url || activeEntry.ota_download,
-        size_bytes: b.full_size || b.size || activeEntry.size_bytes,
-        ota_sha256: b.sha256 || activeEntry.ota_sha256,
+    const baseEntry = (activeEntry && catalog.find((x) => x.board_id === activeEntry.board_id)) || activeEntry;
+    if (man && man.boards && baseEntry && man.boards[baseEntry.board_id]) {{
+      const b = man.boards[baseEntry.board_id];
+      const sameOriginFull = b.pages_full_url || (b.full_url && !/^https?:/i.test(b.full_url) ? b.full_url : '');
+      const merged = Object.assign({{}}, baseEntry, {{
+        version: man.version || baseEntry.version,
+        download: sameOriginFull || baseEntry.download,
+        ota_download: b.ota_url || baseEntry.ota_download,
+        size_bytes: b.full_size || b.size || baseEntry.size_bytes,
+        ota_sha256: b.sha256 || baseEntry.ota_sha256,
       }});
       const verEl = document.getElementById('sel-version');
       if (verEl) verEl.textContent = merged.version;
+      const sizeEl = document.getElementById('sel-size');
+      if (sizeEl) sizeEl.textContent = merged.size_bytes ? (merged.size_bytes / 1048576).toFixed(2) + ' MiB' : 'Not staged';
       activeEntry = merged;
+    }} else if (baseEntry) {{
+      activeEntry = baseEntry;
+      const verEl = document.getElementById('sel-version');
+      if (verEl) verEl.textContent = baseEntry.version;
+      const sizeEl = document.getElementById('sel-size');
+      if (sizeEl) sizeEl.textContent = baseEntry.size_bytes ? (baseEntry.size_bytes / 1048576).toFixed(2) + ' MiB' : 'Not staged';
+      if (norm === 'custom' && man && man.boards && !man.boards[baseEntry.board_id] && warnEl) {{
+        warnEl.innerHTML += ' <span style="opacity:0.9;">(Board not included in this preview build; flashing bundled fallback with NVS <code>ota_branch=' + branchName + '</code>.)</span>';
+      }}
     }}
     if (activeEntry && (customSettingsActive || norm !== 'stable')) {{
       await applyProvisioningToBoard(activeEntry);
