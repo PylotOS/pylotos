@@ -87,7 +87,7 @@ for _re in (
     "time:status,json rtc:status,json date:status,json sd:status,json,ls "
     "mdns:status,json coredump:status,json pm:status,json improv:status "
     "stream:status web:status i2c:0,1,grove,info,json wifi:status,scan "
-    "ota:status,check svc:list,status,json events:stats,topics theme: store:quota"
+    "ota:status,check svc:list,status,json events:stats,topics theme: store:quota icd:hw,state"
 ).split():
     _rk, _rv = _re.split(":")
     _RO_SUBS[_rk] = tuple(_rv.split(",")) if _rv else ()
@@ -101,7 +101,8 @@ _POST_ADMIN_JSON = ("/api/admin/config", "/api/admin/action")
 _POST_JSON_EXTRA = []
 for _s in (
     "ota/prepare ota/pull display/key ui/event admin/auth diag/coredump/erase "
-    "apps/auth services/start services/stop store/install tty/exec"
+    "apps/auth services/start services/stop store/install tty/exec "
+    "icd/gpio icd/i2c icd/cmd"
 ).split():
     _POST_JSON_EXTRA.append("/api/" + _s)
 _POST_JSON_EXTRA = tuple(_POST_JSON_EXTRA)
@@ -696,7 +697,12 @@ class LanOtaServer:
         started = False
         if params.get("run") in ("1", "true", "yes") and self.shell is not None:
             try:
-                await self.shell.start_app_async(app_name, rollback_guard_ms=5000 if params.get("rollback_guard") in ("1", "true", "yes") else 0)
+                await self.shell.start_app_async(
+                    app_name,
+                    rollback_guard_ms=5000 if params.get("rollback_guard") in ("1", "true", "yes") else 0,
+                    debug=params.get("debug") in ("1", "true", "yes"),
+                    stop_on_entry=params.get("stop_on_entry") in ("1", "true", "yes"),
+                )
                 started = True
             except Exception as exc:
                 return (500, "Uploaded but failed to run: " + str(exc))
@@ -800,10 +806,15 @@ class LanOtaServer:
             if self.shell is None:
                 return (404, "No interactive shell available")
             try:
-                await self.shell.start_app_async(app_name, rollback_guard_ms=int(body.get("rollback_guard_ms", 0) or 0))
+                await self.shell.start_app_async(
+                    app_name,
+                    rollback_guard_ms=int(body.get("rollback_guard_ms", 0) or 0),
+                    debug=bool(body.get("debug", False)),
+                    stop_on_entry=bool(body.get("stop_on_entry", False)),
+                )
             except OSError as exc:
                 return (404, str(exc))
-            return (200, {"ok": True, "app": app_name, "running": True})
+            return (200, {"ok": True, "app": app_name, "running": True, "debug": bool(body.get("debug", False))})
 
         if path == "/api/apps/rollback":
             await self._stop_if_active(apps_scr, app_name)
@@ -1002,6 +1013,18 @@ class LanOtaServer:
                 from pylotos.services import services
 
                 return (200, services.status())
+            if path in ("/api/icd/hw", "/api/icd/state"):
+                try:
+                    from pylotos import icd as icd_mod
+                except ImportError:
+                    return (404, "icd module not compiled in firmware")
+                if path == "/api/icd/hw":
+                    dec, rsn = policy_evaluate("diag.hw", source="lan")
+                    if dec == DENY:
+                        return (403, rsn)
+                    return (200, icd_mod.hw_snapshot())
+                since = int(_parse_query(query_str).get("since", "0") or 0)
+                return (200, icd_mod.icd.get_state(since=since))
             if path in ("/api/apps/read", "/api/apps/logs", "/api/apps/state"):
                 if not self._verify_dev_token(headers):
                     return (401, _ERR_AUTH)
@@ -1074,6 +1097,47 @@ class LanOtaServer:
 
             if not self._verify_dev_token(headers):
                 return (401, _ERR_AUTH)
+            if path in ("/api/icd/gpio", "/api/icd/i2c", "/api/icd/cmd"):
+                try:
+                    from pylotos import icd as icd_mod
+                except ImportError:
+                    return (404, "icd module not compiled in firmware")
+                pol_act = "icd.control" if path in ("/api/icd/gpio", "/api/icd/i2c") else "icd.debug"
+                dec, rsn = policy_evaluate(pol_act, source="lan")
+                if dec == DENY:
+                    return (403, rsn)
+                try:
+                    if path == "/api/icd/gpio":
+                        return (
+                            200,
+                            icd_mod.gpio_control(
+                                body.get("action", "write"),
+                                body.get("pin", 0),
+                                mode=body.get("mode", "in"),
+                                pull=body.get("pull", "none"),
+                                level=body.get("level", 0),
+                            ),
+                        )
+                    if path == "/api/icd/i2c":
+                        return (
+                            200,
+                            icd_mod.i2c_inspect(
+                                body.get("action", "scan"),
+                                port=body.get("port", 0),
+                                addr=body.get("addr", 0),
+                                reg=body.get("reg", 0),
+                                length=body.get("length", 16),
+                                data=body.get("data"),
+                                addrsize=body.get("addrsize", 8),
+                            ),
+                        )
+                    return (200, icd_mod.icd.dispatch_command(body))
+                except PermissionError as exc:
+                    return (403, str(exc))
+                except ValueError as exc:
+                    return (400, str(exc))
+                except OSError as exc:
+                    return (500, str(exc))
             if path in _POST_WEB_JSON:
                 return self._handle_web_json(path, body)
             if path in ("/api/services/start", "/api/services/stop"):

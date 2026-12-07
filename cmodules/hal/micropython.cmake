@@ -4,6 +4,7 @@ target_sources(usermod_pylotos_hal INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/mod_hal.c
     ${CMAKE_CURRENT_LIST_DIR}/mod_hal_wireless.c
     ${CMAKE_CURRENT_LIST_DIR}/mod_hal_wired.c
+    ${CMAKE_CURRENT_LIST_DIR}/mod_hal_icd.c
 )
 
 if(IDF_TARGET STREQUAL "esp32c3" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c2" OR IDF_TARGET STREQUAL "esp32h2" OR IDF_TARGET STREQUAL "esp32p4")

@@ -276,6 +276,13 @@ class AppRunnerScreen:
         self.last_exit = "error"
 
     def _finalize_run(self, app_name):
+        try:
+            from pylotos.icd import icd
+
+            if icd.active:
+                icd.end_session(self.last_exit)
+        except Exception:
+            pass
         if isinstance(self._app_ns, dict):
             app_obj = self._app_ns.get("app") or self._app_ns.get("APP")
             if app_obj is not None and hasattr(app_obj, "close"):
@@ -365,12 +372,19 @@ class AppRunnerScreen:
         events.publish(TOPIC_APP_STARTED, {"app": app_name, "path": path})
         return app_name
 
-    def _invoke_entry(self, path, app_name, cv):
+    def _invoke_entry(self, path, app_name, cv, debug=False, stop_on_entry=False):
         with open(path, "r") as fp:
             src = fp.read()
         ns = self._build_namespace(app_name, path, cv)
+        if debug:
+            from pylotos.icd import icd, instrument_source
+
+            icd.begin_session(app_name, path, ns, stop_on_entry=stop_on_entry)
+            ns["__icd_hit__"] = icd.hit
+            ns["__icd_trace__"] = icd.trace
+            src = instrument_source(src, path)
         self._app_ns = ns
-        exec(src, ns)
+        exec(compile(src, path, "exec"), ns)
         app_obj = ns.get("app") or ns.get("APP")
         if app_obj is not None and hasattr(app_obj, "run_async") and getattr(app_obj, "shell", None) is None:
             app_obj.shell = self.shell
@@ -398,11 +412,11 @@ class AppRunnerScreen:
         finally:
             self._finalize_run(app_name)
 
-    async def _exec_script_async(self, path, cv, rollback_guard_ms=0):
+    async def _exec_script_async(self, path, cv, rollback_guard_ms=0, debug=False, stop_on_entry=False):
         app_name = self._begin_exec(path, clear_keys=True)
         cancelled_exc = getattr(asyncio, "CancelledError", BaseException)
         try:
-            res = self._invoke_entry(path, app_name, cv)
+            res = self._invoke_entry(path, app_name, cv, debug=debug, stop_on_entry=stop_on_entry)
             if is_coro(res):
                 await res
             self.last_exit = "stopped" if self.shell.app_stop_requested else "ok"
@@ -417,6 +431,13 @@ class AppRunnerScreen:
 
     async def stop_app(self):
         """Cooperatively stop the currently running app and restore UI."""
+        try:
+            from pylotos.icd import icd
+
+            if icd.active:
+                icd.end_session("stopped")
+        except Exception:
+            pass
         if not self.shell.app_running and self._app_task is None:
             return False
         self.shell.app_stop_requested = True
@@ -437,8 +458,8 @@ class AppRunnerScreen:
             self._finalize_run(self.active_app or "")
         return True
 
-    async def start_app_async(self, name_or_path, cv=None, rollback_guard_ms=0):
-        """Stop any running app, then start `name_or_path` asynchronously."""
+    async def start_app_async(self, name_or_path, cv=None, rollback_guard_ms=0, debug=False, stop_on_entry=False):
+        """Stop any running app, then start `name_or_path` asynchronously (optionally under ICD)."""
         app_name, entry_abs = self._resolve_target(name_or_path)
         if self.shell.app_running or self._app_task is not None:
             await self.stop_app()
@@ -446,7 +467,13 @@ class AppRunnerScreen:
         self.shell.app_running = True
         self.active_app = app_name
         self._app_task = create_task(
-            self._exec_script_async(entry_abs, target_cv, rollback_guard_ms=rollback_guard_ms)
+            self._exec_script_async(
+                entry_abs,
+                target_cv,
+                rollback_guard_ms=rollback_guard_ms,
+                debug=debug,
+                stop_on_entry=stop_on_entry,
+            )
         )
         return app_name
 

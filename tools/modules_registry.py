@@ -338,6 +338,15 @@ SELECTABLE_MODULES: dict[str, ModuleSpec] = {
                 'module("pylotos/wired.py", base_path="../libs/pylotos-sdk/src")',
             ),
         ),
+        ModuleSpec(
+            id="icd",
+            title="Remote ICD & HW Inspector",
+            category="web_net",
+            description="Cooperative on-device MicroPython debugger & live GPIO/I2C/task hardware inspector",
+            est_flash_kb=8,
+            default_policy="all",
+            frozen_entries=('module("pylotos/icd.py", base_path=".")',),
+        ),
         # --- Wired & Industrial ---
         ModuleSpec(
             id="rs485",

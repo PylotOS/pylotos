@@ -136,6 +136,11 @@ extern const mp_obj_fun_builtin_var_t hal_py_can_recv_into_obj;
 extern const mp_obj_module_t hal_submod_can;
 extern const mp_obj_module_t hal_submod_rs485;
 extern const mp_obj_fun_builtin_fixed_t hal_py_wired_reset_app_handles_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_gpio_snapshot_obj;
+extern const mp_obj_fun_builtin_var_t hal_py_gpio_mode_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_gpio_write_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_adc_read_mv_obj;
+extern const mp_obj_fun_builtin_fixed_t hal_py_tasks_info_obj;
 extern mp_obj_t hal_build_wireless_dict(void);
 extern mp_obj_t hal_build_wired_dict(void);
 extern mp_obj_t hal_build_exp_ports_list(void);
@@ -1560,6 +1565,12 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_can_deinit),        MP_ROM_PTR(&hal_py_can_deinit_obj) },
     { MP_ROM_QSTR(MP_QSTR_can_send),          MP_ROM_PTR(&hal_py_can_send_obj) },
     { MP_ROM_QSTR(MP_QSTR_can_recv_into),     MP_ROM_PTR(&hal_py_can_recv_into_obj) },
+    /* Remote ICD hardware inspection & pin-guarded control */
+    { MP_ROM_QSTR(MP_QSTR_gpio_snapshot),     MP_ROM_PTR(&hal_py_gpio_snapshot_obj) },
+    { MP_ROM_QSTR(MP_QSTR_gpio_mode),         MP_ROM_PTR(&hal_py_gpio_mode_obj) },
+    { MP_ROM_QSTR(MP_QSTR_gpio_write),        MP_ROM_PTR(&hal_py_gpio_write_obj) },
+    { MP_ROM_QSTR(MP_QSTR_adc_read_mv),       MP_ROM_PTR(&hal_py_adc_read_mv_obj) },
+    { MP_ROM_QSTR(MP_QSTR_tasks_info),        MP_ROM_PTR(&hal_py_tasks_info_obj) },
 };
 static MP_DEFINE_CONST_DICT(hal_module_globals, hal_module_globals_table);
 

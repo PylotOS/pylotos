@@ -33,7 +33,7 @@ def _fake_ota0_size(flash_mb: int) -> int:
 
 
 def test_registry_catalog_shape():
-    assert len(reg.SELECTABLE_MODULES) == 32
+    assert len(reg.SELECTABLE_MODULES) == 33
     assert reg.CORE_MODULES == ("core_hal", "sys_ota", "core_os")
     assert set(reg.BUILD_PROFILES.keys()) == {
         "default",
@@ -44,6 +44,7 @@ def test_registry_catalog_shape():
         "full",
     }
     assert "camera" in reg.SELECTABLE_MODULES
+    assert "icd" in reg.SELECTABLE_MODULES
 
 
 def test_all_boards_and_compatible_profiles_resolve():
@@ -223,7 +224,7 @@ def test_build_config_json_and_toml_roundtrip_and_generators(tmp_path):
 
     # Catalog export for web flasher
     cat = reg.export_web_catalog()
-    assert len(cat["modules"]) == 32
+    assert len(cat["modules"]) == 33
     assert len(cat["profiles"]) == 6
 
 
@@ -233,7 +234,7 @@ def test_module_tui_state_interaction():
     tui = ModuleTuiState(atoms3r, ota0_size=0x320000, initial_profile="default")
 
     assert tui.profile == "default"
-    assert len(tui.visible_items) == 32
+    assert len(tui.visible_items) == 33
     tui.move(1)
     assert tui.cursor == 1
 

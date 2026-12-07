@@ -296,9 +296,15 @@ class PylotOSShell:
         """Start an installed `/apps` application on the active display."""
         return self._screens["apps"].start_app(name_or_path, cv=self.cv, rollback_guard_ms=rollback_guard_ms)
 
-    async def start_app_async(self, name_or_path, rollback_guard_ms=0):
-        """Stop any running app and start `name_or_path` asynchronously."""
-        return await self._screens["apps"].start_app_async(name_or_path, cv=self.cv, rollback_guard_ms=rollback_guard_ms)
+    async def start_app_async(self, name_or_path, rollback_guard_ms=0, debug=False, stop_on_entry=False):
+        """Stop any running app and start `name_or_path` asynchronously (optionally under ICD)."""
+        return await self._screens["apps"].start_app_async(
+            name_or_path,
+            cv=self.cv,
+            rollback_guard_ms=rollback_guard_ms,
+            debug=debug,
+            stop_on_entry=stop_on_entry,
+        )
 
     async def stop_app(self):
         """Cooperatively stop the currently running app and return to UI."""

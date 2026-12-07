@@ -17,14 +17,15 @@ _SECRET_SUFFIXES = tuple("_pass _password _secret _token _pin".split())
 ALLOW_ACTIONS = tuple(
     "board.describe sys.status sys.mem sys.selftest i2c.scan display.screenshot"
     " display.stream wifi.status wifi.scan apps.list apps.logs apps.git_status"
-    " config.public ota.info ota.identify ui.state web.status admin.state diag.coredump".split()
+    " config.public ota.info ota.identify ui.state web.status admin.state diag.coredump"
+    " diag.hw icd.state".split()
 )
 
 ASK_ACTIONS = tuple(
     "ota.flash ota.rollback nvs.set nvs.reset wifi.set power.off apps.read apps.write"
     " apps.delete apps.run apps.stop apps.rollback apps.autostart apps.action"
     " apps.git_sync web.config web.acme admin.config admin.action ssh.config"
-    " diag.coredump_erase sys.reboot".split()
+    " diag.coredump_erase sys.reboot icd.control icd.debug icd.eval".split()
 )
 
 

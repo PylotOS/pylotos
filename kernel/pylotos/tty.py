@@ -88,6 +88,7 @@ _HELP_SPEC = (
     "admin | setup | mc|Launch full-screen windowed Control Center TUI\n"
     "ip [status|dhcp|static <ip> <mask> <gw> [dns]]|Configure DHCP or Static IPv4\n"
     "wired [status|net|can|rs485|reset]|Inspect Ethernet/USB-NCM routing, CAN & RS-485\n"
+    "icd [hw|state [since]|cmd <json>]|Remote ICD hardware inspector & cooperative debugger\n"
     "ssh [status|on|off|port <n>|user <u>|pubkey <key|clear>]|Manage Core 0 SSHv2 (:22)\n"
     "ota [status|channel [stable|beta|devel]|check|update|rollback]|Inspect or trigger OS Dual-OTA firmware updates\n"
     "beep [freq_hz]|Play a short diagnostic tone\n"
@@ -952,6 +953,16 @@ def _exec_cmd(cmd, sub, parts, shell):
         return "Build profile: {}\nCaps:          {}\nModules:       {}".format(
             prof, ", ".join(caps) or "(none)", mod_txt
         )
+
+    if cmd == "icd":
+        try:
+            from pylotos.icd import handle_tty_icd
+        except ImportError:
+            return "icd module not compiled in this firmware."
+        try:
+            return handle_tty_icd(parts[1:])
+        except Exception as exc:
+            return "ICD error: " + str(exc)
 
     return "Unknown command '{}'. Type 'help' or 'repl'.".format(cmd)
 
