@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   cleanup:
@@ -48,12 +49,19 @@ jobs:
             if [ -f "$TARGET" ]; then
               git rm "$TARGET"
               git commit -m "chore(channels): cleanup closed preview ${DELETED_BRANCH}"
+              PUSHED=0
               for attempt in 1 2 3; do
                 git pull --rebase origin channels-data >/dev/null 2>&1 || true
                 if git push origin channels-data; then
+                  PUSHED=1
                   break
                 fi
                 sleep 2
               done
+              if [ "$PUSHED" -ne 1 ]; then
+                echo "::error::Failed to push cleanup for ${DELETED_BRANCH} to channels-data after 3 attempts"
+                exit 1
+              fi
+              gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref stable || true
             fi
           fi

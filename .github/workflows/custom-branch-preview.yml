@@ -45,48 +45,48 @@ jobs:
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 - "$GITHUB_OUTPUT" <<'PY'
-import json, os, sys
-from pathlib import Path
+          import json, os, sys
+          from pathlib import Path
 
-sys.path.insert(0, "tools")
-from calver import branch_to_slug, branch_to_tag, format_custom_version, sanitize_branch
+          sys.path.insert(0, "tools")
+          from calver import branch_to_slug, branch_to_tag, format_custom_version, sanitize_branch
 
-branch = sanitize_branch(os.environ["RAW_BRANCH"])
-slug = branch_to_slug(branch)
-tag = branch_to_tag(branch)
-head_sha = os.environ["HEAD_SHA"]
-short_sha = head_sha[:7]
-base_ver = Path("VERSION").read_text(encoding="utf-8").strip()
-ver = format_custom_version(base_ver, short_sha)
+          branch = sanitize_branch(os.environ["RAW_BRANCH"])
+          slug = branch_to_slug(branch)
+          tag = branch_to_tag(branch)
+          head_sha = os.environ["HEAD_SHA"]
+          short_sha = head_sha[:7]
+          base_ver = Path("VERSION").read_text(encoding="utf-8").strip()
+          ver = format_custom_version(base_ver, short_sha)
 
-raw_boards = [b.strip() for b in os.environ["REQ_BOARDS"].split(",") if b.strip()]
-boards = []
-chips = []
-for b in raw_boards:
-    bjson = Path("boards") / b / "board.json"
-    if not bjson.is_file():
-        raise SystemExit(f"Unknown board ID in preview request: {b!r}")
-    meta = json.loads(bjson.read_text(encoding="utf-8"))
-    chip = str(meta["chip"]).lower()
-    if b not in boards:
-        boards.append(b)
-    if chip not in chips:
-        chips.append(chip)
+          raw_boards = [b.strip() for b in os.environ["REQ_BOARDS"].split(",") if b.strip()]
+          boards = []
+          chips = []
+          for b in raw_boards:
+              bjson = Path("boards") / b / "board.json"
+              if not bjson.is_file():
+                  raise SystemExit(f"Unknown board ID in preview request: {b!r}")
+              meta = json.loads(bjson.read_text(encoding="utf-8"))
+              chip = str(meta["chip"]).lower()
+              if b not in boards:
+                  boards.append(b)
+              if chip not in chips:
+                  chips.append(chip)
 
-if not boards:
-    raise SystemExit("At least one board ID is required")
+          if not boards:
+              raise SystemExit("At least one board ID is required")
 
-with open(sys.argv[1], "a", encoding="utf-8") as fh:
-    fh.write(f"branch={branch}\n")
-    fh.write(f"slug={slug}\n")
-    fh.write(f"tag={tag}\n")
-    fh.write(f"version={ver}\n")
-    fh.write(f"head_sha={head_sha}\n")
-    fh.write(f"short_sha={short_sha}\n")
-    fh.write(f"filename_tag={slug}-{short_sha}\n")
-    fh.write(f"boards={json.dumps(boards)}\n")
-    fh.write(f"chips={json.dumps(chips)}\n")
-PY
+          with open(sys.argv[1], "a", encoding="utf-8") as fh:
+              fh.write(f"branch={branch}\n")
+              fh.write(f"slug={slug}\n")
+              fh.write(f"tag={tag}\n")
+              fh.write(f"version={ver}\n")
+              fh.write(f"head_sha={head_sha}\n")
+              fh.write(f"short_sha={short_sha}\n")
+              fh.write(f"filename_tag={slug}-{short_sha}\n")
+              fh.write(f"boards={json.dumps(boards)}\n")
+              fh.write(f"chips={json.dumps(chips)}\n")
+          PY
 
   build-recovery:
     name: Build Preview Recovery (${{ matrix.chip }})
@@ -260,24 +260,24 @@ PY
             gh release upload "$TAG" release_assets/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file preview_notes.md --title "Preview: ${BRANCH} (${VER})"
             python3 - "$GITHUB_REPOSITORY" "$TAG" "$SLUG" "$SHORT_SHA" <<'PY'
-import json, re, subprocess, sys
-repo, tag, slug, cur_sha = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-raw = subprocess.check_output(["gh", "api", f"repos/{repo}/releases/tags/{tag}"], text=True)
-assets = json.loads(raw).get("assets", [])
-pat = re.compile(rf"-{re.escape(slug)}-([0-9a-f]{{7,12}})(?:-(?:ota|full))?\.bin$")
-prev_shas = sorted(
-    {(m.group(1), a.get("updated_at", "")) for a in assets if (m := pat.search(a["name"])) and m.group(1) != cur_sha},
-    key=lambda x: x[1],
-    reverse=True,
-)
-keep_shas = {cur_sha}
-if prev_shas:
-    keep_shas.add(prev_shas[0][0])
-for a in assets:
-    m = pat.search(a["name"])
-    if m and m.group(1) not in keep_shas:
-        subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"], check=False)
-PY
+          import json, re, subprocess, sys
+          repo, tag, slug, cur_sha = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          raw = subprocess.check_output(["gh", "api", f"repos/{repo}/releases/tags/{tag}"], text=True)
+          assets = json.loads(raw).get("assets", [])
+          pat = re.compile(rf"-{re.escape(slug)}-([0-9a-f]{{7,12}})(?:-(?:ota|full))?\.bin$")
+          prev_shas = sorted(
+              {(m.group(1), a.get("updated_at", "")) for a in assets if (m := pat.search(a["name"])) and m.group(1) != cur_sha},
+              key=lambda x: x[1],
+              reverse=True,
+          )
+          keep_shas = {cur_sha}
+          if prev_shas:
+              keep_shas.add(prev_shas[0][0])
+          for a in assets:
+              m = pat.search(a["name"])
+              if m and m.group(1) not in keep_shas:
+                  subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"], check=False)
+          PY
           else
             gh release create "$TAG" release_assets/* \
               --repo "$GITHUB_REPOSITORY" \
@@ -300,6 +300,7 @@ PY
     needs: [prepare, publish]
     permissions:
       contents: write
+      actions: write
     concurrency:
       group: channels-data-publish
       cancel-in-progress: false
@@ -334,11 +335,18 @@ PY
           git add "$TARGET"
           if ! git diff --cached --quiet; then
             git commit -m "chore(channels): publish preview for ${BRANCH} (${{ needs.prepare.outputs.short_sha }})"
+            PUSHED=0
             for attempt in 1 2 3; do
               git pull --rebase origin channels-data >/dev/null 2>&1 || true
               if git push origin channels-data; then
+                PUSHED=1
                 break
               fi
               sleep 2
             done
+            if [ "$PUSHED" -ne 1 ]; then
+              echo "::error::Failed to push ${TARGET} to channels-data after 3 attempts"
+              exit 1
+            fi
+            gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref stable || true
           fi

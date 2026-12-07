@@ -228,25 +228,25 @@ jobs:
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release_notes.md --title "PylotOS ${VER}"
             if [ "${{ needs.prepare.outputs.channel }}" = "devel" ]; then
               python3 - "$GITHUB_REPOSITORY" "$TAG" "${{ needs.prepare.outputs.short_sha }}" <<'PY'
-import json, re, subprocess, sys
-repo, tag, cur_sha = sys.argv[1], sys.argv[2], sys.argv[3]
-raw = subprocess.check_output(["gh", "api", f"repos/{repo}/releases/tags/{tag}"], text=True)
-assets = json.loads(raw).get("assets", [])
-sha_pat = re.compile(r"-devel-([0-9a-f]{7,12})-(?:ota|full)\.bin$")
-prev_shas = sorted(
-    {(m.group(1), a.get("updated_at", "")) for a in assets if (m := sha_pat.search(a["name"])) and m.group(1) != cur_sha},
-    key=lambda x: x[1],
-    reverse=True,
-)
-keep_shas = {cur_sha}
-if prev_shas:
-    keep_shas.add(prev_shas[0][0])
-for a in assets:
-    name = a["name"]
-    m = sha_pat.search(name) or re.search(r"recovery-[a-z0-9]+-devel-([0-9a-f]{7,12})\.bin$", name)
-    if m and m.group(1) not in keep_shas:
-        subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"], check=False)
-PY
+          import json, re, subprocess, sys
+          repo, tag, cur_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          raw = subprocess.check_output(["gh", "api", f"repos/{repo}/releases/tags/{tag}"], text=True)
+          assets = json.loads(raw).get("assets", [])
+          sha_pat = re.compile(r"-devel-([0-9a-f]{7,12})-(?:ota|full)\.bin$")
+          prev_shas = sorted(
+              {(m.group(1), a.get("updated_at", "")) for a in assets if (m := sha_pat.search(a["name"])) and m.group(1) != cur_sha},
+              key=lambda x: x[1],
+              reverse=True,
+          )
+          keep_shas = {cur_sha}
+          if prev_shas:
+              keep_shas.add(prev_shas[0][0])
+          for a in assets:
+              name = a["name"]
+              m = sha_pat.search(name) or re.search(r"recovery-[a-z0-9]+-devel-([0-9a-f]{7,12})\.bin$", name)
+              if m and m.group(1) not in keep_shas:
+                  subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"], check=False)
+          PY
             fi
           else
             gh release create "$TAG" release_assets/* \
@@ -270,6 +270,7 @@ PY
     needs: [prepare, publish]
     permissions:
       contents: write
+      actions: write
     concurrency:
       group: channels-data-publish
       cancel-in-progress: false
@@ -302,11 +303,18 @@ PY
           git add "channels/${CH}.json"
           if ! git diff --cached --quiet; then
             git commit -m "chore(channels): publish ${CH}.json (${{ needs.prepare.outputs.version }})"
+            PUSHED=0
             for attempt in 1 2 3; do
               git pull --rebase origin channels-data >/dev/null 2>&1 || true
               if git push origin channels-data; then
+                PUSHED=1
                 break
               fi
               sleep 2
             done
+            if [ "$PUSHED" -ne 1 ]; then
+              echo "::error::Failed to push channels/${CH}.json to channels-data after 3 attempts"
+              exit 1
+            fi
+            gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref stable || true
           fi
