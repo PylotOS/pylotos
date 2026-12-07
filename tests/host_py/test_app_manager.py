@@ -177,8 +177,8 @@ def test_app_store_safety_atomic_backup_and_config(tmp_path: Path) -> None:
     env = _install_app_mgr_mocks(tmp_path)
     app_store = importlib.import_module("pylotos.app_store")
 
-    # 1. Path traversal / hidden dir protection
-    for bad in ("../evil.py", "/abs.py", "a/b/c.py", ".meta/foo.json", "foo\\bar.py", ""):
+    # 1. Path traversal / hidden dir protection (supports up to 4 segments for pkg/screens/*.py)
+    for bad in ("../evil.py", "/abs.py", "a/b/c/d/e.py", ".meta/foo.json", "foo\\bar.py", ""):
         try:
             app_store.resolve_apps_path(bad)
             raise AssertionError(f"Expected ValueError for {bad!r}")
@@ -793,3 +793,115 @@ def test_device_git_autopull_token_protection_and_rollback(tmp_path: Path) -> No
             await shell.lan_ota.stop()
 
     asyncio.run(scenario())
+
+
+def test_nested_package_paths_ppkg_v2_and_user_style(tmp_path: Path) -> None:
+    """Support 4-segment package paths, pylot-app-v2 (.ppkg) dict/list files, and user.pcss."""
+    env = _install_app_mgr_mocks(tmp_path)
+    app_store = importlib.import_module("pylotos.app_store")
+
+    assert app_store.resolve_apps_path("thermo/screens/overview.py")[0] == "thermo/screens/overview.py"
+    assert app_store.resolve_apps_path("thermo/assets/ui/icon.bin")[0] == "thermo/assets/ui/icon.bin"
+    for bad in ("thermo/a/b/c/d.py", "thermo/../evil.py"):
+        with pytest.raises(ValueError):
+            app_store.resolve_apps_path(bad)
+
+    manifest_doc = {
+        "id": "thermo",
+        "name": "Modular Thermo",
+        "version": "1.2.0",
+        "entry": "main.py",
+        "screens": ["overview"],
+        "style": "style.pcss",
+    }
+    dict_bundle = {
+        "format": "pylot-app-v2",
+        "id": "thermo",
+        "name": "Modular Thermo",
+        "version": "1.2.0",
+        "requires_caps": ["display"],
+        "files": {
+            "main.py": "from screens.overview import build_screen\n",
+            "screens/__init__.py": "",
+            "screens/overview.py": "def build_screen(): return 'std'\n",
+            "screens/overview_round.py": "def build_screen(): return 'round'\n",
+            "style.pcss": "@media (display: round) { Grid { cols: 1; } }\n",
+            "manifest.json": json.dumps(manifest_doc),
+        },
+    }
+    res = app_store.install_pylot_app_bundle(
+        json.dumps(dict_bundle),
+        board_caps=["display"],
+    )
+    assert res["ok"] is True
+    assert res["format"] == "pylot-app-v2"
+    assert "thermo/screens/overview.py" in res["files"]
+    assert (env["apps_dir"] / "thermo" / "screens" / "overview_round.py").exists()
+
+    inv = app_store.list_apps()
+    app_entry = next(it for it in inv["apps"] if it["name"] == "thermo")
+    assert "screens/overview.py" in app_entry["files"]
+    assert "style.pcss" in app_entry["files"]
+    assert app_entry["manifest"]["version"] == "1.2.0"
+    assert app_entry["package_size"] >= app_entry["size"]
+
+    # List form of files (synthesizes manifest.json when omitted)
+    list_bundle = {
+        "format": "pylot-app-v2",
+        "id": "thermo_list",
+        "name": "Thermo List",
+        "version": "2.0.0",
+        "description": "List files format test",
+        "screens": ["main"],
+        "style": "style.pcss",
+        "board_caps": ["display"],
+        "files": [
+            {"path": "main.py", "content": "x = 1\n"},
+            {"path": "screens/main.py", "content": "y = 2\n"},
+            {"path": "style.pcss", "content": ":root { --accent: #10B981; }\n"},
+        ],
+    }
+    res2 = app_store.install_pylot_app_bundle(json.dumps(list_bundle), board_caps=["display"])
+    assert res2["ok"] is True
+    inv2 = app_store.list_apps()
+    app2 = next(it for it in inv2["apps"] if it["name"] == "thermo_list")
+    assert "screens/main.py" in app2["files"]
+    assert app2["manifest"]["style"] == "style.pcss"
+    assert app2["manifest"]["description"] == "List files format test"
+
+    # Global + per-app user.pcss round-trip
+    app_store.write_user_style(":root { --bg: #010203; }\n")
+    app_store.write_user_style(".kpi { accent: #F59E0B; }\n", app_name="thermo")
+    combined_css = app_store.read_user_style("thermo")
+    assert "--bg: #010203" in combined_css
+    assert ".kpi { accent: #F59E0B; }" in combined_css
+
+
+def test_app_runner_imports_and_unloads_package_screens(tmp_path: Path) -> None:
+    """Package runner adds `/apps/<pkg>` to sys.path so `screens.*` imports cleanly and unloads on exit."""
+    env = _install_app_mgr_mocks(tmp_path)
+    app_store = importlib.import_module("pylotos.app_store")
+    os_mod = importlib.import_module("pylotos.os")
+
+    pkg_dir = env["apps_dir"] / "modpkg"
+    (pkg_dir / "screens").mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "screens" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "screens" / "overview.py").write_text("LABEL = 'FROM_OVERVIEW'\n", encoding="utf-8")
+    (pkg_dir / "main.py").write_text("import screens.overview\nRESULT = screens.overview.LABEL\n", encoding="utf-8")
+
+    shell = os_mod.PylotOSShell()
+    runner = shell._screens["apps"]
+    entry_abs = str(pkg_dir / "main.py")
+    runner._prepare_isolation(entry_abs)
+    try:
+        ns: dict = {"__name__": "__main__", "__file__": entry_abs}
+        exec(compile((pkg_dir / "main.py").read_text(encoding="utf-8"), entry_abs, "exec"), ns)
+        assert ns["RESULT"] == "FROM_OVERVIEW"
+        assert "screens" in sys.modules
+        assert "screens.overview" in sys.modules
+    finally:
+        runner._teardown_isolation()
+
+    assert "screens.overview" not in sys.modules
+    assert "screens" not in sys.modules
+    assert app_store.list_apps()["apps"][0]["is_package"] is True

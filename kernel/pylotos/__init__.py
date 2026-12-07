@@ -13,9 +13,13 @@ try:
 
     if hasattr(_os, "path") and "__path__" in globals():
         _p = _os.path
-        _sdk_pkg = _p.normpath(_p.join(_p.dirname(__file__), "..", "..", "libs", "pylotos-sdk", "src", "pylotos"))
-        if _p.isdir(_sdk_pkg) and _sdk_pkg not in __path__:
-            __path__.append(_sdk_pkg)
+        for _rel in (
+            ("..", "..", "libs", "pylotos-sdk", "src", "pylotos"),
+            ("..", "..", "..", "pylotos-sdk", "src", "pylotos"),
+        ):
+            _sdk_pkg = _p.normpath(_p.join(_p.dirname(__file__), *_rel))
+            if _p.isdir(_sdk_pkg) and _sdk_pkg not in __path__:
+                __path__.append(_sdk_pkg)
 except Exception:
     pass
 

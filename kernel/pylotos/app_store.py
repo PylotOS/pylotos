@@ -131,13 +131,50 @@ def resolve_apps_path(rel_path):
     for s in raw.split("/"):
         if s:
             segs.append(s)
-    if not segs or len(segs) > 2:
-        raise ValueError("App path must be <file> or <pkg>/<file>")
+    if not segs or len(segs) > 4:
+        raise ValueError("App path must have 1-4 segments (<file> or <pkg>/.../file)")
     for seg in segs:
         if not _is_valid_segment(seg):
             raise ValueError("Forbidden path segment: " + seg)
     clean_rel = "/".join(segs)
     return (clean_rel, _join(_APPS_ROOT, clean_rel))
+
+
+def _walk_rel_files(base_dir, prefix="", max_depth=3):
+    """Return sorted relative file paths under `base_dir` (skipping dot-prefixed entries)."""
+    out = []
+    try:
+        entries = sorted(os.listdir(base_dir))
+    except Exception:
+        return out
+    for name in entries:
+        if not name or name.startswith("."):
+            continue
+        full = _join(base_dir, name)
+        rel = (prefix + "/" + name) if prefix else name
+        if _is_dir(full):
+            if max_depth > 1:
+                out.extend(_walk_rel_files(full, rel, max_depth - 1))
+        else:
+            out.append(rel)
+    return out
+
+
+def _normalize_bundle_relpath(raw_name):
+    """Validate and normalize a relative file path inside a `.ppkg` / `.pylot-app` bundle."""
+    r = str(raw_name or "").strip()
+    if not r or "\x00" in r or "\\" in r or r.startswith("/") or ":" in r:
+        raise ValueError("Invalid bundle filename: " + r)
+    segs = []
+    for s in r.split("/"):
+        if s:
+            segs.append(s)
+    if not segs or len(segs) > 3:
+        raise ValueError("Invalid bundle filename: " + r)
+    for seg in segs:
+        if not _is_valid_segment(seg):
+            raise ValueError("Invalid bundle filename: " + r)
+    return "/".join(segs)
 
 
 def normalize_app_name(name):
@@ -453,18 +490,19 @@ def list_apps(active_app=None, boot_app="", boot_mode="launcher"):
             continue
         seen.add(app_name)
         if is_pkg:
-            pkg_files = []
-            for f in sorted(os.listdir(full)):
-                if not f.startswith("."):
-                    pkg_files.append(f)
+            pkg_files = _walk_rel_files(full)
+            manifest = _read_json_dict(_join(full, "manifest.json"), None)
             entry_rel, cfg_rel, cfg_abs = app_name + "/main.py", app_name + "/config.json", _join(full, "config.json")
             bak_path = _join(_APPS_ROOT, _BAK_DIR, app_name, "main.py")
+            pkg_size = _dir_size_bytes(full)
         else:
-            pkg_files, entry_rel, cfg_rel = [item], item, app_name + ".json"
+            pkg_files, manifest, entry_rel, cfg_rel = [item], None, item, app_name + ".json"
             cfg_abs, bak_path = _join(_APPS_ROOT, cfg_rel), _join(_APPS_ROOT, _BAK_DIR, item)
+            pkg_size = _file_size(entry_abs)
         has_cfg = _exists(cfg_abs)
         apps.append({
             "name": app_name, "entry": entry_rel, "is_package": is_pkg, "size": _file_size(entry_abs),
+            "package_size": pkg_size, "manifest": manifest,
             "config_path": cfg_rel, "has_config": has_cfg, "config_size": _file_size(cfg_abs) if has_cfg else 0,
             "has_backup": _exists(bak_path), "running": active_app == app_name, "autostart": auto_target == app_name,
             "meta": read_app_meta(app_name), "files": pkg_files,
@@ -755,7 +793,7 @@ def filter_catalog(index_doc, board_caps=None, chip=None, only_compatible=False,
 def install_pylot_app_bundle(
     raw_bytes, board_caps=None, expected_sha256=None, quota_kb=0, board_modules=None
 ):
-    """Validate and atomically install a `.pylot-app` (`pylot-app-v1`) JSON bundle into `/apps/<id>/`."""
+    """Validate and atomically install a `.ppkg` / `.pylot-app` (`pylot-app-v1`/`v2`) bundle into `/apps/<id>/`."""
     raw = raw_bytes.encode("utf-8") if isinstance(raw_bytes, str) else bytes(raw_bytes)
     bundle_sha = sha256_hex(raw)
     exp = str(expected_sha256 or "").strip().lower()
@@ -766,8 +804,9 @@ def install_pylot_app_bundle(
         doc = json.loads(raw.decode("utf-8"))
     except Exception as exc:
         raise ValueError("Invalid .pylot-app JSON bundle: " + str(exc)) from exc
-    if not isinstance(doc, dict) or doc.get("format") != "pylot-app-v1":
-        raise ValueError("Unsupported bundle format (expected 'pylot-app-v1')")
+    fmt = doc.get("format") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict) or fmt not in ("pylot-app-v1", "pylot-app-v2"):
+        raise ValueError("Unsupported bundle format (expected 'pylot-app-v1' or 'pylot-app-v2')")
 
     app_id = normalize_app_name(doc.get("id") or "")
     caps, _ = _board_caps_chip(board_caps, "")
@@ -788,14 +827,22 @@ def install_pylot_app_bundle(
         raise ValueError("Firmware missing required modules: " + ", ".join(missing_mods))
 
     files = doc.get("files")
-    if not isinstance(files, dict) or not files:
+    if isinstance(files, list):
+        items = []
+        for entry in files:
+            if not isinstance(entry, dict) or not entry.get("path"):
+                raise ValueError("Bundle file list entries must include 'path'")
+            items.append((entry.get("path"), entry))
+    elif isinstance(files, dict) and files:
+        items = list(files.items())
+    else:
+        raise ValueError("Bundle contains no files")
+    if not items:
         raise ValueError("Bundle contains no files")
 
     decoded_files, total_bytes, has_manifest = [], 0, False
-    for rel_name, fspec in files.items():
-        rname = str(rel_name)
-        if "/" in rname or "\\" in rname or not _is_valid_segment(rname):
-            raise ValueError("Invalid bundle filename: " + rname)
+    for raw_name, fspec in items:
+        rname = _normalize_bundle_relpath(raw_name)
         if isinstance(fspec, dict):
             b64_s = fspec.get("content_b64")
             fdata = binascii.a2b_base64(str(b64_s).encode("utf-8")) if b64_s is not None else str(fspec.get("content", "")).encode("utf-8")
@@ -820,18 +867,36 @@ def install_pylot_app_bundle(
 
     ver, atype = str(doc.get("version", "0.1.0") or "0.1.0"), str(doc.get("type", "app") or "app").lower()
     if not has_manifest:
-        w.begin(app_id + "/manifest.json", make_backup=False, quota_kb=quota_kb)
-        w.write(json.dumps({
-            "id": app_id, "name": str(doc.get("name", app_id) or app_id), "version": ver, "type": atype,
-            "entry": str(doc.get("entry", "main.py") or "main.py"), "on_boot": bool(doc.get("on_boot")),
-            "delay_s": float(doc.get("delay_s", 0) or 0), "max_heap_kb": int(doc.get("max_heap_kb", 0) or 0),
+        syn_manifest = {
+            "id": app_id,
+            "name": str(doc.get("name", app_id) or app_id),
+            "version": ver,
+            "type": atype,
+            "entry": str(doc.get("entry", "main.py") or "main.py"),
+            "on_boot": bool(doc.get("on_boot")),
+            "delay_s": float(doc.get("delay_s", 0) or 0),
+            "max_heap_kb": int(doc.get("max_heap_kb", 0) or 0),
             "requires_caps": req_caps,
-        }).encode("utf-8"))
+            "requires_modules": req_mods,
+        }
+        if doc.get("description") is not None:
+            syn_manifest["description"] = str(doc.get("description") or "")
+        if doc.get("author") is not None:
+            syn_manifest["author"] = str(doc.get("author") or "")
+        if isinstance(doc.get("screens"), list):
+            syn_manifest["screens"] = list(doc.get("screens"))
+        if doc.get("style"):
+            syn_manifest["style"] = str(doc.get("style"))
+        if "autostart" in doc:
+            syn_manifest["autostart"] = bool(doc.get("autostart"))
+        w.begin(app_id + "/manifest.json", make_backup=False, quota_kb=quota_kb)
+        w.write(json.dumps(syn_manifest).encode("utf-8"))
         w.finish()
 
-    write_app_meta(app_id, {"source": "app_store", "version": ver, "type": atype, "bundle_sha256": bundle_sha})
+    write_app_meta(app_id, {"source": "app_store", "format": fmt, "version": ver, "type": atype, "bundle_sha256": bundle_sha})
     return {
         "ok": True,
+        "format": fmt,
         "app": app_id,
         "version": ver,
         "type": atype,
@@ -839,6 +904,41 @@ def install_pylot_app_bundle(
         "size": total_bytes,
         "bundle_sha256": bundle_sha,
     }
+
+
+def read_user_style(app_name=None):
+    """Read global `/apps/user.pcss` and optional per-app `/apps/<app_name>/user.pcss`."""
+    parts = []
+    global_path = _join(_APPS_ROOT, "user.pcss")
+    if _exists(global_path) and not _is_dir(global_path):
+        try:
+            with open(global_path, "r") as fp:
+                txt = fp.read()
+            if txt:
+                parts.append(txt)
+        except Exception:
+            pass
+    if app_name:
+        try:
+            clean = normalize_app_name(app_name)
+            app_path = _join(_APPS_ROOT, clean, "user.pcss")
+            if _exists(app_path) and not _is_dir(app_path):
+                with open(app_path, "r") as fp:
+                    txt = fp.read()
+                if txt:
+                    parts.append(txt)
+        except Exception:
+            pass
+    return "\n".join(parts)
+
+
+def write_user_style(css_text, app_name=None):
+    """Atomically save global `user.pcss` or per-app `<app_name>/user.pcss` under `/apps`."""
+    rel = (normalize_app_name(app_name) + "/user.pcss") if app_name else "user.pcss"
+    w = AtomicFileWriter()
+    w.begin(rel, make_backup=False)
+    w.write(str(css_text or "").encode("utf-8"))
+    return w.finish()
 
 
 def install_from_catalog(app_id, index_doc, fetch_fn=None, board_caps=None, chip=None, quota_kb=0):
