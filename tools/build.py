@@ -144,15 +144,16 @@ def ensure_mpy_cross(jobs: int) -> None:
     if os.name == "nt":
         mpy_cross_bin = mpy_cross_bin.with_suffix(".exe")
     if not mpy_cross_bin.is_file():
-        if shutil.which("make") is None:
+        make_bin = shutil.which("make") or shutil.which("mingw32-make")
+        if make_bin is None:
             raise RuntimeError(
                 "GNU 'make' was not found on PATH (required to build micropython/mpy-cross).\n"
                 "Recommended ways to build PylotOS firmware on Windows:\n"
-                "  1. Docker (zero local toolchain): python tools/build.py --docker --board <board>\n"
-                "  2. WSL2 Ubuntu with ESP-IDF v5.5.6 activated\n"
-                "  3. GitHub Actions Cloud Build: gh workflow run custom-firmware.yml -f board=<board>"
+                "  1. Run 'PylotOS: Setup / Auto-Install Local Firmware Toolchain' in your IDE\n"
+                "  2. Docker (zero local toolchain): python tools/build.py --docker --board <board>\n"
+                "  3. WSL2 Ubuntu with ESP-IDF v5.5.6 activated"
             )
-        run(["make", "-C", str(MPY_DIR / "mpy-cross"), f"-j{jobs}"])
+        run([make_bin, "-C", str(MPY_DIR / "mpy-cross"), f"-j{jobs}"])
 
 
 def run_in_docker(raw_argv: list[str], image: str = "espressif/idf:v5.5.6") -> int:
