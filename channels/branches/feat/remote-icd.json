@@ -1,0 +1,52 @@
+{
+  "schema_version": 2,
+  "channel": "custom",
+  "version": "2026.12.0.dev0+b37a866",
+  "release_version": "2026.12.0.dev0+b37a866",
+  "commit": "b37a866",
+  "published_at": "2026-12-07T02:17:30Z",
+  "ota_schema": "asym-v1",
+  "recovery": {
+    "esp32c6": {
+      "url": "https://github.com/PylotOS/pylotos/releases/download/preview-feat--remote-icd/recovery-esp32c6-feat--remote-icd-b37a866.bin",
+      "sha256": "3f17615d9e1eab4cb0d377278b68c60d4a75c5ca7cf7e83be83e94f6503f1135",
+      "size": 726800,
+      "bin": "recovery-esp32c6-feat--remote-icd-b37a866.bin"
+    },
+    "esp32s3": {
+      "url": "https://github.com/PylotOS/pylotos/releases/download/preview-feat--remote-icd/recovery-esp32s3-feat--remote-icd-b37a866.bin",
+      "sha256": "af6c8cc04498dd34c26d42cf9d00e42da0e254cd592a03df8870f0921f558442",
+      "size": 624208,
+      "bin": "recovery-esp32s3-feat--remote-icd-b37a866.bin"
+    }
+  },
+  "boards": {
+    "m5stack_cardputer_adv": {
+      "mcu": "esp32s3",
+      "chip": "esp32s3",
+      "ota_url": "https://github.com/PylotOS/pylotos/releases/download/preview-feat--remote-icd/pylotos-m5stack_cardputer_adv-feat--remote-icd-b37a866-ota.bin",
+      "full_url": "https://github.com/PylotOS/pylotos/releases/download/preview-feat--remote-icd/pylotos-m5stack_cardputer_adv-feat--remote-icd-b37a866-full.bin",
+      "ota_bin": "pylotos-m5stack_cardputer_adv-feat--remote-icd-b37a866-ota.bin",
+      "full_bin": "pylotos-m5stack_cardputer_adv-feat--remote-icd-b37a866-full.bin",
+      "min_ota0_size": 1941216,
+      "size": 1941216,
+      "sha256": "2ae6dc200daa8c2d71c87a830e65dbd058869d9f79d9568880ea65fdde47410e",
+      "full_size": 4032080,
+      "full_sha256": "5224e9ea41672437b2b1e752a0a80b82c098a645ac929e9724e90b2da284f780"
+    },
+    "m5stack_nanoc6": {
+      "mcu": "esp32c6",
+      "chip": "esp32c6",
+      "ota_url": "https://github.com/PylotOS/pylotos/releases/download/preview-feat--remote-icd/pylotos-m5stack_nanoc6-feat--remote-icd-b37a866-ota.bin",
+      "full_url": "https://github.com/PylotOS/pylotos/releases/download/preview-feat--remote-icd/pylotos-m5stack_nanoc6-feat--remote-icd-b37a866-full.bin",
+      "ota_bin": "pylotos-m5stack_nanoc6-feat--remote-icd-b37a866-ota.bin",
+      "full_bin": "pylotos-m5stack_nanoc6-feat--remote-icd-b37a866-full.bin",
+      "min_ota0_size": 2084592,
+      "size": 2084592,
+      "sha256": "4ea479d71700760132dbf2217d19cb26cdd46ff4b51a3b3bff7a1c0ae44478dc",
+      "full_size": 3086096,
+      "full_sha256": "0a6c55dfbc5ba9765ab6f140f1c809d3075558d9a53f932a1962065d9ab6d5c7"
+    }
+  },
+  "branch": "feat/remote-icd"
+}
