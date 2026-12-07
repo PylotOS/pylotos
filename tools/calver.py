@@ -4,7 +4,8 @@
 Implements the 3-channel CalVer contract:
   - ``stable``: ``YYYY.M.P`` (e.g. ``2026.12.0``, ``2026.12.1``)
   - ``beta``:   ``YYYY.M.0bN`` (e.g. ``2026.12.0b0``, ``2026.12.0b1``)
-  - ``devel``:  ``YYYY.M.0.devYYYYMMDD`` (e.g. ``2027.1.0.dev20261206``)
+  - ``devel``:  ``YYYY.M.0.devYYYYMMDD`` (e.g. ``2026.12.0.dev20261207``)
+  - ``custom``: ``YYYY.M.0.dev0+<sha7>`` (feature branch OTA preview)
 
 Sorting key (RFC §3.3):
   ``(year, month, patch, channel_rank, pre_num)``
@@ -17,8 +18,11 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
-VALID_CHANNELS: tuple[str, ...] = ("stable", "beta", "devel")
+VALID_CHANNELS: tuple[str, ...] = ("stable", "beta", "devel", "custom")
 PROJECT_VER_MAX_LEN: int = 31
+BRANCH_MAX_LEN: int = 64
+
+_BRANCH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 _CALVER_RE = re.compile(
     r"^(?P<year>[2-9]\d{3})\.(?P<month>[1-9]|1[0-2])\.(?P<patch>0|[1-9]\d*)"
@@ -39,6 +43,43 @@ def normalize_channel(channel: str | None) -> str:
     if raw not in VALID_CHANNELS:
         raise ValueError(f"Invalid OTA channel {channel!r}; expected one of {VALID_CHANNELS}")
     return raw
+
+
+def sanitize_branch(branch: str | None) -> str:
+    """Validate and normalize a Git branch name (`feat/asym-ota`), rejecting traversal."""
+    raw = str(branch or "").strip()
+    if not raw:
+        raise ValueError("Branch name must not be empty")
+    if len(raw) > BRANCH_MAX_LEN:
+        raise ValueError(f"Branch name exceeds {BRANCH_MAX_LEN} chars: {raw!r}")
+    if raw.startswith("/") or raw.endswith("/") or "//" in raw or ".." in raw:
+        raise ValueError(f"Invalid branch name {branch!r}")
+    segments = raw.split("/")
+    for seg in segments:
+        if not seg or seg == "." or not _BRANCH_SEGMENT_RE.match(seg):
+            raise ValueError(f"Invalid branch segment {seg!r} in {branch!r}")
+    return raw
+
+
+def branch_to_slug(branch: str) -> str:
+    """Convert a sanitized branch name (`feat/asym-ota`) into a release asset slug (`feat--asym-ota`)."""
+    return sanitize_branch(branch).replace("/", "--")
+
+
+def branch_to_tag(branch: str) -> str:
+    """Return the rolling GitHub Pre-release tag for a custom branch (`preview-feat--asym-ota`)."""
+    return f"preview-{branch_to_slug(branch)}"
+
+
+def format_custom_version(base_version: str, commit_sha: str) -> str:
+    """Format a custom-branch CalVer (`2026.12.0.dev0+<sha7>`) fitting within 31 chars."""
+    base = str(base_version or "").strip()
+    sha = re.sub(r"[^0-9A-Za-z]", "", str(commit_sha or "").strip().lower())[:7]
+    if not sha:
+        raise ValueError("Commit SHA must not be empty for custom branch version")
+    parse_calver(base, allow_legacy=False)
+    ver = f"{base}+{sha}"
+    return validate_project_ver(ver)
 
 
 def validate_project_ver(version: str) -> str:

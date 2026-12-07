@@ -122,12 +122,25 @@ class GitSyncManager:
         self._last_check_ms = 0
         self._last_sync_ms = 0
 
+    def effective_ref(self):
+        """Resolve Git Auto-Pull ref: `app_branch` -> custom `ota_branch` -> explicit `git_sync_ref`."""
+        ab = str(cfg.get("app_branch", "") or "").strip()
+        if ab:
+            return ab
+        explicit = str(cfg.get("git_sync_ref", "main") or "main").strip()
+        ch = str(cfg.get("ota_channel", "stable") or "stable").strip().lower()
+        br = str(cfg.get("ota_branch", "") or "").strip()
+        if ch == "custom" and br and explicit in ("", "main"):
+            return br
+        return explicit or "main"
+
     def get_config_public(self):
         """Return device Git Auto-Pull configuration with secret token masked."""
         return {
             "enabled": bool(cfg.get("git_sync_enabled", False)),
             "repo": str(cfg.get("git_sync_repo", "") or ""),
             "ref": str(cfg.get("git_sync_ref", "main") or "main"),
+            "effective_ref": self.effective_ref(),
             "subpath": str(cfg.get("git_sync_subpath", "") or ""),
             "app": str(cfg.get("git_sync_app", "") or ""),
             "interval_s": int(cfg.get("git_sync_interval_s", 300) or 0),
@@ -212,7 +225,7 @@ class GitSyncManager:
         if not raw_repo:
             raise ValueError("git_sync_repo is not configured")
         repo = parse_repo_slug(raw_repo)
-        ref = str(cfg.get("git_sync_ref", "main") or "main").strip()
+        ref = self.effective_ref()
         subpath = _clean_subpath(cfg.get("git_sync_subpath", ""))
         cfg_app = str(cfg.get("git_sync_app", "") or "").strip()
         base = _API_BASE + repo + "/"

@@ -86,6 +86,7 @@
       "post_mode",
       "ota_repo",
       "ota_channel",
+      "ota_branch",
       "app_branch",
       "lan_ota",
       "ota_key",
@@ -132,10 +133,8 @@
     return JSON.stringify(doc);
   }
 
-  function generateNvsPartition(configJson, namespace, key) {
-    const ns = namespace || "pylotos";
-    const k = key || "cfg";
-    const rawUtf8 = new TextEncoder().encode(configJson);
+  function writeStringEntry(page, nsIndex, entryIdx, key, val) {
+    const rawUtf8 = new TextEncoder().encode(String(val));
     const strBytes = new Uint8Array(rawUtf8.length + 1);
     strBytes.set(rawUtf8, 0);
     strBytes[rawUtf8.length] = 0;
@@ -143,40 +142,69 @@
     const dataSize = strBytes.length;
     const dataEntries = Math.ceil(dataSize / 32);
     const totalSpan = 1 + dataEntries;
-    if (1 + totalSpan > 126) {
+    if (entryIdx + totalSpan > 126) {
       throw new Error("Configuration is too large for a single NVS page.");
     }
 
-    const part = new Uint8Array(NVS_PARTITION_SIZE);
-    part.fill(0xff);
-    const page = part.subarray(0, NVS_PAGE_SIZE);
-    const pageDv = new DataView(part.buffer, 0, NVS_PAGE_SIZE);
-
-    // 1. Page 0 Header (0..31)
-    pageDv.setUint32(0, NVS_PAGE_ACTIVE, true);
-    pageDv.setUint32(4, 0, true); // seq_no = 0
-    page[8] = NVS_VERSION_V2;
-    pageDv.setUint32(28, espCrc32(page.subarray(4, 28), 0xffffffff), true);
-
-    // 2. Entry 0 (64..95): Namespace "pylotos" -> id 1
-    const nsData = new Uint8Array(8);
-    nsData.fill(0xff);
-    nsData[0] = 1;
-    page.set(packItemWithCrc(0, ITEM_TYPE_U8, 1, CHUNK_ANY, ns, nsData), 64);
-
-    // 3. Entry 1 (96..127): SZ item "cfg"
     const szMeta = new Uint8Array(8);
     const szDv = new DataView(szMeta.buffer);
     szDv.setUint16(0, dataSize, true);
     szDv.setUint16(2, 0xffff, true);
     szDv.setUint32(4, espCrc32(strBytes, 0xffffffff), true);
-    page.set(packItemWithCrc(1, ITEM_TYPE_SZ, totalSpan, CHUNK_ANY, k, szMeta), 96);
+    page.set(packItemWithCrc(nsIndex, ITEM_TYPE_SZ, totalSpan, CHUNK_ANY, key, szMeta), 64 + entryIdx * 32);
+    page.set(strBytes, 64 + (entryIdx + 1) * 32);
+    return entryIdx + totalSpan;
+  }
 
-    // 4. Variable-length string payload (128..)
-    page.set(strBytes, 128);
+  function initNvsPage(page, seqNo, nsName, nsIndex) {
+    const dv = new DataView(page.buffer, page.byteOffset, NVS_PAGE_SIZE);
+    dv.setUint32(0, NVS_PAGE_ACTIVE, true);
+    dv.setUint32(4, seqNo >>> 0, true);
+    page[8] = NVS_VERSION_V2;
+    dv.setUint32(28, espCrc32(page.subarray(4, 28), 0xffffffff), true);
 
-    // 5. Entry State Bitmap
-    markEntriesWritten(page, 0, 1 + totalSpan);
+    const nsData = new Uint8Array(8);
+    nsData.fill(0xff);
+    nsData[0] = nsIndex & 0xff;
+    page.set(packItemWithCrc(0, ITEM_TYPE_U8, 1, CHUNK_ANY, nsName, nsData), 64);
+    return 1;
+  }
+
+  function generateNvsPartition(configJson, namespace, key, otaMeta) {
+    const ns = namespace || "pylotos";
+    const k = key || "cfg";
+
+    const part = new Uint8Array(NVS_PARTITION_SIZE);
+    part.fill(0xff);
+    const page0 = part.subarray(0, NVS_PAGE_SIZE);
+    let idx0 = initNvsPage(page0, 0, ns, 1);
+    idx0 = writeStringEntry(page0, 1, idx0, k, configJson);
+    markEntriesWritten(page0, 0, idx0);
+
+    if (otaMeta && typeof otaMeta === "object") {
+      const ch = String(otaMeta.ota_channel || "").trim();
+      const br = ch === "custom" ? String(otaMeta.ota_branch || "").trim() : "";
+      const lkgUrl = String(otaMeta.lkg_url || "").trim();
+      const lkgSha = String(otaMeta.lkg_sha || "").trim().toLowerCase();
+      const validLkg = lkgUrl.startsWith("https://") && /^[0-9a-f]{64}$/.test(lkgSha);
+
+      const pairs = [];
+      if (ch) pairs.push(["ota_channel", ch]);
+      if (br) pairs.push(["ota_branch", br]);
+      if (validLkg) {
+        pairs.push(["lkg_url", lkgUrl]);
+        pairs.push(["lkg_sha", lkgSha]);
+      }
+
+      if (pairs.length > 0) {
+        const page1 = part.subarray(NVS_PAGE_SIZE, NVS_PAGE_SIZE * 2);
+        let idx1 = initNvsPage(page1, 1, "pylot_ota", 2);
+        for (const [ok, ov] of pairs) {
+          idx1 = writeStringEntry(page1, 2, idx1, ok, ov);
+        }
+        markEntriesWritten(page1, 0, idx1);
+      }
+    }
     return part;
   }
 

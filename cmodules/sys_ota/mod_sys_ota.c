@@ -153,6 +153,9 @@ static mp_obj_t sys_ota_status(void) {
     uint8_t boot_fails = 0;
     int32_t last_err = 0;
     char lkg_url[257] = { 0 };
+    char ota_ch_raw[12] = { 0 };
+    char ota_ch[8] = "stable";
+    char ota_br[PYLOT_OTA_BRANCH_MAX + 1u] = { 0 };
 
     nvs_handle_t h = 0;
     if (nvs_open(PYLOT_OTA_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
@@ -160,8 +163,11 @@ static mp_obj_t sys_ota_status(void) {
         (void)nvs_get_u8(h, PYLOT_NVS_KEY_BOOT_FAILS, &boot_fails);
         (void)nvs_get_i32(h, PYLOT_NVS_KEY_LAST_ERR, &last_err);
         pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_LKG_URL, lkg_url, sizeof(lkg_url));
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_OTA_CHANNEL, ota_ch_raw, sizeof(ota_ch_raw));
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_OTA_BRANCH, ota_br, sizeof(ota_br));
         nvs_close(h);
     }
+    (void)pylot_ota_normalize_channel(ota_ch_raw, ota_ch);
 
     const char *run_lbl = (running != NULL) ? running->label : "none";
     const char *boot_lbl = (boot != NULL) ? boot->label : "none";
@@ -172,7 +178,7 @@ static mp_obj_t sys_ota_status(void) {
     uint32_t ota1_sz = (ota1 != NULL) ? ota1->size : 0;
     bool rec_present = partition_has_valid_app(ota1);
 
-    mp_obj_t d = mp_obj_new_dict(15);
+    mp_obj_t d = mp_obj_new_dict(17);
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_running_slot),
                       mp_obj_new_str(run_lbl, strlen(run_lbl)));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_boot_slot),
@@ -190,6 +196,10 @@ static mp_obj_t sys_ota_status(void) {
     mp_obj_dict_store(d, mp_obj_new_str("last_err", 8), mp_obj_new_int(last_err));
     mp_obj_dict_store(d, mp_obj_new_str("boot_fails", 10), mp_obj_new_int_from_uint(boot_fails));
     mp_obj_dict_store(d, mp_obj_new_str("lkg_url", 7), mp_obj_new_str(lkg_url, strlen(lkg_url)));
+    mp_obj_dict_store(d, mp_obj_new_str("ota_channel", 11),
+                      mp_obj_new_str(ota_ch, strlen(ota_ch)));
+    mp_obj_dict_store(d, mp_obj_new_str("ota_branch", 10),
+                      mp_obj_new_str(ota_br, strlen(ota_br)));
     mp_obj_dict_store(d, mp_obj_new_str("ota_0_size", 10), mp_obj_new_int_from_uint(ota0_sz));
     mp_obj_dict_store(d, mp_obj_new_str("ota_1_size", 10), mp_obj_new_int_from_uint(ota1_sz));
     mp_obj_dict_store(d, mp_obj_new_str("recovery_present", 16), mp_obj_new_bool(rec_present));
@@ -215,11 +225,15 @@ static mp_obj_t sys_ota_confirm_boot(void) {
         uint8_t st = PYLOT_OTA_IDLE;
         (void)nvs_get_u8(h, PYLOT_NVS_KEY_STATE, &st);
         if (st == PYLOT_OTA_VERIFYING) {
+            char ch_raw[12] = { 0 };
+            char ch_norm[8] = "stable";
             char t_url[257] = { 0 };
             char t_sha[PYLOT_SHA256_HEX_LEN + 1] = { 0 };
+            pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_OTA_CHANNEL, ch_raw, sizeof(ch_raw));
+            (void)pylot_ota_normalize_channel(ch_raw, ch_norm);
             pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_TARGET_URL, t_url, sizeof(t_url));
             pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_TARGET_SHA, t_sha, sizeof(t_sha));
-            if (t_url[0] != '\0' && t_sha[0] != '\0') {
+            if (pylot_ota_can_promote_lkg(ch_norm, t_url, t_sha)) {
                 (void)nvs_set_str(h, PYLOT_NVS_KEY_LKG_URL, t_url);
                 (void)nvs_set_str(h, PYLOT_NVS_KEY_LKG_SHA, t_sha);
             }
@@ -228,6 +242,9 @@ static mp_obj_t sys_ota_confirm_boot(void) {
         (void)nvs_set_u8(h, PYLOT_NVS_KEY_RETRY, 0);
         (void)nvs_set_u8(h, PYLOT_NVS_KEY_BOOT_FAILS, 0);
         (void)nvs_set_i32(h, PYLOT_NVS_KEY_LAST_ERR, ESP_OK);
+        (void)nvs_erase_key(h, PYLOT_NVS_KEY_TARGET_URL);
+        (void)nvs_erase_key(h, PYLOT_NVS_KEY_TARGET_SHA);
+        (void)nvs_erase_key(h, PYLOT_NVS_KEY_TARGET_SIG);
         (void)nvs_erase_key(h, PYLOT_NVS_KEY_PUSH_TOK);
         (void)nvs_commit(h);
         nvs_close(h);
@@ -320,15 +337,19 @@ static mp_obj_t stage_ota_common(pylot_ota_state_t state, const char *url, const
         mp_raise_ValueError(MP_ERROR_TEXT("Wi-Fi credentials must be configured before OTA"));
     }
 
-    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_URL, url ? url : "");
-    (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SHA, norm_sha);
-    (void)nvs_set_u32(h, PYLOT_NVS_KEY_TARGET_SZ, (uint32_t)image_size);
     if (state == PYLOT_OTA_PULL_PENDING) {
+        (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_URL, url ? url : "");
+        (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SHA, norm_sha);
         (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SIG, sig ? sig : "");
     } else {
+        /* LAN Push uses `target_sha` only during `ota_1` verification; erase URL/sig so Push cannot poison LKG. */
+        (void)nvs_erase_key(h, PYLOT_NVS_KEY_TARGET_URL);
+        (void)nvs_erase_key(h, PYLOT_NVS_KEY_TARGET_SIG);
+        (void)nvs_set_str(h, PYLOT_NVS_KEY_TARGET_SHA, norm_sha);
         (void)nvs_set_str(h, PYLOT_NVS_KEY_PUSH_TOK, tok ? tok : "");
         (void)nvs_set_u16(h, PYLOT_NVS_KEY_PUSH_PORT, (uint16_t)port);
     }
+    (void)nvs_set_u32(h, PYLOT_NVS_KEY_TARGET_SZ, (uint32_t)image_size);
     (void)nvs_set_u8(h, PYLOT_NVS_KEY_STATE, (uint8_t)state);
     (void)nvs_set_u8(h, PYLOT_NVS_KEY_RETRY, 0);
     (void)nvs_set_i32(h, PYLOT_NVS_KEY_LAST_ERR, ESP_OK);
@@ -927,7 +948,7 @@ static mp_obj_t sys_ota_set_channel(mp_obj_t ch_obj) {
     const char *raw = mp_obj_str_get_str(ch_obj);
     char norm[8] = { 0 };
     if (!pylot_ota_normalize_channel(raw, norm)) {
-        mp_raise_ValueError(MP_ERROR_TEXT("channel must be stable, beta, or devel"));
+        mp_raise_ValueError(MP_ERROR_TEXT("channel must be stable, beta, devel, or custom"));
     }
     nvs_handle_t h = 0;
     esp_err_t err = nvs_open(PYLOT_OTA_NVS_NS, NVS_READWRITE, &h);
@@ -935,6 +956,9 @@ static mp_obj_t sys_ota_set_channel(mp_obj_t ch_obj) {
         mp_raise_OSError(err);
     }
     err = nvs_set_str(h, PYLOT_NVS_KEY_OTA_CHANNEL, norm);
+    if (err == ESP_OK && strcmp(norm, "custom") != 0) {
+        (void)nvs_erase_key(h, PYLOT_NVS_KEY_OTA_BRANCH);
+    }
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
@@ -945,6 +969,43 @@ static mp_obj_t sys_ota_set_channel(mp_obj_t ch_obj) {
     return mp_obj_new_str(norm, strlen(norm));
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(sys_ota_set_channel_obj, sys_ota_set_channel);
+
+static mp_obj_t sys_ota_get_branch(void) {
+    char branch[PYLOT_OTA_BRANCH_MAX + 1u] = { 0 };
+    nvs_handle_t h = 0;
+    if (nvs_open(PYLOT_OTA_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        pylot_ota_nvs_get_str_safe(h, PYLOT_NVS_KEY_OTA_BRANCH, branch, sizeof(branch));
+        nvs_close(h);
+    }
+    return mp_obj_new_str(branch, strlen(branch));
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(sys_ota_get_branch_obj, sys_ota_get_branch);
+
+static mp_obj_t sys_ota_set_branch(mp_obj_t branch_obj) {
+    const char *raw = mp_obj_str_get_str(branch_obj);
+    char norm[PYLOT_OTA_BRANCH_MAX + 1u] = { 0 };
+    if (!pylot_ota_sanitize_branch(raw, norm)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Invalid OTA branch name"));
+    }
+    nvs_handle_t h = 0;
+    esp_err_t err = nvs_open(PYLOT_OTA_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        mp_raise_OSError(err);
+    }
+    err = nvs_set_str(h, PYLOT_NVS_KEY_OTA_CHANNEL, "custom");
+    if (err == ESP_OK) {
+        err = nvs_set_str(h, PYLOT_NVS_KEY_OTA_BRANCH, norm);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err != ESP_OK) {
+        mp_raise_OSError(err);
+    }
+    return mp_obj_new_str(norm, strlen(norm));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(sys_ota_set_branch_obj, sys_ota_set_branch);
 
 static mp_obj_t sys_ota_compare_versions(mp_obj_t a_obj, mp_obj_t b_obj) {
     const char *a = mp_obj_str_get_str(a_obj);
@@ -971,6 +1032,8 @@ static const mp_rom_map_elem_t sys_ota_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_verify_ecdsa),          MP_ROM_PTR(&sys_ota_verify_ecdsa_obj) },
     { MP_ROM_QSTR(MP_QSTR_get_channel),           MP_ROM_PTR(&sys_ota_get_channel_obj) },
     { MP_ROM_QSTR(MP_QSTR_set_channel),           MP_ROM_PTR(&sys_ota_set_channel_obj) },
+    { MP_ROM_QSTR(MP_QSTR_get_branch),            MP_ROM_PTR(&sys_ota_get_branch_obj) },
+    { MP_ROM_QSTR(MP_QSTR_set_branch),            MP_ROM_PTR(&sys_ota_set_branch_obj) },
     { MP_ROM_QSTR(MP_QSTR_compare_versions),      MP_ROM_PTR(&sys_ota_compare_versions_obj) },
 };
 static MP_DEFINE_CONST_DICT(sys_ota_module_globals, sys_ota_module_globals_table);

@@ -1081,6 +1081,13 @@ def write_web_flasher(
           <button type="button" class="filter-chip" data-channel="beta">Beta</button>
           <button type="button" class="filter-chip" data-channel="devel">Devel</button>
         </div>
+        <details id="custom-branch-details" style="margin:4px 0 8px 0;">
+          <summary style="cursor:pointer;font-size:12px;color:var(--muted);">Developer: Custom branch OTA</summary>
+          <div style="display:flex;gap:6px;margin-top:6px;">
+            <input id="custom-branch-input" type="text" placeholder="feat/asym-ota" style="flex:1;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;">
+            <button type="button" class="filter-chip" id="custom-branch-load">Load Branch</button>
+          </div>
+        </details>
         <div id="channel-warning" class="boot-hint" style="display:none;border-color:#f59e0b;color:#fde68a;margin-bottom:8px;"></div>
 
         <div class="spec-grid">
@@ -1836,6 +1843,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
       acme_domain: acmeDom,
       acme_dns_token: acmeTok,
       ota_channel: activeChannel || 'stable',
+      ota_branch: activeChannel === 'custom' ? (activeCustomBranch || '') : '',
     }};
     return raw;
   }}
@@ -1900,7 +1908,31 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
 
       const resolvedFields = readProvisioningFields();
       const cfgJson = window.PylotNVS.buildConfigJson(resolvedFields);
-      const nvsBytes = window.PylotNVS.generateNvsPartition(cfgJson);
+      let lkgUrl = '';
+      let lkgSha = '';
+      if (activeChannel !== 'stable' && entry && entry.board_id) {{
+        try {{
+          let stMan = channelCache.get('stable');
+          if (!stMan) {{
+            const stResp = await fetch('../channels/stable.json', {{ cache: 'no-store' }});
+            if (stResp.ok) {{
+              stMan = await stResp.json();
+              channelCache.set('stable', stMan);
+            }}
+          }}
+          const stBoard = stMan && stMan.boards ? stMan.boards[entry.board_id] : null;
+          if (stBoard && stBoard.ota_url && stBoard.sha256) {{
+            lkgUrl = stBoard.ota_url;
+            lkgSha = stBoard.sha256;
+          }}
+        }} catch (_e) {{}}
+      }}
+      const nvsBytes = window.PylotNVS.generateNvsPartition(cfgJson, 'pylotos', 'cfg', {{
+        ota_channel: activeChannel || 'stable',
+        ota_branch: activeChannel === 'custom' ? (activeCustomBranch || '') : '',
+        lkg_url: lkgUrl,
+        lkg_sha: lkgSha,
+      }});
       const patched = window.PylotNVS.patchFullFirmwareImage(
         baseBytes,
         nvsBytes,
@@ -2088,28 +2120,48 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
   }});
 
   let activeChannel = 'stable';
+  let activeCustomBranch = '';
   const channelCache = new Map();
 
-  async function selectReleaseChannel(ch) {{
-    const norm = (ch === 'beta' || ch === 'devel') ? ch : 'stable';
+  function _cleanBranchName(raw) {{
+    const s = String(raw || '').trim();
+    if (!s || s.length > 64 || s.startsWith('/') || s.endsWith('/') || s.includes('//') || s.includes('..')) return '';
+    return /^[A-Za-z0-9._-]+(\\/[A-Za-z0-9._-]+)*$/.test(s) ? s : '';
+  }}
+
+  async function selectReleaseChannel(ch, customBranch) {{
+    let norm = (ch === 'beta' || ch === 'devel' || ch === 'custom') ? ch : 'stable';
+    let branchName = '';
+    if (norm === 'custom') {{
+      branchName = _cleanBranchName(customBranch !== undefined ? customBranch : activeCustomBranch);
+      if (!branchName) norm = 'stable';
+    }}
     activeChannel = norm;
+    activeCustomBranch = norm === 'custom' ? branchName : '';
     document.querySelectorAll('#channel-selector [data-channel]').forEach((btn) => {{
       btn.classList.toggle('active', btn.dataset.channel === norm);
     }});
     const warnEl = document.getElementById('channel-warning');
-    let man = channelCache.get(norm);
+    const cacheKey = norm === 'custom' ? ('custom:' + branchName) : norm;
+    const manUrl = norm === 'custom' ? ('../channels/branches/' + branchName + '.json') : ('../channels/' + norm + '.json');
+    let man = channelCache.get(cacheKey);
     if (!man) {{
       try {{
-        const resp = await fetch('../channels/' + norm + '.json', {{ cache: 'no-store' }});
+        const resp = await fetch(manUrl, {{ cache: 'no-store' }});
         if (resp.ok) {{
           man = await resp.json();
-          channelCache.set(norm, man);
+          channelCache.set(cacheKey, man);
         }}
       }} catch (_e) {{}}
     }}
     if (warnEl) {{
       if (norm === 'stable') {{
         warnEl.style.display = 'none';
+      }} else if (norm === 'custom') {{
+        const pub = man && man.published_at ? man.published_at : 'not published yet';
+        const sha = man && man.commit ? (' · ' + man.commit) : '';
+        warnEl.innerHTML = '<strong>CUSTOM BRANCH (' + branchName + '):</strong> Developer preview (' + pub + sha + '). NVS <code>ota_channel=custom</code>, <code>ota_branch=' + branchName + '</code> + LKG anchor will be pre-configured.';
+        warnEl.style.display = 'block';
       }} else {{
         const pub = man && man.published_at ? man.published_at : 'unreleased';
         const sha = man && man.commit ? (' · ' + man.commit) : '';
@@ -2117,27 +2169,62 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         warnEl.style.display = 'block';
       }}
     }}
-    if (man && man.boards && activeEntry && man.boards[activeEntry.board_id]) {{
-      const b = man.boards[activeEntry.board_id];
-      const merged = Object.assign({{}}, activeEntry, {{
-        version: man.version || activeEntry.version,
-        download: b.full_url || activeEntry.download,
-        ota_download: b.ota_url || activeEntry.ota_download,
-        size_bytes: b.full_size || b.size || activeEntry.size_bytes,
-        ota_sha256: b.sha256 || activeEntry.ota_sha256,
+    const baseEntry = (activeEntry && catalog.find((x) => x.board_id === activeEntry.board_id)) || activeEntry;
+    if (man && man.boards && baseEntry && man.boards[baseEntry.board_id]) {{
+      const b = man.boards[baseEntry.board_id];
+      const sameOriginFull = b.pages_full_url || (b.full_url && !/^https?:/i.test(b.full_url) ? b.full_url : '');
+      const merged = Object.assign({{}}, baseEntry, {{
+        version: man.version || baseEntry.version,
+        download: sameOriginFull || baseEntry.download,
+        ota_download: b.ota_url || baseEntry.ota_download,
+        size_bytes: b.full_size || b.size || baseEntry.size_bytes,
+        ota_sha256: b.sha256 || baseEntry.ota_sha256,
       }});
       const verEl = document.getElementById('sel-version');
       if (verEl) verEl.textContent = merged.version;
+      const sizeEl = document.getElementById('sel-size');
+      if (sizeEl) sizeEl.textContent = merged.size_bytes ? (merged.size_bytes / 1048576).toFixed(2) + ' MiB' : 'Not staged';
       activeEntry = merged;
+    }} else if (baseEntry) {{
+      activeEntry = baseEntry;
+      const verEl = document.getElementById('sel-version');
+      if (verEl) verEl.textContent = baseEntry.version;
+      const sizeEl = document.getElementById('sel-size');
+      if (sizeEl) sizeEl.textContent = baseEntry.size_bytes ? (baseEntry.size_bytes / 1048576).toFixed(2) + ' MiB' : 'Not staged';
+      if (norm === 'custom' && man && man.boards && !man.boards[baseEntry.board_id] && warnEl) {{
+        warnEl.innerHTML += ' <span style="opacity:0.9;">(Board not included in this preview build; flashing bundled fallback with NVS <code>ota_branch=' + branchName + '</code>.)</span>';
+      }}
     }}
-    if (activeEntry && hasProvisioningInput()) {{
-      applyProvisioningToBoard(activeEntry);
+    if (activeEntry && (customSettingsActive || norm !== 'stable')) {{
+      await applyProvisioningToBoard(activeEntry);
+    }} else if (activeEntry) {{
+      selectBoard(activeEntry.board_id, false);
     }}
   }}
 
   document.querySelectorAll('#channel-selector [data-channel]').forEach((btn) => {{
     btn.addEventListener('click', () => selectReleaseChannel(btn.dataset.channel));
   }});
+  const customBrBtn = document.getElementById('custom-branch-load');
+  const customBrInp = document.getElementById('custom-branch-input');
+  if (customBrBtn && customBrInp) {{
+    customBrBtn.addEventListener('click', () => {{
+      const cleaned = _cleanBranchName(customBrInp.value);
+      if (!cleaned) {{
+        customBrInp.focus();
+        return;
+      }}
+      selectReleaseChannel('custom', cleaned);
+    }});
+  }}
+  const initBranchParam = new URLSearchParams(window.location.search).get('branch');
+  if (initBranchParam && _cleanBranchName(initBranchParam)) {{
+    const cleanedInit = _cleanBranchName(initBranchParam);
+    if (customBrInp) customBrInp.value = cleanedInit;
+    const det = document.getElementById('custom-branch-details');
+    if (det) det.open = true;
+    selectReleaseChannel('custom', cleanedInit);
+  }}
 
   function selectBoard(boardId, pushUrl) {{
     const entry = byId[boardId] || catalog[0];

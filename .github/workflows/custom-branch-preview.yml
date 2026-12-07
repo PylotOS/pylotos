@@ -1,0 +1,352 @@
+name: Custom Branch OTA Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      boards:
+        description: "Comma-separated board IDs (e.g. m5stack_cardputer_adv,m5stack_nanoc6)"
+        required: true
+        default: "m5stack_cardputer_adv,m5stack_nanoc6"
+        type: string
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Resolve Preview Branch & Partial Matrix
+    if: >-
+      (github.event_name == 'workflow_dispatch') ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'ota-preview'))
+    runs-on: ubuntu-latest
+    outputs:
+      branch: ${{ steps.meta.outputs.branch }}
+      slug: ${{ steps.meta.outputs.slug }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      head_sha: ${{ steps.meta.outputs.head_sha }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      filename_tag: ${{ steps.meta.outputs.filename_tag }}
+      boards: ${{ steps.meta.outputs.boards }}
+      chips: ${{ steps.meta.outputs.chips }}
+    steps:
+      - name: Checkout target branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - id: meta
+        env:
+          RAW_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          REQ_BOARDS: ${{ inputs.boards || 'm5stack_cardputer_adv,m5stack_nanoc6' }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 - "$GITHUB_OUTPUT" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          sys.path.insert(0, "tools")
+          from calver import branch_to_slug, branch_to_tag, format_custom_version, sanitize_branch
+
+          branch = sanitize_branch(os.environ["RAW_BRANCH"])
+          slug = branch_to_slug(branch)
+          tag = branch_to_tag(branch)
+          head_sha = os.environ["HEAD_SHA"]
+          short_sha = head_sha[:7]
+          base_ver = Path("VERSION").read_text(encoding="utf-8").strip()
+          ver = format_custom_version(base_ver, short_sha)
+
+          raw_boards = [b.strip() for b in os.environ["REQ_BOARDS"].split(",") if b.strip()]
+          boards = []
+          chips = []
+          for b in raw_boards:
+              bjson = Path("boards") / b / "board.json"
+              if not bjson.is_file():
+                  raise SystemExit(f"Unknown board ID in preview request: {b!r}")
+              meta = json.loads(bjson.read_text(encoding="utf-8"))
+              chip = str(meta["chip"]).lower()
+              if b not in boards:
+                  boards.append(b)
+              if chip not in chips:
+                  chips.append(chip)
+
+          if not boards:
+              raise SystemExit("At least one board ID is required")
+
+          with open(sys.argv[1], "a", encoding="utf-8") as fh:
+              fh.write(f"branch={branch}\n")
+              fh.write(f"slug={slug}\n")
+              fh.write(f"tag={tag}\n")
+              fh.write(f"version={ver}\n")
+              fh.write(f"head_sha={head_sha}\n")
+              fh.write(f"short_sha={short_sha}\n")
+              fh.write(f"filename_tag={slug}-{short_sha}\n")
+              fh.write(f"boards={json.dumps(boards)}\n")
+              fh.write(f"chips={json.dumps(chips)}\n")
+          PY
+
+  build-recovery:
+    name: Build Preview Recovery (${{ matrix.chip }})
+    runs-on: ubuntu-latest
+    needs: prepare
+    container:
+      image: espressif/idf:v5.5.6
+    strategy:
+      fail-fast: false
+      matrix:
+        chip: ${{ fromJson(needs.prepare.outputs.chips) }}
+    steps:
+      - name: Configure git safe directories
+        run: git config --global --add safe.directory "*"
+
+      - name: Checkout branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha }}
+          fetch-depth: 1
+
+      - name: Restore cached Recovery binary
+        id: cache-rec
+        uses: actions/cache@v4
+        with:
+          path: |
+            dist/recovery/recovery-${{ matrix.chip }}*.bin
+            dist/recovery/recovery-${{ matrix.chip }}.json
+          key: preview-rec-${{ needs.prepare.outputs.slug }}-${{ matrix.chip }}-${{ needs.prepare.outputs.short_sha }}-${{ hashFiles('recovery/**', 'cmodules/sys_ota/include/pylot_ota_nvs.h', 'partitions/partitions_4MiB_asym_ota.csv') }}
+
+      - name: Build Recovery (${{ matrix.chip }})
+        run: |
+          . /opt/esp/idf/export.sh
+          python3 tools/build.py \
+            --build-recovery "${{ matrix.chip }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --filename-tag "${{ needs.prepare.outputs.filename_tag }}"
+
+      - name: Upload Recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-recovery-${{ matrix.chip }}
+          path: |
+            dist/recovery/recovery-${{ matrix.chip }}*.bin
+            dist/recovery/recovery-${{ matrix.chip }}.json
+          retention-days: 3
+
+  build-firmware:
+    name: Build Preview (${{ matrix.board }})
+    runs-on: ubuntu-latest
+    needs: [prepare, build-recovery]
+    container:
+      image: espressif/idf:v5.5.6
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJson(needs.prepare.outputs.boards) }}
+    steps:
+      - name: Configure git safe directories
+        run: git config --global --add safe.directory "*"
+
+      - name: Checkout branch with MicroPython submodule
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha }}
+          submodules: true
+          fetch-depth: 1
+
+      - name: Initialize required MicroPython ESP32 submodules
+        run: |
+          cd micropython
+          git submodule update --init --depth 1 lib/berkeley-db-1.xx lib/micropython-lib
+
+      - name: Download Recovery binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: preview-recovery-*
+          path: dist/recovery
+          merge-multiple: true
+
+      - name: Restore ccache (${{ matrix.board }})
+        uses: actions/cache@v4
+        with:
+          path: /root/.cache/ccache
+          key: preview-ccache-${{ needs.prepare.outputs.slug }}-${{ matrix.board }}-${{ needs.prepare.outputs.short_sha }}
+          restore-keys: |
+            preview-ccache-${{ needs.prepare.outputs.slug }}-${{ matrix.board }}-
+            preview-ccache-devel-${{ matrix.board }}-
+
+      - name: Build PylotOS custom preview firmware for ${{ matrix.board }}
+        run: |
+          . /opt/esp/idf/export.sh
+          export IDF_CCACHE_ENABLE=1 CCACHE_DIR=/root/.cache/ccache
+          python3 tools/build.py \
+            --board "${{ matrix.board }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --filename-tag "${{ needs.prepare.outputs.filename_tag }}"
+
+      - name: Upload board preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-board-${{ matrix.board }}
+          path: |
+            dist/${{ matrix.board }}/*.bin
+            dist/${{ matrix.board }}/artifact.json
+          retention-days: 3
+
+  publish:
+    name: Publish Custom Branch Pre-release
+    runs-on: ubuntu-latest
+    needs: [prepare, build-recovery, build-firmware]
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha }}
+
+      - name: Download board preview artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: preview-board-*
+          path: dist
+          merge-multiple: false
+
+      - name: Download Recovery preview artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: preview-recovery-*
+          path: dist/recovery
+          merge-multiple: true
+
+      - name: Generate preview manifest and branch channel JSON
+        run: |
+          BRANCH="${{ needs.prepare.outputs.branch }}"
+          VER="${{ needs.prepare.outputs.version }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
+          SHORT_SHA="${{ needs.prepare.outputs.short_sha }}"
+          mkdir -p "dist/channels/branches/${BRANCH%/*}" release_assets
+          python3 tools/gen_manifest.py \
+            --dist-dir dist \
+            --version "$VER" \
+            --channel custom
+          python3 tools/gen_channel_manifest.py \
+            --dist-dir dist \
+            --channel custom \
+            --branch "$BRANCH" \
+            --version "$VER" \
+            --commit "$SHORT_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$TAG" \
+            --out "dist/channels/branches/${BRANCH}.json"
+          find dist -maxdepth 3 -type f -name '*.bin' -exec cp {} release_assets/ \;
+          cp dist/manifest.json dist/SHA256SUMS.txt "dist/channels/branches/${BRANCH}.json" release_assets/
+          ls -lh release_assets/
+
+      - name: Create or update rolling preview Pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          BRANCH="${{ needs.prepare.outputs.branch }}"
+          VER="${{ needs.prepare.outputs.version }}"
+          SHORT_SHA="${{ needs.prepare.outputs.short_sha }}"
+          SLUG="${{ needs.prepare.outputs.slug }}"
+          cat > preview_notes.md <<EOF
+          Custom branch preview for **\`${BRANCH}\`** (\`${VER}\`, commit \`${SHORT_SHA}\`).
+          - **Device OTA CLI:** \`ota branch ${BRANCH}\` then \`ota update\`
+          - **Web Flasher:** https://pylotos.org/flash/?branch=${BRANCH}
+          EOF
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_assets/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file preview_notes.md --title "Preview: ${BRANCH} (${VER})"
+            python3 - "$GITHUB_REPOSITORY" "$TAG" "$SLUG" "$SHORT_SHA" <<'PY'
+          import json, re, subprocess, sys
+          repo, tag, slug, cur_sha = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          raw = subprocess.check_output(["gh", "api", f"repos/{repo}/releases/tags/{tag}"], text=True)
+          assets = json.loads(raw).get("assets", [])
+          pat = re.compile(rf"-{re.escape(slug)}-([0-9a-f]{{7,12}})(?:-(?:ota|full))?\.bin$")
+          prev_shas = sorted(
+              {(m.group(1), a.get("updated_at", "")) for a in assets if (m := pat.search(a["name"])) and m.group(1) != cur_sha},
+              key=lambda x: x[1],
+              reverse=True,
+          )
+          keep_shas = {cur_sha}
+          if prev_shas:
+              keep_shas.add(prev_shas[0][0])
+          for a in assets:
+              m = pat.search(a["name"])
+              if m and m.group(1) not in keep_shas:
+                  subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"], check=False)
+          PY
+          else
+            gh release create "$TAG" release_assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "${{ needs.prepare.outputs.head_sha }}" \
+              --title "Preview: ${BRANCH} (${VER})" \
+              --notes-file preview_notes.md \
+              --prerelease
+          fi
+
+      - name: Upload branch manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-channel-manifest
+          path: dist/channels/branches/${{ needs.prepare.outputs.branch }}.json
+          retention-days: 3
+
+  publish-channel-data:
+    name: Publish Branch JSON to channels-data
+    runs-on: ubuntu-latest
+    needs: [prepare, publish]
+    permissions:
+      contents: write
+      actions: write
+    concurrency:
+      group: channels-data-publish
+      cancel-in-progress: false
+    steps:
+      - name: Download branch manifest artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-channel-manifest
+          path: manifest_in
+
+      - name: Update channels-data branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH="${{ needs.prepare.outputs.branch }}"
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" chdata
+          cd chdata
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin channels-data >/dev/null 2>&1; then
+            git fetch origin channels-data
+            git checkout -B channels-data origin/channels-data
+          else
+            git checkout --orphan channels-data
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          TARGET="channels/branches/${BRANCH}.json"
+          mkdir -p "$(dirname "$TARGET")"
+          SRC=$(find ../manifest_in -type f -name '*.json' | head -n1)
+          cp "$SRC" "$TARGET"
+          git add "$TARGET"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(channels): publish preview for ${BRANCH} (${{ needs.prepare.outputs.short_sha }})"
+            PUSHED=0
+            for attempt in 1 2 3; do
+              git pull --rebase origin channels-data >/dev/null 2>&1 || true
+              if git push origin channels-data; then
+                PUSHED=1
+                break
+              fi
+              sleep 2
+            done
+            if [ "$PUSHED" -ne 1 ]; then
+              echo "::error::Failed to push ${TARGET} to channels-data after 3 attempts"
+              exit 1
+            fi
+            gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref stable || true
+          fi

@@ -90,7 +90,7 @@ _HELP_SPEC = (
     "wired [status|net|can|rs485|reset]|Inspect Ethernet/USB-NCM routing, CAN & RS-485\n"
     "icd [hw|state [since]|cmd <json>]|Remote ICD hardware inspector & cooperative debugger\n"
     "ssh [status|on|off|port <n>|user <u>|pubkey <key|clear>]|Manage Core 0 SSHv2 (:22)\n"
-    "ota [status|channel [stable|beta|devel]|check|update|rollback]|Inspect or trigger OS Dual-OTA firmware updates\n"
+    "ota [status|channel [stable|beta|devel]|branch [<name>]|check|update|rollback]|Inspect or trigger OS Dual-OTA firmware updates\n"
     "beep [freq_hz]|Play a short diagnostic tone\n"
     "reboot|Soft-reboot the microcontroller\n"
     "repl|Exit `pylot>` shell to standard MicroPython `>>>` REPL"
@@ -543,6 +543,7 @@ def _exec_cmd(cmd, sub, parts, shell):
             info = ota_mgr.info()
             info["lan_port"] = 8266 if info.get("lan_ota") else None
             info["ota_channel"] = ota_mgr.get_channel()
+            info["ota_branch"] = ota_mgr.get_branch()
             return info
         if sub == "channel":
             if len(parts) >= 3:
@@ -552,7 +553,26 @@ def _exec_cmd(cmd, sub, parts, shell):
                 except ValueError as exc:
                     return str(exc)
             ver = hal.board_info().get("kernel_version", "0.0.0")
-            return "{} [{}]".format(ver, ota_mgr.get_channel())
+            ch = ota_mgr.get_channel()
+            br = ota_mgr.get_branch()
+            lkg_url = str(sys_ota.status().get("lkg_url", "") or "")
+            lkg_lbl = "none"
+            if lkg_url:
+                segs = lkg_url.split("/")
+                lkg_lbl = segs[-2] if len(segs) >= 2 else "set"
+            if ch == "custom" and br:
+                return "{} [custom: {}] | LKG: {}".format(ver, br, lkg_lbl)
+            return "{} [{}] | LKG: {}".format(ver, ch, lkg_lbl)
+        if sub == "branch":
+            if len(parts) >= 3:
+                try:
+                    br = ota_mgr.set_branch(parts[2], verify_remote=True)
+                    return "OTA custom branch set to {} (run 'ota update').".format(br)
+                except Exception as exc:
+                    return "OTA branch error: {}".format(exc)
+            br = ota_mgr.get_branch()
+            ch = ota_mgr.get_channel()
+            return "custom: {}".format(br) if (ch == "custom" and br) else "none (channel: {})".format(ch)
         if sub == "check":
             try:
                 return ota_mgr.check_github_update()

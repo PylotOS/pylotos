@@ -155,6 +155,7 @@ def build_recovery(
     version: str,
     clean: bool = False,
     security_profile: str | None = None,
+    filename_tag: str | None = None,
 ) -> Path:
     """Compile a SoC-specific ultra-minimal pure-C Recovery binary (`<= 736 KiB`).
 
@@ -209,9 +210,11 @@ def build_recovery(
 
     out_dir = DIST_DIR / "recovery"
     out_dir.mkdir(parents=True, exist_ok=True)
-    bin_name = f"recovery-{chip}.bin"
+    bin_name = f"recovery-{chip}-{filename_tag}.bin" if filename_tag else f"recovery-{chip}.bin"
     dst_bin = out_dir / bin_name
     shutil.copy2(src_bin, dst_bin)
+    if filename_tag:
+        shutil.copy2(src_bin, out_dir / f"recovery-{chip}.bin")
 
     meta = {
         "chip": chip,
@@ -252,6 +255,7 @@ def build_board(
     enable_wireguard: bool = False,
     profile: str = "default",
     modules: str | list[str] | None = None,
+    filename_tag: str | None = None,
 ) -> Path:
     """Compile and package `asym-v1` OTA + merged FULL firmware binaries for a single board."""
     meta = load_board_meta(board)
@@ -316,9 +320,19 @@ def build_board(
 
     # Locate or build the SoC-specific Recovery binary for `ota_1`
     rec_path = recovery_bin or (DIST_DIR / "recovery" / f"recovery-{chip}.bin")
+    rec_json_path = DIST_DIR / "recovery" / f"recovery-{chip}.json"
+    if not rec_path.is_file() and rec_json_path.is_file():
+        rec_meta = json.loads(rec_json_path.read_text(encoding="utf-8"))
+        cand = DIST_DIR / "recovery" / str(rec_meta.get("bin", ""))
+        if cand.is_file():
+            rec_path = cand
     if not rec_path.is_file():
         rec_path = build_recovery(
-            chip=chip, version=version, clean=False, security_profile=security_profile
+            chip=chip,
+            version=version,
+            clean=False,
+            security_profile=security_profile,
+            filename_tag=filename_tag,
         )
     rec_size = rec_path.stat().st_size
     if rec_size > min(RECOVERY_MAX_BYTES, ota1_size):
@@ -397,13 +411,14 @@ def build_board(
             f"Embedded firmware metadata board_id mismatch: {embedded_meta.get('board_id')!r} != {board!r}"
         )
 
+    name_ver = filename_tag or version
     if is_canonical_default:
-        ota_name = f"pylotos-{board}-{version}-ota.bin"
-        full_name = f"pylotos-{board}-{version}-full.bin"
+        ota_name = f"pylotos-{board}-{name_ver}-ota.bin"
+        full_name = f"pylotos-{board}-{name_ver}-full.bin"
         artifact_path = out_dir / "artifact.json"
     else:
-        ota_name = f"pylotos-{board}-{resolved.variant_slug}-{version}-ota.bin"
-        full_name = f"pylotos-{board}-{resolved.variant_slug}-{version}-full.bin"
+        ota_name = f"pylotos-{board}-{resolved.variant_slug}-{name_ver}-ota.bin"
+        full_name = f"pylotos-{board}-{resolved.variant_slug}-{name_ver}-full.bin"
         artifact_path = out_dir / f"artifact-{resolved.variant_slug}.json"
     ota_dst = out_dir / ota_name
     full_dst = out_dir / full_name
@@ -604,7 +619,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--version",
         default=None,
-        help="Semantic version string (defaults to 0.1.0-dev.<short_sha>)",
+        help="CalVer/SemVer version string (defaults to VERSION file)",
+    )
+    parser.add_argument(
+        "--filename-tag",
+        default=None,
+        help="Optional commit-stamped asset filename slug (e.g. 'devel-a1b2c3d' or 'feat--ota-a1b2c3d')",
     )
     parser.add_argument(
         "-j", "--jobs", type=int, default=os.cpu_count() or 4, help="Parallel build jobs"
@@ -709,6 +729,7 @@ def main(argv: list[str] | None = None) -> int:
                 version=version,
                 clean=args.clean,
                 security_profile=args.security_profile,
+                filename_tag=args.filename_tag,
             )
 
     if args.board:
@@ -733,6 +754,7 @@ def main(argv: list[str] | None = None) -> int:
             enable_wireguard=args.enable_wireguard,
             profile=args.profile,
             modules=cfg_modules,
+            filename_tag=args.filename_tag,
         )
     return 0
 
