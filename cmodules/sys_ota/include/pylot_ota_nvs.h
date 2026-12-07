@@ -54,7 +54,9 @@
 #define PYLOT_NVS_KEY_IP_GW       "ip_gw"
 #define PYLOT_NVS_KEY_IP_DNS1     "ip_dns1"
 #define PYLOT_NVS_KEY_OTA_CHANNEL "ota_channel"
+#define PYLOT_NVS_KEY_OTA_BRANCH  "ota_branch"
 #define PYLOT_NVS_KEY_APP_BRANCH  "app_branch"
+#define PYLOT_OTA_BRANCH_MAX      64u
 
 /* ESP-IDF application image header invariants */
 #define PYLOT_ESP_IMAGE_MAGIC    0xE9u
@@ -832,7 +834,72 @@ static inline bool pylot_ota_normalize_channel(const char *raw, char out[8]) {
         memcpy(out, "devel", 6u);
         return true;
     }
+    if (strcmp(tmp, "custom") == 0) {
+        memcpy(out, "custom", 7u);
+        return true;
+    }
     return false;
+}
+
+static inline bool pylot_ota_sanitize_branch(const char *raw,
+                                             char out[PYLOT_OTA_BRANCH_MAX + 1u]) {
+    if (out == NULL || raw == NULL) {
+        return false;
+    }
+    size_t len = strlen(raw);
+    if (len == 0u || len > PYLOT_OTA_BRANCH_MAX) {
+        return false;
+    }
+    if (raw[0] == '/' || raw[len - 1u] == '/') {
+        return false;
+    }
+    size_t seg_len = 0u;
+    for (size_t i = 0u; i < len; ++i) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c == '/') {
+            if (seg_len == 0u || (seg_len == 1u && raw[i - 1u] == '.')) {
+                return false;
+            }
+            seg_len = 0u;
+            continue;
+        }
+        if (c == '.' && i + 1u < len && raw[i + 1u] == '.') {
+            return false;
+        }
+        bool ok = (isalnum(c) != 0) || c == '.' || c == '_' || c == '-';
+        if (!ok) {
+            return false;
+        }
+        ++seg_len;
+    }
+    if (seg_len == 0u || (seg_len == 1u && raw[len - 1u] == '.')) {
+        return false;
+    }
+    memcpy(out, raw, len);
+    out[len] = '\0';
+    return true;
+}
+
+/**
+ * @brief Immutable LKG Anchor Rule (RFC v2 §5.3):
+ *        Return true ONLY when `channel` is `stable` or `beta`, `target_url`
+ *        is a verified `https://` release binary URL, and `target_sha` is valid
+ *        64-hex SHA-256. `devel`, `custom`, and local LAN Push (`target_url == ""`)
+ *        must NEVER overwrite `lkg_url` / `lkg_sha`.
+ */
+static inline bool pylot_ota_can_promote_lkg(const char *channel, const char *target_url,
+                                             const char *target_sha) {
+    if (channel == NULL || target_url == NULL || target_sha == NULL) {
+        return false;
+    }
+    if (strcmp(channel, "stable") != 0 && strcmp(channel, "beta") != 0) {
+        return false;
+    }
+    if (strncmp(target_url, "https://", 8u) != 0 || target_url[8] == '\0') {
+        return false;
+    }
+    char norm_sha[PYLOT_SHA256_HEX_LEN + 1u];
+    return pylot_ota_normalize_sha256_hex(target_sha, norm_sha);
 }
 
 static inline bool pylot_calver_parse_u32(const char **p, uint32_t *out, bool reject_leading_zero) {

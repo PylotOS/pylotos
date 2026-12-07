@@ -5,8 +5,6 @@ on:
     tags:
       - "[0-9][0-9][0-9][0-9].*"
       - "v*.*.*"
-  schedule:
-    - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       version:
@@ -35,6 +33,8 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       channel: ${{ steps.meta.outputs.channel }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      filename_tag: ${{ steps.meta.outputs.filename_tag }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
       boards: ${{ steps.meta.outputs.boards }}
     steps:
       - name: Checkout repository
@@ -42,15 +42,14 @@ jobs:
 
       - id: meta
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            CHANNEL="devel"
-            TAG="devel"
-            VER="$(python3 -c 'import sys; sys.path.insert(0, "tools"); from calver import read_repo_version; print(read_repo_version())')"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          SHORT_SHA="$(printf '%.7s' "$GITHUB_SHA")"
+          FILENAME_TAG=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.version }}"
             CHANNEL="${{ inputs.channel }}"
             if [ "$CHANNEL" = "devel" ]; then
-              TAG="devel"
+              TAG="devel-latest"
+              FILENAME_TAG="devel-${SHORT_SHA}"
               VER="$(python3 -c 'import sys; sys.path.insert(0, "tools"); from calver import read_repo_version; print(read_repo_version())')"
             else
               VER="${TAG#v}"
@@ -69,6 +68,8 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "filename_tag=$FILENAME_TAG" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "boards=$BOARDS_JSON" >> "$GITHUB_OUTPUT"
 
   build-recovery:
@@ -97,14 +98,18 @@ jobs:
       - name: Build Release Recovery (${{ matrix.chip }})
         run: |
           . /opt/esp/idf/export.sh
-          python3 tools/build.py --build-recovery ${{ matrix.chip }} --version "${{ needs.prepare.outputs.version }}"
+          EXTRA_TAG=""
+          if [ -n "${{ needs.prepare.outputs.filename_tag }}" ]; then
+            EXTRA_TAG="--filename-tag ${{ needs.prepare.outputs.filename_tag }}"
+          fi
+          python3 tools/build.py --build-recovery ${{ matrix.chip }} --version "${{ needs.prepare.outputs.version }}" $EXTRA_TAG
 
       - name: Upload Recovery release artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-recovery-${{ matrix.chip }}
           path: |
-            dist/recovery/recovery-${{ matrix.chip }}.bin
+            dist/recovery/recovery-${{ matrix.chip }}*.bin
             dist/recovery/recovery-${{ matrix.chip }}.json
           retention-days: 7
 
@@ -143,7 +148,11 @@ jobs:
       - name: Build PylotOS release firmware for ${{ matrix.board }}
         run: |
           . /opt/esp/idf/export.sh
-          python3 tools/build.py --board ${{ matrix.board }} --version "${{ needs.prepare.outputs.version }}"
+          EXTRA_TAG=""
+          if [ -n "${{ needs.prepare.outputs.filename_tag }}" ]; then
+            EXTRA_TAG="--filename-tag ${{ needs.prepare.outputs.filename_tag }}"
+          fi
+          python3 tools/build.py --board ${{ matrix.board }} --version "${{ needs.prepare.outputs.version }}" $EXTRA_TAG
 
       - name: Upload board release artifacts
         uses: actions/upload-artifact@v4
@@ -217,6 +226,28 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release_assets/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release_notes.md --title "PylotOS ${VER}"
+            if [ "${{ needs.prepare.outputs.channel }}" = "devel" ]; then
+              python3 - "$GITHUB_REPOSITORY" "$TAG" "${{ needs.prepare.outputs.short_sha }}" <<'PY'
+import json, re, subprocess, sys
+repo, tag, cur_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+raw = subprocess.check_output(["gh", "api", f"repos/{repo}/releases/tags/{tag}"], text=True)
+assets = json.loads(raw).get("assets", [])
+sha_pat = re.compile(r"-devel-([0-9a-f]{7,12})-(?:ota|full)\.bin$")
+prev_shas = sorted(
+    {(m.group(1), a.get("updated_at", "")) for a in assets if (m := sha_pat.search(a["name"])) and m.group(1) != cur_sha},
+    key=lambda x: x[1],
+    reverse=True,
+)
+keep_shas = {cur_sha}
+if prev_shas:
+    keep_shas.add(prev_shas[0][0])
+for a in assets:
+    name = a["name"]
+    m = sha_pat.search(name) or re.search(r"recovery-[a-z0-9]+-devel-([0-9a-f]{7,12})\.bin$", name)
+    if m and m.group(1) not in keep_shas:
+        subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"], check=False)
+PY
+            fi
           else
             gh release create "$TAG" release_assets/* \
               --repo "$GITHUB_REPOSITORY" \
@@ -224,4 +255,58 @@ jobs:
               --title "PylotOS ${VER}" \
               --notes-file release_notes.md \
               $PRERELEASE_FLAG
+          fi
+
+      - name: Upload channel manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: channel-manifest-${{ needs.prepare.outputs.channel }}
+          path: dist/channels/${{ needs.prepare.outputs.channel }}.json
+          retention-days: 3
+
+  publish-channel-data:
+    name: Publish Channel JSON to channels-data
+    runs-on: ubuntu-latest
+    needs: [prepare, publish]
+    permissions:
+      contents: write
+    concurrency:
+      group: channels-data-publish
+      cancel-in-progress: false
+    steps:
+      - name: Download channel manifest artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: channel-manifest-${{ needs.prepare.outputs.channel }}
+          path: manifest_in
+
+      - name: Update channels-data branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CH="${{ needs.prepare.outputs.channel }}"
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" chdata
+          cd chdata
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin channels-data >/dev/null 2>&1; then
+            git fetch origin channels-data
+            git checkout -B channels-data origin/channels-data
+          else
+            git checkout --orphan channels-data
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          mkdir -p channels
+          cp "../manifest_in/${CH}.json" "channels/${CH}.json"
+          git add "channels/${CH}.json"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(channels): publish ${CH}.json (${{ needs.prepare.outputs.version }})"
+            for attempt in 1 2 3; do
+              git pull --rebase origin channels-data >/dev/null 2>&1 || true
+              if git push origin channels-data; then
+                break
+              fi
+              sleep 2
+            done
           fi

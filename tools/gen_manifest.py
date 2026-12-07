@@ -203,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate PylotOS multi-board release manifest.")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument("--version", required=True, help="Release version (e.g., 0.1.0)")
-    parser.add_argument("--channel", default="stable", choices=["stable", "beta", "devel", "dev"])
+    parser.add_argument("--channel", default="stable", choices=["stable", "beta", "devel", "dev", "custom"])
     parser.add_argument("--out", type=Path, default=Path("dist/manifest.json"))
     parser.add_argument("--checksums", type=Path, default=Path("dist/SHA256SUMS.txt"))
     args = parser.parse_args(argv)

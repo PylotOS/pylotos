@@ -75,6 +75,7 @@ ALLOWED_KEYS = (
     "post_mode",
     "ota_repo",
     "ota_channel",
+    "ota_branch",
     "app_branch",
     "lan_ota",
     "ota_key",
@@ -124,47 +125,80 @@ def build_config_payload(overrides: dict[str, object]) -> str:
     return json.dumps(doc, separators=(",", ":"), ensure_ascii=False)
 
 
+def _write_str_entry(
+    page: bytearray, ns_index: int, entry_idx: int, key: str, value: str
+) -> int:
+    str_bytes = value.encode("utf-8") + b"\x00"
+    data_size = len(str_bytes)
+    data_entries = (data_size + 31) // 32
+    total_span = 1 + data_entries
+    if entry_idx + total_span > 126:
+        raise ValueError(f"Value for {key!r} too large for single NVS page ({data_size} bytes)")
+    data_crc = esp_crc32(str_bytes)
+    sz_meta = struct.pack("<HHI", data_size, 0xFFFF, data_crc)
+    hdr_off = 64 + entry_idx * 32
+    page[hdr_off : hdr_off + 32] = _pack_item_with_crc(
+        ns_index, ITEM_TYPE_SZ, total_span, CHUNK_ANY, key, sz_meta
+    )
+    val_off = 64 + (entry_idx + 1) * 32
+    page[val_off : val_off + data_size] = str_bytes
+    return entry_idx + total_span
+
+
+def _init_nvs_page(page: bytearray, seq_no: int, namespace: str, ns_index: int) -> int:
+    hdr_body = struct.pack("<IB", seq_no, NVS_VERSION_V2) + (b"\xFF" * 19)
+    hdr_crc = esp_crc32(hdr_body)
+    page[0:32] = struct.pack("<I", NVS_PAGE_ACTIVE) + hdr_body + struct.pack("<I", hdr_crc)
+    ns_data = bytes([ns_index]) + (b"\xFF" * 7)
+    page[64:96] = _pack_item_with_crc(0, ITEM_TYPE_U8, 1, CHUNK_ANY, namespace, ns_data)
+    return 1
+
+
 def generate_nvs_partition(
     config_json: str,
     namespace: str = NVS_NAMESPACE,
     key: str = NVS_KEY,
     partition_size: int = NVS_PARTITION_SIZE,
+    ota_meta: dict[str, str] | None = None,
 ) -> bytes:
-    """Generate a complete ESP-IDF NVS v2 partition binary containing `namespace:key`."""
+    """Generate a complete ESP-IDF NVS v2 partition binary (`pylotos` Page 0 + optional `pylot_ota` Page 1)."""
     if partition_size < NVS_PAGE_SIZE or partition_size % NVS_PAGE_SIZE != 0:
         raise ValueError("partition_size must be a positive multiple of 4096")
 
-    str_bytes = config_json.encode("utf-8") + b"\x00"
-    data_size = len(str_bytes)
-    data_entries = (data_size + 31) // 32
-    total_span = 1 + data_entries
-    if 1 + total_span > 126:
-        raise ValueError(f"Config JSON too large for single NVS page ({data_size} bytes)")
+    page0 = bytearray(b"\xFF" * NVS_PAGE_SIZE)
+    idx0 = _init_nvs_page(page0, 0, namespace, 1)
+    idx0 = _write_str_entry(page0, 1, idx0, key, config_json)
+    _mark_entries_written(page0, 0, idx0)
 
-    page = bytearray(b"\xFF" * NVS_PAGE_SIZE)
+    out = bytearray(page0)
+    if ota_meta and partition_size >= NVS_PAGE_SIZE * 2:
+        ch = str(ota_meta.get("ota_channel", "") or "").strip()
+        br = str(ota_meta.get("ota_branch", "") or "").strip() if ch == "custom" else ""
+        lkg_url = str(ota_meta.get("lkg_url", "") or "").strip()
+        lkg_sha = str(ota_meta.get("lkg_sha", "") or "").strip().lower()
+        valid_lkg = (
+            lkg_url.startswith("https://")
+            and len(lkg_sha) == 64
+            and all(c in "0123456789abcdef" for c in lkg_sha)
+        )
+        pairs: list[tuple[str, str]] = []
+        if ch:
+            pairs.append(("ota_channel", ch))
+        if br:
+            pairs.append(("ota_branch", br))
+        if valid_lkg:
+            pairs.append(("lkg_url", lkg_url))
+            pairs.append(("lkg_sha", lkg_sha))
+        if pairs:
+            page1 = bytearray(b"\xFF" * NVS_PAGE_SIZE)
+            idx1 = _init_nvs_page(page1, 1, "pylot_ota", 2)
+            for ok, ov in pairs:
+                idx1 = _write_str_entry(page1, 2, idx1, ok, ov)
+            _mark_entries_written(page1, 0, idx1)
+            out.extend(page1)
 
-    # 1. Page 0 Header (bytes 0..31)
-    hdr_body = struct.pack("<IB", 0, NVS_VERSION_V2) + (b"\xFF" * 19)
-    hdr_crc = esp_crc32(hdr_body)
-    page[0:32] = struct.pack("<I", NVS_PAGE_ACTIVE) + hdr_body + struct.pack("<I", hdr_crc)
-
-    # 2. Entry 0 (bytes 64..95): Namespace definition (`nsIndex=0`, `U8`, id=`1`)
-    ns_data = bytes([1]) + (b"\xFF" * 7)
-    page[64:96] = _pack_item_with_crc(0, ITEM_TYPE_U8, 1, CHUNK_ANY, namespace, ns_data)
-
-    # 3. Entry 1 (bytes 96..127): String item header (`nsIndex=1`, `SZ=0x21`)
-    data_crc = esp_crc32(str_bytes)
-    sz_meta = struct.pack("<HHI", data_size, 0xFFFF, data_crc)
-    page[96:128] = _pack_item_with_crc(1, ITEM_TYPE_SZ, total_span, CHUNK_ANY, key, sz_meta)
-
-    # 4. Data Span Entries (bytes 128..128 + data_entries*32)
-    page[128 : 128 + data_size] = str_bytes
-
-    # 5. Mark Entry 0 (namespace) + Entry 1..total_span as WRITTEN (0b10)
-    _mark_entries_written(page, 0, 1 + total_span)
-
-    rest = b"\xFF" * (partition_size - NVS_PAGE_SIZE)
-    return bytes(page) + rest
+    rest = b"\xFF" * (partition_size - len(out))
+    return bytes(out) + rest
 
 
 def patch_full_image(

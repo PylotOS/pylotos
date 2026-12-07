@@ -2,19 +2,7 @@ name: Deploy GitHub Pages
 
 on:
   push:
-    branches: [stable, main]
-    paths:
-      - "website/**"
-      - "docs/**"
-      - "boards/*/board.json"
-      - "tools/build_site.py"
-      - ".github/workflows/pages.yml"
-  release:
-    types: [published]
-  workflow_run:
-    workflows: ["Release", "CI"]
-    types: [completed]
-    branches: [stable, devel, main]
+    branches: [stable, channels-data]
   workflow_dispatch:
 
 permissions:
@@ -30,14 +18,22 @@ concurrency:
 jobs:
   build:
     name: Build PylotOS Website & Web Flasher
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout website code from stable branch
         uses: actions/checkout@v4
+        with:
+          ref: stable
 
       - name: Initialize pylotos-sdk submodule
         run: git submodule update --init --depth 1 libs/pylotos-sdk
+
+      - name: Checkout channel manifests from channels-data
+        uses: actions/checkout@v4
+        with:
+          ref: channels-data
+          path: channels_overlay
+        continue-on-error: true
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -47,16 +43,20 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Fetch latest firmware binaries and channel manifests
+      - name: Fetch latest firmware binaries (stable release or devel-latest fallback)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p firmware_bundle channels_bundle
-          LATEST_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName // empty')"
-          if [ -n "$LATEST_TAG" ]; then
-            echo "Downloading firmware bundle from GitHub Release: $LATEST_TAG"
-            gh release download "$LATEST_TAG" \
+          mkdir -p firmware_bundle
+          STABLE_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
+          DL_TAG="${STABLE_TAG}"
+          if [ -z "$DL_TAG" ] && gh release view "devel-latest" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            DL_TAG="devel-latest"
+          fi
+          if [ -n "$DL_TAG" ]; then
+            echo "Downloading firmware bundle from GitHub Release: $DL_TAG"
+            gh release download "$DL_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --pattern '*-full.bin' \
               --pattern '*-ota.bin' \
@@ -64,41 +64,22 @@ jobs:
               --pattern 'SHA256SUMS.txt' \
               --dir firmware_bundle || true
           else
-            echo "No GitHub Release published yet; falling back to latest green devel/main CI build..."
+            echo "No release found yet; falling back to latest green devel CI artifacts..."
             RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --branch devel --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-            if [ -z "$RUN_ID" ]; then
-              RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-            fi
             if [ -n "$RUN_ID" ]; then
-              echo "Downloading firmware artifacts from CI run $RUN_ID"
               gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --dir firmware_bundle || true
-            else
-              echo "::warning::No green CI firmware artifacts found yet; building Web Flasher without staged binaries."
             fi
           fi
-          # Fetch per-channel manifests (RFC §4) from their respective releases
-          STABLE_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
-          if [ -n "$STABLE_TAG" ]; then
-            gh release download "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'stable.json' --dir channels_bundle || true
-          fi
-          BETA_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease and (.tagName | test("b[0-9]+$")))] | .[0].tagName // empty')"
-          if [ -n "$BETA_TAG" ]; then
-            gh release download "$BETA_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'beta.json' --dir channels_bundle || true
-          fi
-          gh release download "devel" --repo "$GITHUB_REPOSITORY" --pattern 'devel.json' --dir channels_bundle 2>/dev/null || true
-          find firmware_bundle channels_bundle -maxdepth 3 -type f | sort || true
+          find firmware_bundle -maxdepth 3 -type f | sort || true
 
-      - name: Build static site and ESP Web Tools manifests
+      - name: Build static site and overlay channels-data manifests
         run: |
           python3 tools/build_site.py --out _site --firmware-dir firmware_bundle
           mkdir -p _site/channels
-          for ch in stable beta devel; do
-            if [ -f "channels_bundle/${ch}.json" ]; then
-              cp "channels_bundle/${ch}.json" "_site/channels/${ch}.json"
-            elif [ -f "firmware_bundle/${ch}.json" ]; then
-              cp "firmware_bundle/${ch}.json" "_site/channels/${ch}.json"
-            fi
-          done
+          if [ -d "channels_overlay/channels" ]; then
+            cp -r channels_overlay/channels/. _site/channels/
+          fi
+          find _site/channels -type f | sort || true
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

@@ -109,18 +109,53 @@ def compute_module_diff(current_modules, target_modules, check_apps=True):
     }
 
 
-VALID_CHANNELS = ("stable", "beta", "devel")
+VALID_CHANNELS = ("stable", "beta", "devel", "custom")
 CHANNEL_MANIFEST_BASE = "https://pylotos.org/channels"
 
 
 def normalize_channel(channel):
-    """Normalize channel name (`dev` -> `devel`) and validate against 3 channels."""
+    """Normalize channel name (`dev` -> `devel`) and validate against supported channels."""
     raw = str(channel or "stable").strip().lower()
     if raw == "dev":
         raw = "devel"
     if raw not in VALID_CHANNELS:
-        raise ValueError("Invalid OTA channel {!r}; expected stable, beta, or devel".format(channel))
+        raise ValueError(
+            "Invalid OTA channel {!r}; expected stable, beta, devel, or custom".format(channel)
+        )
     return raw
+
+
+def sanitize_branch(branch):
+    """Validate a custom OTA branch name (`feat/asym-ota`), rejecting traversal."""
+    raw = str(branch or "").strip()
+    if not raw or len(raw) > 64:
+        raise ValueError("OTA branch must be 1..64 characters")
+    if raw.startswith("/") or raw.endswith("/") or "//" in raw or ".." in raw:
+        raise ValueError("Invalid OTA branch name: {!r}".format(branch))
+    for seg in raw.split("/"):
+        if not seg or seg == ".":
+            raise ValueError("Invalid OTA branch segment in {!r}".format(branch))
+        for ch in seg:
+            if not (ch.isalnum() or ch in "._-"):
+                raise ValueError("Invalid character {!r} in OTA branch {!r}".format(ch, branch))
+    return raw
+
+
+def branch_to_tag(branch):
+    """Map sanitized branch `feat/asym-ota` -> `preview-feat--asym-ota` release tag."""
+    return "preview-" + sanitize_branch(branch).replace("/", "--")
+
+
+def extract_commit(version):
+    """Extract short commit SHA suffix after `+` (e.g. `2026.12.0.dev0+a1b2c3d` -> `a1b2c3d`)."""
+    s = str(version or "").strip()
+    if "+" in s:
+        return s.split("+", 1)[1].strip()[:12]
+    if ".ci." in s or "-ci." in s:
+        parts = s.split(".")
+        if len(parts) >= 4:
+            return parts[-1].strip()[:12]
+    return ""
 
 
 def parse_calver(version):
@@ -346,6 +381,14 @@ def select_release_from_manifest(
 
     base_entry = (manifest.get("boards") or {}).get(board_id)
     if not isinstance(base_entry, dict):
+        man_ch = str(manifest.get("channel", "") or "").strip().lower()
+        if man_ch == "custom":
+            man_br = str(manifest.get("branch", "") or "")
+            raise ValueError(
+                "BOARD_NOT_IN_PREVIEW: board '{}' not in preview manifest for '{}'".format(
+                    board_id, man_br
+                )
+            )
         raise ValueError("No firmware entry for board '{}'".format(board_id))
 
     entry = dict(base_entry)
@@ -396,13 +439,26 @@ def select_release_from_manifest(
 
     target_ch = normalize_channel(manifest.get("channel") or channel_from_version(rel_ver))
     running_ch = channel_from_version(cur_ver)
+    nvs_ch = str(ota_st.get("ota_channel", "") or "").strip().lower()
+    if nvs_ch == "custom" and (current_version is None or "+" in str(cur_ver)):
+        running_ch = "custom"
     cross_channel = target_ch != running_ch
     man_commit = str(manifest.get("commit", "") or "").strip()
+    cur_commit = extract_commit(cur_ver)
     try:
-        if cross_channel:
-            # RFC §5.3: allow cross-channel switches including downgrades (e.g. devel -> stable)
+        if target_ch == "custom":
+            if running_ch != "custom":
+                update_avail = True
+            elif man_commit and cur_commit:
+                update_avail = man_commit != cur_commit
+            elif man_commit:
+                update_avail = man_commit not in str(cur_ver)
+            else:
+                update_avail = rel_ver != str(cur_ver).lstrip("v")
+        elif cross_channel:
+            # RFC v2 §3.1: allow cross-channel switches including downgrades (e.g. devel -> stable)
             update_avail = True
-        elif target_ch == "devel" and man_commit and man_commit not in str(cur_ver):
+        elif target_ch == "devel" and man_commit and (cur_commit != man_commit and man_commit not in str(cur_ver)):
             update_avail = True
         else:
             update_avail = is_newer_version(rel_ver, cur_ver)
@@ -590,6 +646,8 @@ class OtaManager:
             "modules": list(desc.get("modules")) if isinstance(desc.get("modules"), (list, tuple)) else None,
             "display": hal.display_info() if hasattr(hal, "display_info") else {"present": False},
             "ota": ota,
+            "ota_channel": self.get_channel(),
+            "ota_branch": self.get_branch(),
             "auth_mode": "key" if has_key else "confirm",
             "lan_ota": bool(cfg.get("lan_ota", True)),
             "apps_summary": {
@@ -721,7 +779,7 @@ class OtaManager:
             self.stage = "idle"
 
     def get_channel(self):
-        """Return the active OTA release channel (`stable` | `beta` | `devel`)."""
+        """Return the active OTA release channel (`stable` | `beta` | `devel` | `custom`)."""
         fn = getattr(sys_ota, "get_channel", None)
         if fn is not None:
             try:
@@ -731,9 +789,12 @@ class OtaManager:
         return normalize_channel(cfg.get("ota_channel", "stable"))
 
     def set_channel(self, channel):
-        """Validate and persist `channel` (`stable` | `beta` | `devel`) to NVS."""
+        """Validate and persist `channel` (`stable` | `beta` | `devel` | `custom`) to NVS."""
         ch = normalize_channel(channel)
-        cfg.set("ota_channel", ch, save=True)
+        if ch != "custom":
+            cfg.update({"ota_channel": ch, "ota_branch": ""}, save=True)
+        else:
+            cfg.set("ota_channel", ch, save=True)
         fn = getattr(sys_ota, "set_channel", None)
         if fn is not None:
             try:
@@ -742,10 +803,72 @@ class OtaManager:
                 pass
         return ch
 
-    def fetch_manifest(self, repo=None, channel=None):
-        """Download the static channel manifest (`pylotos.org/channels/<ch>.json`) with GitHub fallback."""
+    def get_branch(self):
+        """Return the active custom OTA branch name, or `""` when on a public channel."""
+        fn = getattr(sys_ota, "get_branch", None)
+        if fn is not None:
+            try:
+                val = str(fn() or "").strip()
+                if val:
+                    return val
+            except Exception:
+                pass
+        return str(cfg.get("ota_branch", "") or "").strip()
+
+    def set_branch(self, branch, verify_remote=True, repo=None):
+        """Switch the device to a custom preview branch (`feat/asym-ota`) with remote validation."""
+        b = sanitize_branch(branch)
+        if verify_remote:
+            man = self.fetch_manifest(repo=repo, channel="custom", branch=b)
+            desc = hal.describe()
+            bid = desc.get("board_id", "")
+            boards = man.get("boards") if isinstance(man, dict) else {}
+            if bid and not isinstance((boards or {}).get(bid), dict):
+                raise ValueError(
+                    "BOARD_NOT_IN_PREVIEW: board '{}' not in preview manifest for '{}'".format(bid, b)
+                )
+        cfg.update({"ota_channel": "custom", "ota_branch": b}, save=True)
+        fn = getattr(sys_ota, "set_branch", None)
+        if fn is not None:
+            try:
+                fn(b)
+            except Exception:
+                pass
+        return b
+
+    def fetch_manifest(self, repo=None, channel=None, branch=None):
+        """Download the static channel/branch manifest (`pylotos.org/channels/...`) with GitHub fallback."""
         target_repo = repo or cfg.get("ota_repo", "PylotOS/pylotos")
         ch = normalize_channel(channel or self.get_channel())
+        if ch == "custom":
+            b = sanitize_branch(branch or self.get_branch())
+            if target_repo == "PylotOS/pylotos":
+                try:
+                    return _http_get_json("{}/branches/{}.json".format(CHANNEL_MANIFEST_BASE, b))
+                except OSError as exc:
+                    msg = str(exc)
+                    if "HTTP 404" in msg:
+                        # Fallback to rolling preview tag manifest before reporting closed
+                        try:
+                            return _http_get_json(
+                                "https://github.com/{}/releases/download/{}/{}.json".format(
+                                    target_repo, branch_to_tag(b), "manifest"
+                                )
+                            )
+                        except OSError as exc2:
+                            if "HTTP 404" in str(exc2):
+                                raise ValueError(
+                                    "BRANCH_CLOSED: preview manifest not found for branch '{}'".format(b)
+                                ) from exc2
+                            raise
+                except Exception:
+                    pass
+            return _http_get_json(
+                "https://github.com/{}/releases/download/{}/manifest.json".format(
+                    target_repo, branch_to_tag(b)
+                )
+            )
+
         if target_repo == "PylotOS/pylotos":
             try:
                 return _http_get_json("{}/{}.json".format(CHANNEL_MANIFEST_BASE, ch))
@@ -754,6 +877,11 @@ class OtaManager:
 
         if ch == "stable":
             return _http_get_json("https://github.com/{}/releases/latest/download/manifest.json".format(target_repo))
+        if ch == "devel":
+            try:
+                return _http_get_json("https://github.com/{}/releases/download/devel-latest/devel.json".format(target_repo))
+            except Exception:
+                pass
 
         for rel in _http_get_json("https://api.github.com/repos/{}/releases?per_page=10".format(target_repo)):
             if rel.get("draft"):

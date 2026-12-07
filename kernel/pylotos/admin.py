@@ -101,7 +101,8 @@ _CAT_SPEC = (
     "ssh_pubkey|SSH Public Key|t\n"
     "|Revoke Active Sessions|a|revoke_sessions\n"
     ">firmware|Firmware & OTA|Firmware\n"
-    "ota_channel|OTA Channel|s|stable,beta,devel\n"
+    "ota_channel|OTA Channel|s|stable,beta,devel,custom\n"
+    "ota_branch|OTA Custom Branch|t\n"
     "ota_repo|OTA GitHub Repo|t\n"
     "boot_mode|Startup Mode|s|launcher,app,repl\n"
     "boot_app|Autostart App|t\n"
@@ -371,7 +372,7 @@ class AdminController:
         for ek, allowed, norm in (
             ("boot_mode", ("launcher", "app", "repl"), False),
             ("post_mode", ("quick", "full"), False),
-            ("ota_channel", ("stable", "beta", "devel", "dev"), False),
+            ("ota_channel", ("stable", "beta", "devel", "dev", "custom"), False),
             ("acme_challenge", ("dns-01", "http-01"), True),
             ("acme_dns_provider", ("", "duckdns", "cloudflare", "webhook"), True),
         ):

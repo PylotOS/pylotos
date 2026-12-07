@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generate per-channel static manifest JSON (`channels/{stable,beta,devel}.json`).
+"""Generate per-channel static manifest JSON (`channels/{stable,beta,devel}.json` or `channels/branches/<branch>.json`).
 
 Consumes `dist/<board>/artifact.json` and `dist/recovery/recovery-<chip>.json`
-produced by `tools/build.py` and emits the RFC §4.1 channel manifest schema.
+produced by `tools/build.py` and emits the RFC v2 §4.3 channel manifest schema.
 """
 
 from __future__ import annotations
@@ -12,7 +12,13 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from calver import normalize_channel, parse_calver, validate_project_ver
+from calver import (
+    branch_to_tag,
+    normalize_channel,
+    parse_calver,
+    sanitize_branch,
+    validate_project_ver,
+)
 
 DEFAULT_REPO = "PylotOS/pylotos"
 DEFAULT_OTA_SCHEMA = "asym-v1"
@@ -24,17 +30,26 @@ def generate_channel_manifest(
     channel: str,
     version: str,
     commit: str,
+    branch: str | None = None,
     repo: str = DEFAULT_REPO,
     release_tag: str | None = None,
     ota_schema: str = DEFAULT_OTA_SCHEMA,
     published_at: str | None = None,
 ) -> dict:
-    """Build a static channel manifest dict matching RFC §4.1."""
+    """Build a static channel manifest dict matching RFC v2 §4.3."""
     ch = normalize_channel(channel)
     ver = validate_project_ver(version)
     parse_calver(ver, allow_legacy=True)
     short_commit = str(commit or "").strip()[:12]
-    tag = str(release_tag or ("devel" if ch == "devel" else ver)).strip()
+    norm_branch: str | None = None
+    if ch == "custom":
+        norm_branch = sanitize_branch(branch)
+        default_tag = branch_to_tag(norm_branch)
+    elif ch == "devel":
+        default_tag = "devel-latest"
+    else:
+        default_tag = ver
+    tag = str(release_tag or default_tag).strip()
     dl_base = f"https://github.com/{repo}/releases/download/{tag}"
 
     recovery: dict[str, dict] = {}
@@ -81,7 +96,7 @@ def generate_channel_manifest(
     if not boards:
         raise FileNotFoundError(f"No board artifact.json files found under {dist_dir}")
 
-    return {
+    out = {
         "schema_version": 2,
         "channel": ch,
         "version": ver,
@@ -92,16 +107,20 @@ def generate_channel_manifest(
         "recovery": recovery,
         "boards": boards,
     }
+    if norm_branch is not None:
+        out["branch"] = norm_branch
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Generate PylotOS channel manifest JSON")
     ap.add_argument("--dist-dir", type=Path, default=Path("dist"))
-    ap.add_argument("--channel", required=True, choices=("stable", "beta", "devel"))
+    ap.add_argument("--channel", required=True, choices=("stable", "beta", "devel", "custom"))
+    ap.add_argument("--branch", default=None, help="Git branch name when --channel custom")
     ap.add_argument("--version", required=True)
     ap.add_argument("--commit", default="")
     ap.add_argument("--repo", default=DEFAULT_REPO)
-    ap.add_argument("--tag", default=None, help="GitHub Release tag (default: 'devel' or version)")
+    ap.add_argument("--tag", default=None, help="GitHub Release tag (default: 'devel-latest', 'preview-<slug>', or version)")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
 
@@ -110,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         channel=args.channel,
         version=args.version,
         commit=args.commit,
+        branch=args.branch,
         repo=args.repo,
         release_tag=args.tag,
     )

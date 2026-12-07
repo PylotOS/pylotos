@@ -1,0 +1,59 @@
+name: Cleanup Custom Branch Preview
+
+on:
+  delete:
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    name: Delete Preview Release & Manifest
+    if: >-
+      github.event.ref_type == 'branch' &&
+      !contains(fromJSON('["stable","beta","devel","main","channels-data"]'), github.event.ref)
+    runs-on: ubuntu-latest
+    concurrency:
+      group: channels-data-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout default branch tools
+        uses: actions/checkout@v4
+
+      - name: Delete preview Pre-release and branch manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELETED_BRANCH: ${{ github.event.ref }}
+        run: |
+          set -euo pipefail
+          TAG=$(python3 -c 'import os, sys; sys.path.insert(0, "tools"); from calver import branch_to_tag; print(branch_to_tag(os.environ["DELETED_BRANCH"]))' 2>/dev/null || true)
+          if [ -z "$TAG" ]; then
+            echo "Skipping invalid branch ref name: $DELETED_BRANCH"
+            exit 0
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          else
+            git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ":refs/tags/${TAG}" >/dev/null 2>&1 || true
+          fi
+
+          if git ls-remote --exit-code --heads origin channels-data >/dev/null 2>&1; then
+            git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" chdata
+            cd chdata
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git fetch origin channels-data
+            git checkout -B channels-data origin/channels-data
+            TARGET="channels/branches/${DELETED_BRANCH}.json"
+            if [ -f "$TARGET" ]; then
+              git rm "$TARGET"
+              git commit -m "chore(channels): cleanup closed preview ${DELETED_BRANCH}"
+              for attempt in 1 2 3; do
+                git pull --rebase origin channels-data >/dev/null 2>&1 || true
+                if git push origin channels-data; then
+                  break
+                fi
+                sleep 2
+              done
+            fi
+          fi
