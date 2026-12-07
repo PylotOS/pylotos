@@ -82,32 +82,35 @@ jobs:
             cp -r channels_overlay/channels/. _site/channels/
           fi
           python3 - <<'PY'
-          import json, os, pathlib, subprocess
+          import json, os, pathlib, re, subprocess
 
           site = pathlib.Path("_site")
           ch_root = site / "channels"
           fw_root = site / "flash" / "firmware"
           repo = os.environ.get("GITHUB_REPOSITORY", "")
+          rel_pat = re.compile(r"/releases/download/([^/]+)/([^/]+)$")
 
           for jf in sorted((ch_root / "branches").rglob("*.json")) if (ch_root / "branches").is_dir() else []:
               try:
                   data = json.loads(jf.read_text(encoding="utf-8"))
               except Exception:
                   continue
-              tag = str(data.get("tag") or "").strip()
+              fallback_tag = str(data.get("tag") or "").strip()
               boards = data.get("boards") or {}
-              if not tag or not isinstance(boards, dict):
+              if not isinstance(boards, dict):
                   continue
-              prev_dir = fw_root / "previews" / tag
-              prev_dir.mkdir(parents=True, exist_ok=True)
               changed = False
               for bid, bmeta in boards.items():
                   if not isinstance(bmeta, dict):
                       continue
                   full_url = str(bmeta.get("full_url") or "")
-                  fname = full_url.rsplit("/", 1)[-1] if "/" in full_url else ""
-                  if not fname or not fname.endswith(".bin"):
+                  m = rel_pat.search(full_url)
+                  tag = m.group(1) if m else fallback_tag
+                  fname = m.group(2) if m else (full_url.rsplit("/", 1)[-1] if "/" in full_url else "")
+                  if not tag or not fname or not fname.endswith(".bin"):
                       continue
+                  prev_dir = fw_root / "previews" / tag
+                  prev_dir.mkdir(parents=True, exist_ok=True)
                   dst = prev_dir / fname
                   if not dst.is_file() and repo:
                       subprocess.run(
