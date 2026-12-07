@@ -3173,7 +3173,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
     if (cat && cat.ota_ready && cat.ota_download) {{
       return {{
         ready: true,
-        label: 'v' + cat.version,
+        label: cat.version,
         version: cat.version,
         outdated: String(dev.version || '') !== String(cat.version || ''),
         cat,
@@ -3242,7 +3242,7 @@ esptool --chip {html.escape(str(default_entry["chip"]))} write_flash {html.escap
         '<div class="ota-dev-sub"><code>' + host + '</code> &middot; ' + escHtml(dev.mac || '') + '</div></td>' +
         '<td><div>' + escHtml(dev.board_name || dev.board_id) + '</div>' +
         '<div class="ota-dev-sub"><code>' + escHtml(dev.board_id) + '</code> &middot; ' + escHtml((dev.chip || '').toUpperCase()) + appBadge + '</div></td>' +
-        '<td><div><code>v' + escHtml(dev.version || '?') + '</code> &rarr; ' + tgtBadge + '</div>' +
+        '<td><div><code>' + escHtml(dev.version || '?') + '</code> &rarr; ' + tgtBadge + '</div>' +
         '<div class="ota-dev-sub">Slot: <code>' + slot + '</code> (' + escHtml((dev.ota && dev.ota.state) || 'valid') + ')</div></td>' +
         '<td><span class="' + authCls + '">' + authLbl + '</span></td>' +
         '<td><div class="ota-progress-wrap"><div class="ota-progress-bar ' + stateCls + '" style="width:' + (dev._pct || 0) + '%;"></div></div>' +
