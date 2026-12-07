@@ -40,6 +40,7 @@
 #include "hal_board.h"
 #include "hal_pin_guard.h"
 #include "hal_wireless.h"
+#include "py/mperrno.h"
 #include "py/obj.h"
 #include "py/runtime.h"
 
