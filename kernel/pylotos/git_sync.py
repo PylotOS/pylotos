@@ -123,20 +123,16 @@ class GitSyncManager:
         self._last_sync_ms = 0
 
     def effective_ref(self):
-        """Resolve Git Auto-Pull ref: `app_branch` -> explicit `git_sync_ref` -> `ota_branch`/`ota_channel`."""
+        """Resolve Git Auto-Pull ref: `app_branch` -> custom `ota_branch` -> explicit `git_sync_ref`."""
         ab = str(cfg.get("app_branch", "") or "").strip()
         if ab:
             return ab
         explicit = str(cfg.get("git_sync_ref", "main") or "main").strip()
-        if explicit and explicit != "main":
-            return explicit
         ch = str(cfg.get("ota_channel", "stable") or "stable").strip().lower()
         br = str(cfg.get("ota_branch", "") or "").strip()
-        if ch == "custom" and br:
+        if ch == "custom" and br and explicit in ("", "main"):
             return br
-        if ch in ("stable", "beta", "devel"):
-            return ch
-        return "devel" if ch == "dev" else explicit
+        return explicit or "main"
 
     def get_config_public(self):
         """Return device Git Auto-Pull configuration with secret token masked."""

@@ -36,11 +36,15 @@ def _decode_wsl_output(raw: bytes) -> str:
     return raw.decode("utf-8", "ignore")
 
 
-def to_wsl_path(win_path: Path) -> str:
-    """Convert a Windows `Path` (`C:\\foo\\bar`) into `/mnt/c/foo/bar`."""
-    resolved = win_path.resolve()
-    s = str(resolved)
-    if len(s) >= 2 and s[1] == ":":
+def to_wsl_path(win_path: Path | str) -> str:
+    """Convert a Windows path (`C:\\foo\\bar`) into `/mnt/c/foo/bar`."""
+    raw = str(win_path)
+    if len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha():
+        drive = raw[0].lower()
+        rest = raw[2:].replace("\\", "/").lstrip("/")
+        return f"/mnt/{drive}/{rest}"
+    s = str(Path(win_path).resolve())
+    if len(s) >= 2 and s[1] == ":" and s[0].isalpha():
         drive = s[0].lower()
         rest = s[2:].replace("\\", "/").lstrip("/")
         return f"/mnt/{drive}/{rest}"

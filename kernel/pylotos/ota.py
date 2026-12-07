@@ -136,7 +136,7 @@ def sanitize_branch(branch):
         if not seg or seg == ".":
             raise ValueError("Invalid OTA branch segment in {!r}".format(branch))
         for ch in seg:
-            if not (ch.isalnum() or ch in "._-"):
+            if not (("0" <= ch <= "9") or ("a" <= ch <= "z") or ("A" <= ch <= "Z") or (ch in "._-")):
                 raise ValueError("Invalid character {!r} in OTA branch {!r}".format(ch, branch))
     return raw
 
