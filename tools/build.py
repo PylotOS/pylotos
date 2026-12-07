@@ -144,7 +144,40 @@ def ensure_mpy_cross(jobs: int) -> None:
     if os.name == "nt":
         mpy_cross_bin = mpy_cross_bin.with_suffix(".exe")
     if not mpy_cross_bin.is_file():
+        if shutil.which("make") is None:
+            raise RuntimeError(
+                "GNU 'make' was not found on PATH (required to build micropython/mpy-cross).\n"
+                "Recommended ways to build PylotOS firmware on Windows:\n"
+                "  1. Docker (zero local toolchain): python tools/build.py --docker --board <board>\n"
+                "  2. WSL2 Ubuntu with ESP-IDF v5.5.6 activated\n"
+                "  3. GitHub Actions Cloud Build: gh workflow run custom-firmware.yml -f board=<board>"
+            )
         run(["make", "-C", str(MPY_DIR / "mpy-cross"), f"-j{jobs}"])
+
+
+def run_in_docker(raw_argv: list[str], image: str = "espressif/idf:v5.5.6") -> int:
+    """Re-invoke `tools/build.py` inside the pinned Espressif ESP-IDF Docker container."""
+    if shutil.which("docker") is None:
+        raise RuntimeError(
+            "Docker CLI was not found on PATH. Install Docker Desktop or use GitHub Actions Cloud Build."
+        )
+    forwarded = [a for a in raw_argv if a != "--docker"]
+    cmd = [
+        "docker",
+        "run",
+        "--rm",
+        "-v",
+        f"{REPO_ROOT.resolve()}:/work",
+        "-w",
+        "/work",
+        image,
+        "bash",
+        "-lc",
+        "git config --global --add safe.directory '*' && python3 tools/build.py "
+        + " ".join(forwarded),
+    ]
+    print(f"[pylotos-build] $ {' '.join(cmd)}")
+    return subprocess.call(cmd)
 
 
 SUPPORTED_SECURITY_PROFILES = ("hmac_nvs", "prod", "virtual_efuse", "tee_c6")
@@ -630,7 +663,15 @@ def main(argv: list[str] | None = None) -> int:
         "-j", "--jobs", type=int, default=os.cpu_count() or 4, help="Parallel build jobs"
     )
     parser.add_argument("--clean", action="store_true", help="Clean build directory before building")
+    parser.add_argument(
+        "--docker",
+        action="store_true",
+        help="Run the build inside the pinned espressif/idf:v5.5.6 Docker container (recommended on Windows)",
+    )
     args = parser.parse_args(argv)
+
+    if args.docker:
+        return run_in_docker(list(argv) if argv is not None else sys.argv[1:])
 
     # Apply saved build config if specified (CLI flags take precedence where explicitly passed)
     cfg_modules: str | list[str] | None = args.modules
