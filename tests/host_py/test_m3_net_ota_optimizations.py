@@ -937,6 +937,7 @@ def test_bug_m3_1_real_http_event_handlers_mod_sys_ota_and_recovery(tmp_path: Pa
         "esp_err_t esp_http_client_set_header(esp_http_client_handle_t c, const char *k, const char *v);\n"
         "esp_err_t esp_http_client_perform(esp_http_client_handle_t c);\n"
         "int esp_http_client_get_status_code(esp_http_client_handle_t c);\n"
+        "int64_t esp_http_client_get_content_length(esp_http_client_handle_t c);\n"
         "esp_err_t esp_http_client_cleanup(esp_http_client_handle_t c);\n",
         encoding="utf-8",
     )
@@ -1157,6 +1158,10 @@ int esp_http_client_get_status_code(esp_http_client_handle_t c) {
     (void)c;
     ++g_status_calls;
     return 200;
+}
+int64_t esp_http_client_get_content_length(esp_http_client_handle_t c) {
+    (void)c;
+    return -1;
 }
 esp_err_t esp_http_client_cleanup(esp_http_client_handle_t c) { (void)c; return ESP_OK; }
 
@@ -1518,6 +1523,10 @@ int esp_http_client_get_status_code(esp_http_client_handle_t c) {
     (void)c;
     ++g_status_calls;
     return 200;
+}
+int64_t esp_http_client_get_content_length(esp_http_client_handle_t c) {
+    (void)c;
+    return -1;
 }
 esp_err_t esp_http_client_cleanup(esp_http_client_handle_t c) { (void)c; return ESP_OK; }
 esp_err_t esp_event_loop_create_default(void) { return ESP_OK; }

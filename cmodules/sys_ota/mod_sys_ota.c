@@ -786,9 +786,22 @@ static esp_err_t http_get_event_handler(esp_http_client_event_t *evt) {
             return ESP_ERR_NO_MEM;
         }
         if (ctx->len + chunk_len > ctx->cap) {
-            size_t new_cap = (ctx->cap == 0) ? 2048 : (ctx->cap * 2);
-            while (new_cap < ctx->len + chunk_len) {
-                new_cap *= 2;
+            size_t need = ctx->len + chunk_len;
+            size_t new_cap = ctx->cap;
+            if (new_cap == 0) {
+                int64_t clen = esp_http_client_get_content_length(evt->client);
+                if (clen > 0 && (size_t)clen <= ctx->max_bytes && (size_t)clen >= need) {
+                    new_cap = (size_t)clen;
+                } else {
+                    new_cap = 2048;
+                }
+            }
+            while (new_cap < need) {
+                if (new_cap < 8192) {
+                    new_cap *= 2;
+                } else {
+                    new_cap += 4096;
+                }
             }
             if (new_cap > ctx->max_bytes) {
                 new_cap = ctx->max_bytes;
@@ -840,8 +853,8 @@ static mp_obj_t sys_ota_http_get(size_t n_args, const mp_obj_t *args) {
         .url = url,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = 15000,
-        .buffer_size = 4096,
-        .buffer_size_tx = 2048,
+        .buffer_size = 2048,
+        .buffer_size_tx = 1024,
         .max_redirection_count = 5,
         .user_agent = "PylotOS-OTA/2.0",
         .event_handler = http_get_event_handler,

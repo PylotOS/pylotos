@@ -454,7 +454,45 @@ def select_release_from_manifest(
 def _http_get_json(url):
     """Fetch JSON over verified-TLS HTTPS (`sys_ota.http_get`, `urequests`, or `urllib`)."""
     if hasattr(sys_ota, "http_get") and str(url).startswith("https://"):
-        status, body, _etag = sys_ota.http_get(url, _UA, 131072)
+        try:
+            import gc
+
+            gc.collect()
+        except Exception:
+            pass
+        try:
+            status, body, _etag = sys_ota.http_get(url, _UA, 131072)
+        except OSError as exc:
+            # On no-PSRAM boards (e.g. Cardputer ADV), pause Core 0 HTTP/SSH briefly for TLS DMA headroom
+            code = exc.args[0] if exc.args else None
+            if code not in (257, 28674, 0x101, 0x7002):
+                raise
+            restarted = False
+            try:
+                import sys_web  # type: ignore
+
+                st = sys_web.status() if hasattr(sys_web, "status") else {}
+                if st.get("running") and hasattr(sys_web, "stop"):
+                    sys_web.stop()
+                    restarted = True
+                    try:
+                        import gc
+
+                        gc.collect()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                status, body, _etag = sys_ota.http_get(url, _UA, 131072)
+            finally:
+                if restarted:
+                    try:
+                        from pylotos.services import web_service
+
+                        web_service.sync_admin()
+                    except Exception:
+                        pass
         if status != 200:
             raise OSError("HTTP {}".format(status))
         return json.loads(body.decode("utf-8") if isinstance(body, bytes) else body)
