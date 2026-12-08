@@ -317,7 +317,7 @@ def test_webui_and_admin_assets_minified_sha256_and_all_7_tabs(tmp_path: Path) -
     web_hdr = (REPO_ROOT / "cmodules" / "sys_web" / "webui_assets.h").read_text(encoding="utf-8")
     web_gz = _parse_c_byte_array(web_hdr, "PYLOT_WEBUI_INDEX_GZ")
     web_svg = _parse_c_byte_array(web_hdr, "PYLOT_WEBUI_FAVICON_SVG")
-    assert 1500 < len(web_gz) < 7131
+    assert 1500 < len(web_gz) < 7680  # 7.5 KiB ceiling including PylotCSS web renderer
     assert 100 < len(web_svg) < 649
     assert gzip.decompress(web_gz).decode("utf-8") == gen_webui_asset.build_index_html()
 
