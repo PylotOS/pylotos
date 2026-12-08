@@ -39,5 +39,153 @@
     "rmii_emac": false,
     "usb_ncm": true,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 3072,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "xiao_i2c",
+        "port_ids": [
+          "xiao_grove_i2c",
+          "xiao_expansion"
+        ],
+        "sda": 5,
+        "scl": 6,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "xiao_grove_i2c",
+        "label": "XIAO I2C / Grove (D4=SDA=G5, D5=SCL=G6)",
+        "kind": "grove_i2c",
+        "enabled": true,
+        "polarity": "seeed_yellow_scl",
+        "pins": {
+          "sda": 5,
+          "scl": 6
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "xiao_spi",
+        "label": "XIAO SPI (SCK=G7, MISO=G8, MOSI=G9)",
+        "kind": "spi",
+        "enabled": true,
+        "pins": {
+          "sck": 7,
+          "miso": 8,
+          "mosi": 9,
+          "cs": 3,
+          "dc": 4,
+          "rst": 2
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "xiao_header",
+        "label": "XIAO D0..D10 Breakout Header",
+        "kind": "xiao_header",
+        "enabled": true,
+        "pins": {
+          "d0": 1,
+          "d1": 2,
+          "d2": 3,
+          "d3": 4,
+          "d4": 5,
+          "d5": 6,
+          "d6": 43,
+          "d7": 44,
+          "d8": 7,
+          "d9": 8,
+          "d10": 9
+        },
+        "shared_with": []
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        43,
+        44
+      ],
+      "adc1_gpios": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "adc2_gpios": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "strapping_gpios": [
+        0,
+        3,
+        45,
+        46
+      ],
+      "input_only_gpios": [],
+      "reserved_gpios": {
+        "19": "USB D-",
+        "20": "USB D+",
+        "21": "User LED",
+        "35": "Octal PSRAM",
+        "36": "Octal PSRAM",
+        "37": "Octal PSRAM"
+      },
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi_xiao",
+          "sck": 7,
+          "mosi": 9,
+          "miso": 8,
+          "reserved_cs": []
+        }
+      ],
+      "xiao_pin_map": {
+        "D0": 1,
+        "D1": 2,
+        "D2": 3,
+        "D3": 4,
+        "D4": 5,
+        "D5": 6,
+        "D6": 43,
+        "D7": 44,
+        "D8": 7,
+        "D9": 8,
+        "D10": 9
+      }
+    }
   }
 }

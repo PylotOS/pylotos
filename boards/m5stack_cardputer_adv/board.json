@@ -69,5 +69,172 @@
     "rmii_emac": false,
     "usb_ncm": true,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 3072,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "i2c1_grove_a",
+        "port_ids": [
+          "port_a"
+        ],
+        "sda": 2,
+        "scl": 1,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      },
+      {
+        "bus_id": "internal_i2c0",
+        "port_ids": [
+          "cap_bus_i2c"
+        ],
+        "sda": 8,
+        "scl": 9,
+        "initialized_at_boot": true,
+        "onboard_addresses": [
+          {
+            "address": "0x18",
+            "device": "ES8311 audio codec"
+          },
+          {
+            "address": "0x34",
+            "device": "TCA8418 keyboard matrix"
+          },
+          {
+            "address": "0x43",
+            "device": "Cap LoRa PI4IOE5V6408 IO expander (unverified ref)"
+          },
+          {
+            "address": "0x68",
+            "device": "BMI270 IMU"
+          }
+        ]
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "port_a",
+        "label": "Grove Port A (I2C SDA=2/SCL=1)",
+        "kind": "grove_i2c",
+        "enabled": true,
+        "polarity": "m5_yellow_sda",
+        "pins": {
+          "sda": 2,
+          "scl": 1
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "ext_cap",
+        "label": "Cap-Bus 14-pin EXT (Shared SPI3 + Internal I2C G8/G9)",
+        "kind": "cardputer_cap",
+        "enabled": true,
+        "pins": {
+          "sck": 40,
+          "mosi": 14,
+          "miso": 39,
+          "cs": 5,
+          "nss": 5,
+          "rst": 3,
+          "dio1": 4,
+          "irq": 4,
+          "busy": 6,
+          "tx": 13,
+          "rx": 15,
+          "sda": 8,
+          "scl": 9
+        },
+        "shared_with": [
+          "sd_spi3",
+          "internal_i2c0"
+        ],
+        "notes": "Shared SPI3 with microSD (SD CS=GPIO 12). Different CS (e.g. G5/G6) allowed safely."
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        1,
+        2,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        21,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "adc1_gpios": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "adc2_gpios": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "strapping_gpios": [
+        0,
+        3,
+        45,
+        46
+      ],
+      "input_only_gpios": [],
+      "reserved_gpios": {
+        "12": "microSD CS (shared SPI3 host)",
+        "19": "USB D-",
+        "20": "USB D+",
+        "44": "Onboard IR TX"
+      },
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi3_sd_cap",
+          "sck": 40,
+          "mosi": 14,
+          "miso": 39,
+          "reserved_cs": [
+            12
+          ],
+          "shared_with": "Onboard microSD slot (CS=GPIO 12)"
+        }
+      ]
+    }
   }
 }

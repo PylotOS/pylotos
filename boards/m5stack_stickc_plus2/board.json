@@ -59,5 +59,151 @@
     "rmii_emac": true,
     "usb_ncm": false,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 3072,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "i2c0_grove_a",
+        "port_ids": [
+          "port_a"
+        ],
+        "sda": 32,
+        "scl": 33,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      },
+      {
+        "bus_id": "hat_i2c",
+        "port_ids": [
+          "hat_header"
+        ],
+        "sda": 0,
+        "scl": 26,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      },
+      {
+        "bus_id": "internal_i2c",
+        "port_ids": [],
+        "sda": 21,
+        "scl": 22,
+        "initialized_at_boot": true,
+        "onboard_addresses": [
+          {
+            "address": "0x51",
+            "device": "BM8563 RTC"
+          },
+          {
+            "address": "0x68",
+            "device": "MPU6886 IMU"
+          }
+        ]
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "port_a",
+        "label": "Grove Port A (SDA=32/SCL=33)",
+        "kind": "grove_i2c",
+        "enabled": true,
+        "polarity": "m5_yellow_sda",
+        "pins": {
+          "sda": 32,
+          "scl": 33
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "hat_header",
+        "label": "M5StickC HAT 8-pin (I2C SDA=0/SCL=26, IO 36/25)",
+        "kind": "hat",
+        "enabled": true,
+        "polarity": "m5_yellow_sda",
+        "pins": {
+          "sda": 0,
+          "scl": 26,
+          "io": 36
+        },
+        "shared_with": [
+          "gpio25_floating_when_g36_used"
+        ],
+        "notes": "G36 is input-only and shares pin socket with G25 (keep G25 floating)."
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        4,
+        13,
+        14,
+        16,
+        17,
+        18,
+        19,
+        21,
+        22,
+        23,
+        25,
+        26,
+        27,
+        32,
+        33
+      ],
+      "adc1_gpios": [
+        32,
+        33,
+        34,
+        35,
+        36,
+        39
+      ],
+      "adc2_gpios": [
+        0,
+        2,
+        4,
+        12,
+        13,
+        14,
+        15,
+        25,
+        26,
+        27
+      ],
+      "strapping_gpios": [
+        0,
+        2,
+        5,
+        12,
+        15
+      ],
+      "input_only_gpios": [
+        34,
+        35,
+        36,
+        39
+      ],
+      "reserved_gpios": {
+        "2": "Internal Buzzer",
+        "19": "Internal IR TX",
+        "21": "Internal I2C SDA",
+        "22": "Internal I2C SCL"
+      },
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi_default",
+          "sck": 18,
+          "mosi": 23,
+          "miso": 19,
+          "reserved_cs": []
+        }
+      ]
+    }
   }
 }

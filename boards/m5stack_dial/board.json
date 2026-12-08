@@ -58,5 +58,154 @@
     "rmii_emac": false,
     "usb_ncm": true,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 3072,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "port_a_i2c",
+        "port_ids": [
+          "port_a"
+        ],
+        "sda": 13,
+        "scl": 15,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      },
+      {
+        "bus_id": "internal_i2c",
+        "port_ids": [],
+        "sda": 11,
+        "scl": 12,
+        "initialized_at_boot": true,
+        "onboard_addresses": [
+          {
+            "address": "0x28",
+            "device": "WS1850S RFID/NFC"
+          },
+          {
+            "address": "0x38",
+            "device": "FT3267 capacitive touch"
+          },
+          {
+            "address": "0x51",
+            "device": "BM8563 RTC"
+          }
+        ]
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "port_a",
+        "label": "Port A (Red - I2C SDA=13/SCL=15)",
+        "kind": "grove_i2c",
+        "enabled": true,
+        "polarity": "m5_yellow_sda",
+        "pins": {
+          "sda": 13,
+          "scl": 15
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "port_b",
+        "label": "Port B (Black - G2/G1)",
+        "kind": "grove_io",
+        "enabled": true,
+        "polarity": "digital_io",
+        "pins": {
+          "io1": 2,
+          "io2": 1,
+          "out": 2,
+          "in": 1
+        },
+        "shared_with": []
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        1,
+        2,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        21,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "adc1_gpios": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "adc2_gpios": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "strapping_gpios": [
+        0,
+        3,
+        45,
+        46
+      ],
+      "input_only_gpios": [],
+      "reserved_gpios": {
+        "3": "Internal Buzzer",
+        "11": "Internal I2C SDA",
+        "12": "Internal I2C SCL",
+        "40": "Rotary Encoder B",
+        "41": "Rotary Encoder A",
+        "42": "Rotary Button",
+        "46": "Hold/Power"
+      },
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi_default",
+          "sck": 12,
+          "mosi": 11,
+          "miso": 13,
+          "reserved_cs": []
+        }
+      ]
+    }
   }
 }

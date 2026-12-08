@@ -39,5 +39,138 @@
     "rmii_emac": false,
     "usb_ncm": false,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 2144,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "xiao_i2c",
+        "port_ids": [
+          "xiao_grove_i2c",
+          "xiao_expansion"
+        ],
+        "sda": 6,
+        "scl": 7,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "xiao_grove_i2c",
+        "label": "XIAO I2C / Grove (D4=SDA=G6, D5=SCL=G7)",
+        "kind": "grove_i2c",
+        "enabled": true,
+        "polarity": "seeed_yellow_scl",
+        "pins": {
+          "sda": 6,
+          "scl": 7
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "xiao_spi",
+        "label": "XIAO SPI (SCK=G8, MISO=G9, MOSI=G10)",
+        "kind": "spi",
+        "enabled": true,
+        "pins": {
+          "sck": 8,
+          "miso": 9,
+          "mosi": 10,
+          "cs": 4,
+          "dc": 3,
+          "rst": 10
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "xiao_header",
+        "label": "XIAO D0..D10 Header (NOTE: D3/A3=G5 is ADC2!)",
+        "kind": "xiao_header",
+        "enabled": true,
+        "pins": {
+          "d0": 2,
+          "d1": 3,
+          "d2": 4,
+          "d3": 5,
+          "d4": 6,
+          "d5": 7,
+          "d6": 21,
+          "d7": 20,
+          "d8": 8,
+          "d9": 9,
+          "d10": 10
+        },
+        "shared_with": []
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        20,
+        21
+      ],
+      "adc1_gpios": [
+        2,
+        3,
+        4
+      ],
+      "adc2_gpios": [
+        5
+      ],
+      "strapping_gpios": [
+        2,
+        8,
+        9
+      ],
+      "input_only_gpios": [],
+      "reserved_gpios": {
+        "12": "SPI Flash",
+        "13": "SPI Flash",
+        "14": "SPI Flash",
+        "15": "SPI Flash",
+        "16": "SPI Flash",
+        "17": "SPI Flash",
+        "18": "USB JTAG D-",
+        "19": "USB JTAG D+"
+      },
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi_xiao_c3",
+          "sck": 8,
+          "mosi": 10,
+          "miso": 9,
+          "reserved_cs": []
+        }
+      ],
+      "xiao_pin_map": {
+        "D0": 2,
+        "D1": 3,
+        "D2": 4,
+        "D3": 5,
+        "D4": 6,
+        "D5": 7,
+        "D6": 21,
+        "D7": 20,
+        "D8": 8,
+        "D9": 9,
+        "D10": 10
+      }
+    }
   }
 }

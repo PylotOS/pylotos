@@ -62,5 +62,216 @@
     "rmii_emac": false,
     "usb_ncm": true,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 6144,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "i2c1_port_a",
+        "port_ids": [
+          "port_a"
+        ],
+        "sda": 2,
+        "scl": 1,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      },
+      {
+        "bus_id": "internal_i2c0",
+        "port_ids": [
+          "internal_mbus"
+        ],
+        "sda": 12,
+        "scl": 11,
+        "initialized_at_boot": true,
+        "onboard_addresses": [
+          {
+            "address": "0x10",
+            "device": "BMM150 magnetometer"
+          },
+          {
+            "address": "0x21",
+            "device": "GC0308 camera"
+          },
+          {
+            "address": "0x23",
+            "device": "LTR-553 ambient light/prox"
+          },
+          {
+            "address": "0x34",
+            "device": "AXP2101 PMIC"
+          },
+          {
+            "address": "0x36",
+            "device": "AW88298 speaker amp"
+          },
+          {
+            "address": "0x38",
+            "device": "FT6336U touch"
+          },
+          {
+            "address": "0x40",
+            "device": "ES7210 audio ADC"
+          },
+          {
+            "address": "0x51",
+            "device": "BM8563 RTC"
+          },
+          {
+            "address": "0x58",
+            "device": "AW9523B IO expander"
+          },
+          {
+            "address": "0x69",
+            "device": "BMI270 IMU (CoreS3 uses 0x69, NOT 0x68)"
+          }
+        ]
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "port_a",
+        "label": "Port A (Red - I2C1)",
+        "kind": "grove_i2c",
+        "enabled": true,
+        "polarity": "m5_yellow_sda",
+        "pins": {
+          "sda": 2,
+          "scl": 1
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "port_b",
+        "label": "Port B (Black - GPIO/DAC)",
+        "kind": "grove_io",
+        "enabled": true,
+        "polarity": "digital_io",
+        "pins": {
+          "in": 8,
+          "out": 9,
+          "io1": 9,
+          "io2": 8
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "port_c",
+        "label": "Port C (Blue - UART2)",
+        "kind": "grove_uart",
+        "enabled": true,
+        "polarity": "uart_tx_rx",
+        "pins": {
+          "tx": 17,
+          "rx": 18
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "internal_mbus",
+        "label": "M-Bus (Shared Internal I2C G12/G11 + SPI)",
+        "kind": "mbus",
+        "enabled": true,
+        "polarity": "m5_yellow_sda",
+        "pins": {
+          "sda": 12,
+          "scl": 11,
+          "sck": 36,
+          "mosi": 37,
+          "miso": 35
+        },
+        "shared_with": [
+          "internal_i2c0",
+          "sd_spi"
+        ]
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        1,
+        2,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        21,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "adc1_gpios": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "adc2_gpios": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "strapping_gpios": [
+        0,
+        3,
+        45,
+        46
+      ],
+      "input_only_gpios": [],
+      "reserved_gpios": {
+        "11": "Internal I2C0 SCL",
+        "12": "Internal I2C0 SDA",
+        "19": "USB D-",
+        "20": "USB D+",
+        "33": "Octal PSRAM / LCD",
+        "34": "Octal PSRAM",
+        "35": "SPI MISO / PSRAM",
+        "36": "SPI SCK / PSRAM",
+        "37": "SPI MOSI / PSRAM"
+      },
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi_default",
+          "sck": 12,
+          "mosi": 11,
+          "miso": 13,
+          "reserved_cs": []
+        }
+      ]
+    }
   }
 }

@@ -44,5 +44,142 @@
     "rmii_emac": false,
     "usb_ncm": false,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 2144,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "xiao_i2c",
+        "port_ids": [
+          "xiao_grove_i2c",
+          "xiao_expansion"
+        ],
+        "sda": 22,
+        "scl": 23,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "xiao_grove_i2c",
+        "label": "XIAO I2C / Grove (D4=SDA=G22, D5=SCL=G23)",
+        "kind": "grove_i2c",
+        "enabled": true,
+        "polarity": "seeed_yellow_scl",
+        "pins": {
+          "sda": 22,
+          "scl": 23
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "xiao_spi",
+        "label": "XIAO SPI (SCK=G19, MISO=G20, MOSI=G18)",
+        "kind": "spi",
+        "enabled": true,
+        "pins": {
+          "sck": 19,
+          "miso": 20,
+          "mosi": 18,
+          "cs": 2,
+          "dc": 1,
+          "rst": 21
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "xiao_header",
+        "label": "XIAO C6 Header (GPIO 2 is safe! RF Switch GPIO 3/14 reserved)",
+        "kind": "xiao_header",
+        "enabled": true,
+        "pins": {
+          "d0": 0,
+          "d1": 1,
+          "d2": 2,
+          "d3": 21,
+          "d4": 22,
+          "d5": 23,
+          "d6": 16,
+          "d7": 17,
+          "d8": 19,
+          "d9": 20,
+          "d10": 18
+        },
+        "shared_with": []
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        0,
+        1,
+        2,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "adc1_gpios": [
+        0,
+        1,
+        2
+      ],
+      "adc2_gpios": [],
+      "strapping_gpios": [
+        4,
+        5,
+        8,
+        9,
+        15
+      ],
+      "input_only_gpios": [],
+      "reserved_gpios": {
+        "3": "RF Antenna Switch Enable (LOW)",
+        "12": "USB D-",
+        "13": "USB D+",
+        "14": "RF Switch Select (Internal vs U.FL)",
+        "15": "User LED",
+        "24": "SPI Flash",
+        "25": "SPI Flash",
+        "26": "SPI Flash",
+        "27": "SPI Flash",
+        "28": "SPI Flash",
+        "29": "SPI Flash",
+        "30": "SPI Flash"
+      },
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi_xiao_c6",
+          "sck": 19,
+          "mosi": 18,
+          "miso": 20,
+          "reserved_cs": []
+        }
+      ],
+      "xiao_pin_map": {
+        "D0": 0,
+        "D1": 1,
+        "D2": 2,
+        "D3": 21,
+        "D4": 22,
+        "D5": 23,
+        "D6": 16,
+        "D7": 17,
+        "D8": 19,
+        "D9": 20,
+        "D10": 18
+      }
+    }
   }
 }

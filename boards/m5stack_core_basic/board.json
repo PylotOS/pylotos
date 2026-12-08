@@ -38,5 +38,159 @@
     "rmii_emac": true,
     "usb_ncm": false,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 6144,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "internal_port_a_i2c",
+        "port_ids": [
+          "port_a",
+          "internal_mbus"
+        ],
+        "sda": 21,
+        "scl": 22,
+        "initialized_at_boot": true,
+        "onboard_addresses": [
+          {
+            "address": "0x75",
+            "device": "IP5306 PMIC"
+          }
+        ]
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "port_a",
+        "label": "Port A (Red - Shared Internal I2C G21/G22)",
+        "kind": "grove_i2c",
+        "enabled": true,
+        "polarity": "m5_yellow_sda",
+        "pins": {
+          "sda": 21,
+          "scl": 22
+        },
+        "shared_with": [
+          "internal_port_a_i2c"
+        ]
+      },
+      {
+        "port_id": "port_b",
+        "label": "Port B (Black - G26/G36)",
+        "kind": "grove_io",
+        "enabled": true,
+        "polarity": "digital_io",
+        "pins": {
+          "out": 26,
+          "in": 36
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "port_c",
+        "label": "Port C (Blue - UART G17/G16)",
+        "kind": "grove_uart",
+        "enabled": true,
+        "polarity": "uart_tx_rx",
+        "pins": {
+          "tx": 17,
+          "rx": 16
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "internal_mbus",
+        "label": "M-Bus (Shared Internal I2C G21/G22)",
+        "kind": "mbus",
+        "enabled": true,
+        "polarity": "m5_yellow_sda",
+        "pins": {
+          "sda": 21,
+          "scl": 22,
+          "sck": 18,
+          "mosi": 23,
+          "miso": 19
+        },
+        "shared_with": [
+          "internal_port_a_i2c"
+        ]
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        4,
+        13,
+        14,
+        16,
+        17,
+        18,
+        19,
+        21,
+        22,
+        23,
+        25,
+        26,
+        27,
+        32,
+        33
+      ],
+      "adc1_gpios": [
+        32,
+        33,
+        34,
+        35,
+        36,
+        39
+      ],
+      "adc2_gpios": [
+        0,
+        2,
+        4,
+        12,
+        13,
+        14,
+        15,
+        25,
+        26,
+        27
+      ],
+      "strapping_gpios": [
+        0,
+        2,
+        5,
+        12,
+        15
+      ],
+      "input_only_gpios": [
+        34,
+        35,
+        36,
+        39
+      ],
+      "reserved_gpios": {
+        "6": "Flash",
+        "7": "Flash",
+        "8": "Flash",
+        "9": "Flash",
+        "10": "Flash",
+        "11": "Flash"
+      },
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi_default",
+          "sck": 18,
+          "mosi": 23,
+          "miso": 19,
+          "reserved_cs": []
+        }
+      ]
+    }
   }
 }
