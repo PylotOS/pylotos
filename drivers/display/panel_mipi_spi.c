@@ -64,7 +64,7 @@ static hal_panel_stream_tx_fn_t s_stream_tx = NULL;
 #if PYLOTOS_HAS_OLED
 /* Dynamically allocated 1-bit page framebuffer for I2C monochrome SSD1306 OLEDs */
 #define OLED_MAX_W     128
-#define OLED_MAX_PAGES 8
+#define OLED_MAX_PAGES 16
 static uint8_t *s_oled_fb = NULL;
 static size_t s_oled_fb_bytes = 0;
 
@@ -72,7 +72,14 @@ static bool rgb565_is_lit(uint16_t px) {
     unsigned r5 = (px >> 11) & 0x1Fu;
     unsigned g6 = (px >> 5) & 0x3Fu;
     unsigned b5 = px & 0x1Fu;
-    return (r5 * 2u + g6 + b5 * 2u) > 56u;
+    unsigned r8 = (r5 << 3) | (r5 >> 2);
+    unsigned g8 = (g6 << 2) | (g6 >> 4);
+    unsigned b8 = (b5 << 3) | (b5 >> 2);
+    return ((77u * r8 + 150u * g8 + 29u * b8) >> 8) > 80u;
+}
+
+static inline bool _is_oled_kind(hal_panel_kind_t k) {
+    return k == HAL_PANEL_SSD1306_I2C || k == HAL_PANEL_SH1106_I2C || k == HAL_PANEL_SH1107_I2C;
 }
 
 static esp_err_t ssd1306_send_cmds(const uint8_t *cmds, size_t len) {
@@ -481,7 +488,7 @@ static esp_err_t panel_op_init(void) {
         return ESP_OK;
     }
 #if PYLOTOS_HAS_OLED
-    if (s_panel_cfg.kind == HAL_PANEL_SSD1306_I2C) {
+    if (_is_oled_kind(s_panel_cfg.kind)) {
         return ssd1306_init();
     }
 #endif
@@ -589,7 +596,7 @@ esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *p
 
     esp_err_t err = ESP_ERR_NOT_SUPPORTED;
 #if PYLOTOS_HAS_OLED
-    if (s_panel_cfg.kind == HAL_PANEL_SSD1306_I2C) {
+    if (_is_oled_kind(s_panel_cfg.kind)) {
         if (s_oled_fb == NULL) {
             return ESP_ERR_INVALID_STATE;
         }
@@ -652,7 +659,7 @@ static esp_err_t panel_op_fill(uint16_t rgb565) {
 
     esp_err_t err = ESP_ERR_NOT_SUPPORTED;
 #if PYLOTOS_HAS_OLED
-    if (s_panel_cfg.kind == HAL_PANEL_SSD1306_I2C) {
+    if (_is_oled_kind(s_panel_cfg.kind)) {
         if (s_oled_fb == NULL) {
             return ESP_ERR_INVALID_STATE;
         }
@@ -716,7 +723,7 @@ static esp_err_t panel_op_sleep(bool enable) {
         return ESP_ERR_INVALID_STATE;
     }
 #if PYLOTOS_HAS_OLED
-    if (s_panel_cfg.kind == HAL_PANEL_SSD1306_I2C) {
+    if (_is_oled_kind(s_panel_cfg.kind)) {
         uint8_t cmd = enable ? 0xAEu : 0xAFu;
         return ssd1306_send_cmds(&cmd, 1);
     }
@@ -743,26 +750,51 @@ static hal_display_ops_t s_disp_ops = {
     .sleep = panel_op_sleep,
 };
 
+void hal_panel_unbind(void) {
+#if PYLOTOS_HAS_SPI_LCD
+    if (s_io != NULL) {
+        (void)esp_lcd_panel_io_del(s_io);
+        s_io = NULL;
+    }
+#endif
+#if PYLOTOS_HAS_OLED
+    if (s_oled_fb != NULL) {
+        heap_caps_free(s_oled_fb);
+        s_oled_fb = NULL;
+        s_oled_fb_bytes = 0;
+    }
+#endif
+    s_ready = false;
+    memset(&s_panel_cfg, 0, sizeof(s_panel_cfg));
+}
+
 const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg) {
     if (cfg == NULL || cfg->kind == HAL_PANEL_NONE) {
         return NULL;
     }
+    hal_panel_unbind();
     s_panel_cfg = *cfg;
+    if (s_panel_cfg.kind == HAL_PANEL_SH1106_I2C && s_panel_cfg.col_offset == 0) {
+        s_panel_cfg.col_offset = 2;
+    }
     s_ready = false;
 
-    switch (cfg->kind) {
+    switch (s_panel_cfg.kind) {
         case HAL_PANEL_ST7789V2:    s_disp_ops.name = "ST7789V2"; break;
         case HAL_PANEL_ILI9342C:    s_disp_ops.name = "ILI9342C"; break;
         case HAL_PANEL_ILI9341:     s_disp_ops.name = "ILI9341";  break;
         case HAL_PANEL_GC9107:      s_disp_ops.name = "GC9107";   break;
         case HAL_PANEL_GC9A01:      s_disp_ops.name = "GC9A01";   break;
         case HAL_PANEL_SSD1306_I2C: s_disp_ops.name = "SSD1306";  break;
+        case HAL_PANEL_SH1106_I2C:  s_disp_ops.name = "SH1106";   break;
+        case HAL_PANEL_SH1107_I2C:  s_disp_ops.name = "SH1107";   break;
         default:                    s_disp_ops.name = "SPI_LCD";  break;
     }
-    s_disp_ops.width = cfg->width;
-    s_disp_ops.height = cfg->height;
+    s_disp_ops.width = s_panel_cfg.width;
+    s_disp_ops.height = s_panel_cfg.height;
 
     if (panel_op_init() != ESP_OK) {
+        hal_panel_unbind();
         return NULL;
     }
     return &s_disp_ops;
@@ -774,6 +806,8 @@ const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg) {
     (void)cfg;
     return NULL;
 }
+
+void hal_panel_unbind(void) {}
 
 esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h, const uint16_t *pixels) {
     (void)x;

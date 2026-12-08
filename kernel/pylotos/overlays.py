@@ -28,7 +28,15 @@ _OV_SPEC = (
     "grove_can_twai|M5Stack CAN Unit (Native TWAI Transceiver)||can|twai|grove_b|tx=26,rx=36,bitrate=500000,listen_only=F|\n"
     "ext_mcp2515_can|External SPI MCP2515 / MCP2518FD CAN Controller||can|mcp2515|spi_ext|spi_host=1,cs=10,irq=11,bitrate=500000|\n"
     "grove_rs485_unit|M5Stack RS485 Unit (Hardware DE/RE Half-Duplex)||rs485|uart_rs485|grove_c|"
-    "uart=1,tx=17,rx=16,de=21,baudrate=9600,parity=0,stop_bits=1|"
+    "uart=1,tx=17,rx=16,de=21,baudrate=9600,parity=0,stop_bits=1|\n"
+    "ext_oled_ssd1306_i2c|External 0.96\" OLED (SSD1306 128x64 I2C)||display|SSD1306|grove_a|"
+    "width=128,height=64,i2c_port=0,addr=60|\n"
+    "ext_oled_sh1107_m5|M5Stack 1.3\" OLED Unit (SH1107 128x64 I2C)||display|SH1107|grove_a|"
+    "width=128,height=64,i2c_port=0,addr=60|\n"
+    "ext_tft_st7789_240x240|External 1.3\"/1.54\" SPI TFT (ST7789 240x240)||display|ST7789|spi_ext|"
+    "width=240,height=240,spi_host=1,cs=5,dc=4,rst=-1,pclk_hz=40000000|\n"
+    "xiao_round_gc9a01|Seeed XIAO Round Display (GC9A01 240x240 SPI)|seeed_xiao_esp32s3,seeed_xiao_esp32c3,seeed_xiao_esp32c6|"
+    "display|GC9A01|xiao_shield|width=240,height=240,spi_host=1,cs=2,dc=4,rst=-1,pclk_hz=40000000|"
 )
 
 BUILTIN_OVERLAYS = {}
@@ -99,7 +107,7 @@ def validate_overlay(doc, board_id=None):
     if not isinstance(doc, dict):
         raise ValueError("overlay must be a JSON object")
     sub = str(doc.get("subsystem", ""))
-    if sub not in ("rf", "nfc", "ir", "gnss", "eth", "can", "rs485"):
+    if sub not in ("rf", "nfc", "ir", "gnss", "eth", "can", "rs485", "display"):
         raise ValueError("unsupported overlay subsystem: " + sub)
     if not doc.get("driver"):
         raise ValueError("overlay missing driver")
@@ -129,6 +137,29 @@ def apply_overlay(overlay_id, base_dir=None, persist=False):
         hal.ir.open(int(p.get("tx_gpio", -1)), int(p.get("rx_gpio", -1)), int(p.get("carrier_hz", 38000)))
     elif sub == "gnss":
         hal.gnss.open(int(p.get("uart", 1)), int(p.get("rx_gpio", -1)), int(p.get("tx_gpio", -1)), int(p.get("baud", 9600)))
+    elif sub == "display":
+        is_oled = drv in ("SSD1306", "SSD1315", "SH1106", "SH1107")
+        bus = "i2c" if is_oled else "spi"
+        cmode = "mono" if is_oled else "rgb565"
+        shp = "round" if drv == "GC9A01" else "rect"
+        hal.display_attach(
+            drv,
+            int(p.get("width", 128)),
+            int(p.get("height", 64)),
+            color_mode=cmode,
+            shape=shp,
+            bus=bus,
+            i2c_port=int(p.get("i2c_port", 0)),
+            addr=int(p.get("addr", 0x3C)),
+            spi_host=int(p.get("spi_host", 1)),
+            sclk=int(p.get("sclk", -1)),
+            mosi=int(p.get("mosi", -1)),
+            miso=int(p.get("miso", -1)),
+            cs=int(p.get("cs", -1)),
+            dc=int(p.get("dc", -1)),
+            rst=int(p.get("rst", -1)),
+            pclk_hz=int(p.get("pclk_hz", 40000000)),
+        )
     else:
         kw = _extract_kw(p, _ATTACH_SPECS[sub], port)
         if sub == "rf":
@@ -161,7 +192,7 @@ def remove_overlay(overlay_id):
             enabled.append(x)
     cfg.set("overlays", enabled)
     cfg.save()
-    for fn_name in ("wireless_reset_app_handles", "wired_reset_app_handles"):
+    for fn_name in ("wireless_reset_app_handles", "wired_reset_app_handles", "display_detach"):
         fn = getattr(hal, fn_name, None)
         if fn:
             fn()

@@ -107,14 +107,14 @@ def _to_snake_hw_rig(reg: dict[str, Any]) -> dict[str, Any]:
     return hw_rig
 
 
-def sync_flagship_boards(
-    hw_boards_dir: Path = HW_BOARDS_DIR, pylotos_root: Path = PYLOTOS_ROOT
+def _sync_board_ids(
+    board_ids: list[str], hw_boards_dir: Path, pylotos_root: Path
 ) -> list[str]:
     if not hw_boards_dir.is_dir():
         raise FileNotFoundError(f"Hardware registry boards dir not found: {hw_boards_dir}")
 
     updated: list[str] = []
-    for board_id in FLAGSHIP_BOARDS:
+    for board_id in board_ids:
         reg_path = hw_boards_dir / f"{board_id}.json"
         target_path = pylotos_root / "boards" / board_id / "board.json"
         if not reg_path.is_file():
@@ -131,9 +131,24 @@ def sync_flagship_boards(
     return updated
 
 
+def sync_flagship_boards(
+    hw_boards_dir: Path = HW_BOARDS_DIR, pylotos_root: Path = PYLOTOS_ROOT
+) -> list[str]:
+    return _sync_board_ids(list(FLAGSHIP_BOARDS), hw_boards_dir, pylotos_root)
+
+
+def sync_all_boards(
+    hw_boards_dir: Path = HW_BOARDS_DIR, pylotos_root: Path = PYLOTOS_ROOT
+) -> list[str]:
+    board_ids = sorted(
+        p.parent.name for p in (pylotos_root / "boards").glob("*/board.json")
+    )
+    return _sync_board_ids(board_ids, hw_boards_dir, pylotos_root)
+
+
 def main() -> int:
-    updated = sync_flagship_boards()
-    print(f"Synchronized hardware_rig metadata into {len(updated)} flagship board.json files.")
+    updated = sync_all_boards()
+    print(f"Synchronized hardware_rig metadata into {len(updated)} board.json files.")
     return 0
 
 

@@ -267,7 +267,7 @@ def test_packed_metadata_tables_integrity() -> None:
 
     assert len(admin.CATEGORIES) == 7
     assert "cardputer_adv_cap_lora1262" in overlays.BUILTIN_OVERLAYS
-    assert len(overlays.BUILTIN_OVERLAYS) == 9
+    assert len(overlays.BUILTIN_OVERLAYS) == 13
     assert overlays.BUILTIN_OVERLAYS["cardputer_adv_cap_lora1262"]["params"]["rf_sw_addr"] == 0x43
     assert post.resolve_i2c_chip_name(0x34, "m5stack_cardputer_adv", "") == "TCA8418-Kbd"
     assert post.resolve_i2c_chip_name(0x34, "m5stack_core2", "AXP192") == "AXP192-PMIC"

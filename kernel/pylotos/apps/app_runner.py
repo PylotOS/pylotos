@@ -200,7 +200,7 @@ class AppRunnerScreen:
     def _teardown_isolation(self):
         """Restore `sys.path`, release app-owned C HAL wireless/audio handles, and unload modules."""
         self._cancel_child_tasks()
-        for fn_name in ("wireless_reset_app_handles", "audio_close"):
+        for fn_name in ("wireless_reset_app_handles", "wired_reset_app_handles", "audio_close", "display_detach"):
             fn = getattr(hal, fn_name, None)
             if fn:
                 try:

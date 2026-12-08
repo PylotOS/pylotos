@@ -57,6 +57,7 @@ DIST_DIR = REPO_ROOT / "dist"
 SUPPORTED_RECOVERY_CHIPS = ("esp32", "esp32s3", "esp32c3", "esp32c6")
 RECOVERY_MAX_BYTES = 0xB8000  # 736 KiB hard CI gate inside 768 KiB (0xC0000) ota_1
 APP_HEADROOM_BYTES = 0x8000   # 32 KiB minimum safety headroom inside ota_0
+MAX_4MIB_OTA0_BYTES = 2144 * 1024  # Patch v1.1 4 MiB ota_0 ceiling (2144 KiB)
 ESP_IMAGE_MAGIC = 0xE9
 ESP_APP_DESC_MAGIC = 0xABCD5432
 
@@ -397,6 +398,8 @@ def build_board(
     ota_bytes = ota_src.read_bytes()
     ota_size = len(ota_bytes)
     app_limit = ota0_size - APP_HEADROOM_BYTES
+    if int(meta.get("flash_mb", 0)) == 4:
+        app_limit = min(app_limit, MAX_4MIB_OTA0_BYTES)
     if ota_size > app_limit:
         raise RuntimeError(
             f"{board} ota.bin ({ota_size:,} B) exceeds ota_0 CI limit "

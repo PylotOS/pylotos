@@ -31,8 +31,12 @@ def _load_board(board_id: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_flagship_boards_have_hardware_rig_schema_and_existing_fields_intact() -> None:
-    for board_id in FLAGSHIP_BOARDS:
+def test_all_boards_have_hardware_rig_schema_and_existing_fields_intact() -> None:
+    all_boards = sorted(p.parent.name for p in BOARDS_DIR.glob("*/board.json"))
+    assert len(all_boards) == 30
+    assert set(FLAGSHIP_BOARDS).issubset(all_boards)
+
+    for board_id in all_boards:
         data = _load_board(board_id)
         assert data["board_id"] == board_id
         assert "radios" in data and "expansion_ports" in data and "wired" in data
@@ -117,7 +121,9 @@ def test_cross_repo_parity_with_pylotos_hardware_registry() -> None:
     if not HW_REGISTRY_BOARDS_DIR.is_dir():
         return
 
-    for board_id in FLAGSHIP_BOARDS:
+    all_boards = sorted(p.parent.name for p in BOARDS_DIR.glob("*/board.json"))
+    assert len(all_boards) == 30
+    for board_id in all_boards:
         reg = json.loads((HW_REGISTRY_BOARDS_DIR / f"{board_id}.json").read_text(encoding="utf-8"))
         rig = _load_board(board_id)["hardware_rig"]
 

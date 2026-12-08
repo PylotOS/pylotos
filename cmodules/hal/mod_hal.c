@@ -52,7 +52,9 @@
 #include "hal_bus.h"
 #include "hal_input.h"
 #include "hal_panel_cfg.h"
+#include "hal_pin_guard.h"
 #include "hal_sdcard.h"
+#include "hal_wireless.h"
 #include "py/misc.h"
 #include "py/mperrno.h"
 #include "py/mphal.h"
@@ -64,6 +66,9 @@
 #endif
 #ifndef PYLOTOS_HAS_DISPLAY
 #define PYLOTOS_HAS_DISPLAY 1
+#endif
+#ifndef CONFIG_PYLOT_HAL_DYNAMIC_DISPLAY
+#define CONFIG_PYLOT_HAL_DYNAMIC_DISPLAY PYLOTOS_HAS_DISPLAY
 #endif
 #ifndef PYLOTOS_HAS_SDCARD
 #define PYLOTOS_HAS_SDCARD 1
@@ -424,22 +429,184 @@ static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_describe_obj, hal_py_describe);
 
 /* --- Display Bindings --- */
 
+static const hal_display_ops_t *s_dyn_display = NULL;
+static hal_panel_cfg_t s_dyn_panel_cfg;
+
+static inline const hal_display_ops_t *hal_active_display(const hal_board_desc_t *desc) {
+    return (s_dyn_display != NULL) ? s_dyn_display : ((desc != NULL) ? desc->display : NULL);
+}
+
+static bool hal_disp_is_mono(const char *ctrl) {
+    return ctrl != NULL && (strcmp(ctrl, "SSD1306") == 0 ||
+                            strcmp(ctrl, "SH1106") == 0 ||
+                            strcmp(ctrl, "SH1107") == 0 ||
+                            strcmp(ctrl, "SSD1315") == 0);
+}
+
 static mp_obj_t hal_py_display_info(void) {
     const hal_board_desc_t *desc = hal_board_get_desc();
-    mp_obj_t d = mp_obj_new_dict(6);
-    bool present = (desc->display != NULL);
-    const char *ctrl = present ? desc->display->name : "NONE";
-    const char *color_mode = !present ? "none" : (strcmp(ctrl, "SSD1306") == 0 ? "mono" : "rgb565");
+    const hal_display_ops_t *disp = hal_active_display(desc);
+    mp_obj_t d = mp_obj_new_dict(7);
+    bool present = (disp != NULL);
+    const char *ctrl = present ? disp->name : "NONE";
+    const char *color_mode = !present ? "none" : (hal_disp_is_mono(ctrl) ? "mono" : "rgb565");
     const char *shape = (present && strcmp(ctrl, "GC9A01") == 0) ? "round" : "rect";
+    int width = (s_dyn_display != NULL && s_dyn_panel_cfg.width > 0) ? s_dyn_panel_cfg.width : desc->display_width;
+    int height = (s_dyn_display != NULL && s_dyn_panel_cfg.height > 0) ? s_dyn_panel_cfg.height : desc->display_height;
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_present), mp_obj_new_bool(present));
     mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_controller), hal_str(ctrl));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_width), MP_OBJ_NEW_SMALL_INT(desc->display_width));
-    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_height), MP_OBJ_NEW_SMALL_INT(desc->display_height));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_width), MP_OBJ_NEW_SMALL_INT(width));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_height), MP_OBJ_NEW_SMALL_INT(height));
     hal_dict_put_cstr(d, "color_mode", hal_str(color_mode));
     hal_dict_put_cstr(d, "shape", hal_str(shape));
+    hal_dict_put_cstr(d, "dynamic", mp_obj_new_bool(s_dyn_display != NULL));
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_display_info_obj, hal_py_display_info);
+
+static mp_obj_t hal_py_display_attach(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum {
+        ARG_controller,
+        ARG_width,
+        ARG_height,
+        ARG_color_mode,
+        ARG_shape,
+        ARG_bus,
+        ARG_addr,
+        ARG_i2c_port,
+        ARG_spi_host,
+        ARG_sclk,
+        ARG_mosi,
+        ARG_miso,
+        ARG_cs,
+        ARG_dc,
+        ARG_rst,
+        ARG_pclk_hz,
+        ARG_col_offset,
+        ARG_row_offset,
+        ARG_invert,
+        ARG_madctl,
+    };
+    static const mp_arg_t allowed[] = {
+        { MP_QSTR_controller, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_width,      MP_ARG_REQUIRED | MP_ARG_INT, {.u_int = 128} },
+        { MP_QSTR_height,     MP_ARG_REQUIRED | MP_ARG_INT, {.u_int = 64} },
+        { MP_QSTR_color_mode, MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_shape,      MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_bus,        MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_addr,       MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = 0x3C} },
+        { MP_QSTR_i2c_port,   MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = 0} },
+        { MP_QSTR_spi_host,   MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = 1} },
+        { MP_QSTR_sclk,       MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = -1} },
+        { MP_QSTR_mosi,       MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = -1} },
+        { MP_QSTR_miso,       MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = -1} },
+        { MP_QSTR_cs,         MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = -1} },
+        { MP_QSTR_dc,         MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = -1} },
+        { MP_QSTR_rst,        MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = -1} },
+        { MP_QSTR_pclk_hz,    MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = 40000000} },
+        { MP_QSTR_col_offset, MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = 0} },
+        { MP_QSTR_row_offset, MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = 0} },
+        { MP_QSTR_invert,     MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false} },
+        { MP_QSTR_madctl,     MP_ARG_KW_ONLY | MP_ARG_INT,  {.u_int = 0x08} },
+    };
+    mp_arg_val_t vals[MP_ARRAY_SIZE(allowed)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed), allowed, vals);
+
+#if !CONFIG_PYLOT_HAL_DYNAMIC_DISPLAY
+    (void)vals;
+    mp_raise_OSError(MP_ENODEV);
+#else
+    const char *ctrl = mp_obj_str_get_str(vals[ARG_controller].u_obj);
+    int w = (int)vals[ARG_width].u_int;
+    int h = (int)vals[ARG_height].u_int;
+    if (w <= 0 || h <= 0 || w > 1024 || h > 1024) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid display dimensions"));
+    }
+
+    hal_panel_kind_t kind = HAL_PANEL_NONE;
+    if (strcmp(ctrl, "SSD1306") == 0 || strcmp(ctrl, "SSD1315") == 0) {
+        kind = HAL_PANEL_SSD1306_I2C;
+    } else if (strcmp(ctrl, "SH1106") == 0) {
+        kind = HAL_PANEL_SH1106_I2C;
+    } else if (strcmp(ctrl, "SH1107") == 0) {
+        kind = HAL_PANEL_SH1107_I2C;
+    } else if (strcmp(ctrl, "ST7789") == 0 || strcmp(ctrl, "ST7789V2") == 0) {
+        kind = HAL_PANEL_ST7789V2;
+    } else if (strcmp(ctrl, "ILI9342C") == 0) {
+        kind = HAL_PANEL_ILI9342C;
+    } else if (strcmp(ctrl, "ILI9341") == 0) {
+        kind = HAL_PANEL_ILI9341;
+    } else if (strcmp(ctrl, "GC9107") == 0) {
+        kind = HAL_PANEL_GC9107;
+    } else if (strcmp(ctrl, "GC9A01") == 0) {
+        kind = HAL_PANEL_GC9A01;
+    } else {
+        mp_raise_ValueError(MP_ERROR_TEXT("unsupported display controller"));
+    }
+
+    (void)vals[ARG_color_mode].u_obj;
+    (void)vals[ARG_shape].u_obj;
+    (void)vals[ARG_bus].u_obj;
+
+    hal_panel_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.kind = kind;
+    cfg.width = (uint16_t)w;
+    cfg.height = (uint16_t)h;
+    cfg.i2c_port = (int)vals[ARG_i2c_port].u_int;
+    cfg.i2c_addr = (uint8_t)vals[ARG_addr].u_int;
+    cfg.spi_host = (int)vals[ARG_spi_host].u_int;
+    cfg.sclk_gpio = (int)vals[ARG_sclk].u_int;
+    cfg.mosi_gpio = (int)vals[ARG_mosi].u_int;
+    cfg.miso_gpio = (int)vals[ARG_miso].u_int;
+    cfg.cs_gpio = (int)vals[ARG_cs].u_int;
+    cfg.dc_gpio = (int)vals[ARG_dc].u_int;
+    cfg.rst_gpio = (int)vals[ARG_rst].u_int;
+    cfg.pclk_hz = (int)vals[ARG_pclk_hz].u_int;
+    cfg.col_offset = (int)vals[ARG_col_offset].u_int;
+    cfg.row_offset = (int)vals[ARG_row_offset].u_int;
+    cfg.invert_colors = vals[ARG_invert].u_bool;
+    cfg.madctl = (uint8_t)vals[ARG_madctl].u_int;
+
+    if (s_dyn_display != NULL) {
+        hal_panel_unbind();
+        s_dyn_display = NULL;
+    }
+    hal_pin_guard_t *guard = hal_wireless_pin_guard();
+    hal_pin_guard_release(guard, HAL_PIN_GUARD_DISPLAY_SLOT);
+
+    uint64_t claim = hal_gpio_bit(cfg.sclk_gpio) | hal_gpio_bit(cfg.mosi_gpio) |
+                     hal_gpio_bit(cfg.miso_gpio) | hal_gpio_bit(cfg.cs_gpio) |
+                     hal_gpio_bit(cfg.dc_gpio) | hal_gpio_bit(cfg.rst_gpio);
+    if (claim != 0ULL && !hal_pin_guard_claim(guard, HAL_PIN_GUARD_DISPLAY_SLOT, claim, false)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("display GPIO pin conflict with active peripheral"));
+    }
+
+    const hal_display_ops_t *ops = hal_panel_bind(&cfg);
+    if (ops == NULL) {
+        hal_pin_guard_release(guard, HAL_PIN_GUARD_DISPLAY_SLOT);
+        mp_raise_OSError(MP_EIO);
+    }
+    s_dyn_panel_cfg = cfg;
+    s_dyn_display = ops;
+    return mp_const_true;
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(hal_py_display_attach_obj, 3, hal_py_display_attach);
+
+static mp_obj_t hal_py_display_detach(void) {
+    bool was_attached = (s_dyn_display != NULL);
+#if CONFIG_PYLOT_HAL_DYNAMIC_DISPLAY
+    if (was_attached) {
+        hal_panel_unbind();
+    }
+#endif
+    s_dyn_display = NULL;
+    memset(&s_dyn_panel_cfg, 0, sizeof(s_dyn_panel_cfg));
+    hal_pin_guard_release(hal_wireless_pin_guard(), HAL_PIN_GUARD_DISPLAY_SLOT);
+    return mp_obj_new_bool(was_attached);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(hal_py_display_detach_obj, hal_py_display_detach);
 
 #if PYLOTOS_HAS_DISPLAY
 static uint8_t s_last_backlight_pct = 80;
@@ -493,21 +660,22 @@ static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_display_backlight_obj, hal_py_display_ba
 static mp_obj_t hal_py_display_sleep(mp_obj_t enable_obj) {
 #if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
+    const hal_display_ops_t *disp = hal_active_display(desc);
     bool enable = mp_obj_is_true(enable_obj);
-    if (desc->display == NULL) {
+    if (disp == NULL) {
         return mp_const_false;
     }
     if (enable) {
         if (desc->pmic != NULL && desc->pmic->set_backlight != NULL) {
             (void)desc->pmic->set_backlight(0);
         }
-        if (desc->display->sleep != NULL) {
-            (void)desc->display->sleep(true);
+        if (disp->sleep != NULL) {
+            (void)disp->sleep(true);
         }
         s_display_sleeping = true;
     } else {
-        if (desc->display->sleep != NULL) {
-            (void)desc->display->sleep(false);
+        if (disp->sleep != NULL) {
+            (void)disp->sleep(false);
         }
         if (desc->pmic != NULL && desc->pmic->set_backlight != NULL) {
             (void)desc->pmic->set_backlight(s_last_backlight_pct);
@@ -525,8 +693,9 @@ static MP_DEFINE_CONST_FUN_OBJ_1(hal_py_display_sleep_obj, hal_py_display_sleep)
 static mp_obj_t hal_py_display_fill(mp_obj_t col_obj) {
 #if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
-    if (desc->display != NULL && desc->display->fill != NULL) {
-        (void)desc->display->fill((uint16_t)mp_obj_get_int(col_obj));
+    const hal_display_ops_t *disp = hal_active_display(desc);
+    if (disp != NULL && disp->fill != NULL) {
+        (void)disp->fill((uint16_t)mp_obj_get_int(col_obj));
     }
 #else
     (void)col_obj;
@@ -540,7 +709,7 @@ static mp_obj_t hal_py_display_blit(size_t n_args, const mp_obj_t *args) {
     (void)n_args;
 #if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
-    if (desc->display == NULL) {
+    if (hal_active_display(desc) == NULL) {
         return mp_const_none;
     }
     int x, y, w, h;
@@ -556,7 +725,7 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hal_py_display_blit_obj, 5, 5, hal_py
 static mp_obj_t hal_py_display_stream(size_t n_args, const mp_obj_t *args) {
 #if PYLOTOS_HAS_DISPLAY
     const hal_board_desc_t *desc = hal_board_get_desc();
-    if (desc->display == NULL) {
+    if (hal_active_display(desc) == NULL) {
         hal_panel_set_stream_sink(NULL);
         return mp_const_false;
     }
@@ -1482,6 +1651,8 @@ static const mp_rom_map_elem_t hal_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_bus_info),          MP_ROM_PTR(&hal_py_bus_info_obj) },
     { MP_ROM_QSTR(MP_QSTR_buf_hash),          MP_ROM_PTR(&hal_py_buf_hash_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_info),      MP_ROM_PTR(&hal_py_display_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_attach),    MP_ROM_PTR(&hal_py_display_attach_obj) },
+    { MP_ROM_QSTR(MP_QSTR_display_detach),    MP_ROM_PTR(&hal_py_display_detach_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_backlight), MP_ROM_PTR(&hal_py_display_backlight_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_sleep),     MP_ROM_PTR(&hal_py_display_sleep_obj) },
     { MP_ROM_QSTR(MP_QSTR_display_fill),      MP_ROM_PTR(&hal_py_display_fill_obj) },

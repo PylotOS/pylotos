@@ -24,6 +24,8 @@ typedef enum {
     HAL_PANEL_GC9107,      /**< M5Stack AtomS3 & AtomS3R (128x128) */
     HAL_PANEL_GC9A01,      /**< M5Stack Dial circular TFT (240x240) */
     HAL_PANEL_SSD1306_I2C, /**< Monochrome I2C OLED (`128x64` Heltec V3, `72x40` ESP32-C3 OLED) */
+    HAL_PANEL_SH1106_I2C,  /**< Monochrome 1.3" I2C OLED (`128x64` with 2 px column offset) */
+    HAL_PANEL_SH1107_I2C,  /**< Monochrome M5 OLED Unit / Seeed Grove OLED (`128x64` / `128x128`) */
 } hal_panel_kind_t;
 
 /** Declarative SPI or I2C panel configuration passed by `boards/<board>/board_init.c`. */
@@ -62,6 +64,7 @@ typedef void (*hal_panel_stream_tx_fn_t)(const char *data, size_t len);
  * @brief Initialize the SPI bus + MIPI-DCS panel and return its @ref hal_display_ops_t vtable.
  */
 const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg);
+void hal_panel_unbind(void);
 
 /**
  * @brief Render a rectangular little-endian RGB565 buffer (such as MicroPython `framebuf.RGB565`)
@@ -120,6 +123,7 @@ static inline const hal_display_ops_t *hal_panel_bind(const hal_panel_cfg_t *cfg
     (void)cfg;
     return NULL;
 }
+static inline void hal_panel_unbind(void) {}
 
 static inline esp_err_t hal_panel_blit_rgb565_le(int x, int y, int w, int h,
                                                  const uint16_t *pixels_le) {

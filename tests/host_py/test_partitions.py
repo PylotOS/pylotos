@@ -176,3 +176,30 @@ def test_board_manifests_and_ci_coverage() -> None:
         "Adafruit",
         "Heltec",
     }.issubset(seen_vendors)
+
+
+def test_4mib_boards_ota0_size_gate_2144kib() -> None:
+    """Ensure every 4 MiB board honors the Patch v1.1 2144 KiB ota_0 ceiling."""
+    import sys
+
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    import tools.build as build_tool
+
+    assert build_tool.MAX_4MIB_OTA0_BYTES == 2144 * 1024
+    four_mib_boards = [
+        d for d in sorted(BOARDS_DIR.iterdir())
+        if d.is_dir() and d.name != "common"
+        and int(json.loads((d / "board.json").read_text(encoding="utf-8")).get("flash_mb", 0)) == 4
+    ]
+    assert len(four_mib_boards) >= 5
+    for bdir in four_mib_boards:
+        meta = json.loads((bdir / "board.json").read_text(encoding="utf-8"))
+        part_rows = parse_partitions(REPO_ROOT / meta["partition_table"])
+        ota0 = next(r for r in part_rows if r["name"] == "ota_0")
+        assert ota0["size"] == 0x220000
+        assert (ota0["size"] - build_tool.APP_HEADROOM_BYTES) <= build_tool.MAX_4MIB_OTA0_BYTES
+        rig = meta.get("hardware_rig") or {}
+        assert int(rig.get("ota0_max_kib", 0)) <= 2144, (
+            f"4 MiB board {bdir.name} exceeds 2144 KiB ota0_max_kib gate"
+        )

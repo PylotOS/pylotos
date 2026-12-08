@@ -39,5 +39,110 @@
     "rmii_emac": false,
     "usb_ncm": true,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 3072,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "default_i2c",
+        "port_ids": [
+          "gpio_header"
+        ],
+        "sda": 8,
+        "scl": 9,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "gpio_header",
+        "label": "Default GPIO Header (I2C SDA=8/SCL=9)",
+        "kind": "gpio_bank",
+        "enabled": true,
+        "pins": {
+          "sda": 8,
+          "scl": 9
+        },
+        "shared_with": []
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        1,
+        2,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        21,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "adc1_gpios": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "adc2_gpios": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "strapping_gpios": [
+        0,
+        3,
+        45,
+        46
+      ],
+      "input_only_gpios": [],
+      "reserved_gpios": {},
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi_default",
+          "sck": 12,
+          "mosi": 11,
+          "miso": 13,
+          "reserved_cs": []
+        }
+      ]
+    }
   }
 }

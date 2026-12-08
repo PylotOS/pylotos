@@ -26,15 +26,17 @@ extern "C" {
  *   HAL_PIN_GUARD_RS485_SLOT                : dedicated hal.rs485 slot
  */
 #define HAL_PIN_GUARD_WIRELESS_SLOTS 8
+#define HAL_PIN_GUARD_DISPLAY_SLOT   (HAL_PIN_GUARD_MAX_SLOTS - 3)
 #define HAL_PIN_GUARD_CAN_SLOT       (HAL_PIN_GUARD_MAX_SLOTS - 2)
 #define HAL_PIN_GUARD_RS485_SLOT     (HAL_PIN_GUARD_MAX_SLOTS - 1)
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(HAL_PIN_GUARD_WIRELESS_SLOTS <= HAL_PIN_GUARD_CAN_SLOT,
-               "wireless pin-guard pool overlaps CAN slot");
-_Static_assert(HAL_PIN_GUARD_CAN_SLOT < HAL_PIN_GUARD_RS485_SLOT &&
+_Static_assert(HAL_PIN_GUARD_WIRELESS_SLOTS <= HAL_PIN_GUARD_DISPLAY_SLOT,
+               "wireless pin-guard pool overlaps display slot");
+_Static_assert(HAL_PIN_GUARD_DISPLAY_SLOT < HAL_PIN_GUARD_CAN_SLOT &&
+                   HAL_PIN_GUARD_CAN_SLOT < HAL_PIN_GUARD_RS485_SLOT &&
                    HAL_PIN_GUARD_RS485_SLOT < HAL_PIN_GUARD_MAX_SLOTS,
-               "wired pin-guard slots out of bounds");
+               "wired/display pin-guard slots out of bounds");
 #endif
 
 /** @brief Bitmask helper for a single GPIO (`gpio < 0` or `>= 64` evaluates to `0`). */

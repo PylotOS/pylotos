@@ -62,5 +62,144 @@
     "rmii_emac": false,
     "usb_ncm": true,
     "spi_eth_ready": true
+  },
+  "hardware_rig": {
+    "schema_version": "1.0",
+    "ota0_max_kib": 3072,
+    "hal_i2c_buses": [
+      {
+        "bus_id": "grove_i2c",
+        "port_ids": [
+          "port_a"
+        ],
+        "sda": 2,
+        "scl": 1,
+        "initialized_at_boot": false,
+        "onboard_addresses": []
+      },
+      {
+        "bus_id": "internal_i2c",
+        "port_ids": [],
+        "sda": 38,
+        "scl": 39,
+        "initialized_at_boot": true,
+        "onboard_addresses": [
+          {
+            "address": "0x68",
+            "device": "MPU6886 IMU"
+          }
+        ]
+      }
+    ],
+    "ports": [
+      {
+        "port_id": "port_a",
+        "label": "Grove Port (SDA=2/SCL=1)",
+        "kind": "grove_i2c",
+        "enabled": true,
+        "polarity": "m5_yellow_sda",
+        "pins": {
+          "sda": 2,
+          "scl": 1
+        },
+        "shared_with": []
+      },
+      {
+        "port_id": "atomic_base",
+        "label": "Atomic Bottom Bus",
+        "kind": "atom_base",
+        "enabled": true,
+        "pins": {
+          "io1": 5,
+          "io2": 6,
+          "io3": 7,
+          "io4": 8,
+          "io5": 38,
+          "io6": 39
+        },
+        "shared_with": []
+      }
+    ],
+    "gpio_policy": {
+      "available_gpios": [
+        1,
+        2,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        21,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "adc1_gpios": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "adc2_gpios": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "strapping_gpios": [
+        0,
+        3,
+        45,
+        46
+      ],
+      "input_only_gpios": [],
+      "reserved_gpios": {
+        "4": "IR TX",
+        "19": "USB D-",
+        "20": "USB D+",
+        "41": "Button"
+      },
+      "ledc_timers_available": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "spi_hosts": [
+        {
+          "host_id": "spi_default",
+          "sck": 12,
+          "mosi": 11,
+          "miso": 13,
+          "reserved_cs": []
+        }
+      ]
+    }
   }
 }
